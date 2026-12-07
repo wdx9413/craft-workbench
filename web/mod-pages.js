@@ -1,9 +1,10 @@
 /**
  * Mod 页与文件目录描述页：把 NEEDREAD P0 能力露到工作台 UI。
  */
-export function createModPages({ api, presentation, notify, fail, ask, operator, paint, go, openInlineOn, openOnboarding }) {
+export function createModPages({ api, presentation, notify, fail, ask, operator, paint, go, openInlineOn, openOnboarding, projectRoot }) {
   const { icon, esc, head, emptyState, asideBlock, pill, shortTime, countChip } = presentation;
   const operatorOf = typeof operator === 'function' ? operator : () => 'unattributed';
+  const projectRootOf = typeof projectRoot === 'function' ? projectRoot : () => '';
   const toast = notify;
 
   function val(id) { var node = document.getElementById(id); return node ? String(node.value || '').trim() : ''; }
@@ -376,16 +377,64 @@ export function createModPages({ api, presentation, notify, fail, ask, operator,
 
   /** 控制台「自进化观察室」：Agent 最近自己总结了什么，可批准或废弃。 */
   function viewEvolution() {
+    var projectRootValue = String(projectRootOf() || '');
+    var inboxPromise = projectRootValue
+      ? api('/api/workbench/governance-inbox?project_root=' + encodeURIComponent(projectRootValue) + '&limit=20')
+        .catch(function () { return { buckets: {}, totals: {} }; })
+      : Promise.resolve({ buckets: {}, totals: {} });
+    var layoutPromise = api('/api/workbench/human-readable-layout?limit=500' +
+      (projectRootValue ? '&project_root=' + encodeURIComponent(projectRootValue) : ''))
+      .catch(function () { return { root: '', content_root: '', entries: [] }; });
     return Promise.all([
       api('/api/workbench/mods/list').catch(function () { return { items: [] }; }),
       api('/api/workbench/plugin-discovery/list?status=proposed').catch(function () { return { items: [] }; }),
       api('/api/workbench/pilot/failure-observations').catch(function () { return { items: [] }; }),
-      api('/api/workbench/pilot/outcomes').catch(function () { return { counts: {}, total: 0, items: [] }; })
+      api('/api/workbench/pilot/outcomes').catch(function () { return { counts: {}, total: 0, items: [] }; }),
+      inboxPromise,
+      layoutPromise
     ]).then(function (results) {
       var mods = (results[0] && results[0].items) || [];
       var discoveries = (results[1] && results[1].items) || [];
       var failures = (results[2] && results[2].items) || [];
       var outcomes = results[3] || { counts: {}, total: 0, items: [] };
+      var inbox = results[4] || { buckets: {} };
+      var layout = results[5] || { entries: [] };
+      var layoutNames = { readme: '说明', index: '导航', canonical: '规范正文', mirror: '人读镜像', metadata: '治理元数据' };
+      var layoutRows = (layout.entries || []).slice(0, 60).map(function (entry) {
+        var directory = String(entry.relative_path || '').split('/').slice(0, -1).join('/') || '.';
+        return '<div class="row"><span class="row-lead muted">' + icon('folder') + '</span><div class="row-main">' +
+          '<span class="row-title">' + esc(entry.relative_path) + '</span>' +
+          '<span class="row-sub">' + esc(directory) + ' · ' + esc(layoutNames[entry.kind] || entry.kind) +
+          ' · ' + esc(String(entry.bytes || 0)) + ' bytes</span>' +
+          '<span class="row-sub">' + esc(entry.purpose) + '</span></div></div>';
+      }).join('');
+      var layoutHead = '<h3 class="section-title">本地可读目录</h3>' +
+        '<p class="aside-note">根目录：' + esc(layout.root || '未配置') + '；正文是 Markdown，SQLite 只做索引与状态。' +
+        (layout.content_root ? '人读入口：' + esc(layout.content_root) : '') +
+        (layout.index_path ? '；导航索引：' + esc(layout.index_path) : '') + '</p>' +
+        (layout.truncated ? '<p class="aside-note">文件较多，当前只显示前 ' + esc(String((layout.entries || []).length)) +
+          ' / ' + esc(String(layout.total || 0)) + ' 条；请直接打开本地目录查看完整结构。</p>' : '') +
+        (layoutRows || '<p class="aside-note">还没有本地 Markdown 正文。导出一次治理资产后，这里会显示目录树。</p>');
+      var bucketNames = { candidate: '候选', current: '当前', diagnostic: '诊断', revoked: '已撤销' };
+      var governanceEntries = ['candidate', 'current', 'diagnostic', 'revoked'].reduce(function (all, bucket) {
+        return all.concat((inbox.buckets && inbox.buckets[bucket] || []).map(function (item) {
+          return Object.assign({ bucket: bucket }, item);
+        }));
+      }, []);
+      var governanceRows = governanceEntries.map(function (g) {
+        var readable = g.human_readable === true;
+        return '<div class="row" data-governance-row="' + esc(g.id) + '"><span class="row-lead muted">' + icon('layers') + '</span><div class="row-main">' +
+          '<span class="row-title">' + esc(g.asset_kind) + ' · ' + esc(g.scenario_key) + '</span>' +
+          '<span class="row-sub">' + esc(bucketNames[g.bucket] || g.bucket) + ' · ' + esc(g.status) + ' · v' + esc(g.version) +
+          ' · ' + esc(g.id) + (readable ? ' · 有 Markdown 正文' : ' · 暂无 Markdown 正文') + '</span>' +
+          (readable ? '<button class="btn sm" type="button" data-governance-view="' + esc(g.id) + '">查看正文</button>' +
+            '<pre class="out" data-governance-body hidden></pre>' : '') +
+          '</div>' + (g.bucket === 'current' ? pill('当前', 'ok') : pill(bucketNames[g.bucket] || g.bucket, g.bucket === 'revoked' ? 'danger' : g.bucket === 'candidate' ? 'warn' : 'muted')) + '</div>';
+      }).join('');
+      var governanceHead = '<h3 class="section-title">治理资产（可读正文）</h3>' +
+        (projectRootValue
+          ? (governanceRows || '<p class="aside-note">当前项目还没有治理资产。候选、当前、诊断与已撤销记录会显示在这里；只有带 Markdown 正文的记录可以打开。</p>')
+          : '<p class="aside-note">选择一个项目后查看治理资产；正文只在点击时读取，并记录读取审计。</p>');
       var modRows = mods.filter(function (m) { return m.selfEvolved || m.status === 'pending'; }).map(function (m) {
         return '<div class="row"><span class="row-lead muted">' + icon('layers') + '</span><div class="row-main">' +
           rowTitle(m.name || m.id) + '<span class="row-sub">' + esc(m.failureClass || m.status) + ' · 影子测试 ' + esc(m.shadowTest || 'n/a') +
@@ -414,6 +463,8 @@ export function createModPages({ api, presentation, notify, fail, ask, operator,
         ' / 改过再用 ' + esc(String(outcomes.counts.accepted_with_edits || 0)) +
         ' / 驳回重来 ' + esc(String(outcomes.counts.rejected || 0)) + '）</h3>' + outcomeRows : '';
       var body = '<div class="card-body"><div class="rows">' +
+        layoutHead +
+        governanceHead +
         (modRows || emptyState('还没有自进化候选', '归因后自动生成的 Mod 候选会出现在这里。', 'layers')) +
         (discoveryRows ? '<h3 class="section-title">插件发现提案</h3>' + discoveryRows : '') +
         (failureRows ? '<h3 class="section-title">待归因的失败轨迹</h3>' + failureRows : '') +
@@ -422,6 +473,23 @@ export function createModPages({ api, presentation, notify, fail, ask, operator,
       return {
         html: '<div class="stack"><div class="card">' + head('自进化观察室', 'Agent 最近自己总结了什么；批准前必须过影子测试，插件提案不会自动安装。', '') + body + '</div></div>',
         mounts: [function (root) {
+          root.querySelectorAll('[data-governance-view]').forEach(function (button) {
+            button.onclick = function () {
+              var row = button.closest('[data-governance-row]');
+              var pre = row ? row.querySelector('[data-governance-body]') : null;
+              if (pre && !pre.hidden) { pre.hidden = true; button.textContent = '查看正文'; return; }
+              var id = button.getAttribute('data-governance-view');
+              if (!id) return;
+              button.disabled = true;
+              api('/api/workbench/markdown-view?project_root=' + encodeURIComponent(projectRootValue) + '&id=' + encodeURIComponent(id))
+                .then(function (result) {
+                  if (pre) { pre.textContent = String(result && result.content || ''); pre.hidden = false; }
+                  button.textContent = '收起正文';
+                  button.disabled = false;
+                })
+                .catch(function (error) { button.disabled = false; fail(error); });
+            };
+          });
           root.querySelectorAll('[data-discovery-approve]').forEach(function (button) {
             button.onclick = function () {
               var id = button.getAttribute('data-discovery-approve');

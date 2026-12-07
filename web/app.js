@@ -447,6 +447,10 @@ import { icon, esc, pill, shortTime, label, fromLabel, statusPill, changeSetStat
     presentation: { icon: icon, esc: esc, head: head, emptyState: emptyState, asideBlock: asideBlock, pill: pill, shortTime: shortTime, countChip: countChip },
     notify: toast, fail: fail, ask: function (message) { return window.prompt(message); },
     operator: function () { return operatorOf(); },
+    projectRoot: function () {
+      if (state.selectedTask) return projectRootForTask(state.folderGroups, state.selectedTask);
+      return workspacePathOf(state.composer.folder || state.selectedProject);
+    },
     paint: paint, go: go, openOnboarding: openExecutionSetup,
     openInlineOn: function (page, spec) {
       // The inline editor clears itself before a repaint, so saving does not

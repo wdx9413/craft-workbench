@@ -334,3 +334,47 @@ test('relation health explains itself when no workspace has been indexed yet', a
   assert.match(view.html, /还没有工作区/u);
   assert.deepEqual(view.mounts, []);
 });
+
+test('evolution room opens governance Markdown on demand instead of projecting the body', async () => {
+  const calls: string[] = [];
+  const pages = createModPages({
+    api: async (path: string) => {
+      calls.push(path);
+      if (path.startsWith('/api/workbench/governance-inbox')) return {
+        buckets: { candidate: [{ id: 'gov-1', asset_kind: 'rule', status: 'candidate', scenario_key: 'coding', version: 4, human_readable: true }],
+          current: [], diagnostic: [], revoked: [] },
+        totals: { candidate: 1 },
+      };
+      if (path.startsWith('/api/workbench/markdown-view')) return { ok: true, content: '# Release rule\n\nRun the checklist.' };
+      if (path.startsWith('/api/workbench/human-readable-layout')) return {
+        root: 'C:/data/craft', content_root: 'C:/data/craft/content', index_path: 'C:/data/craft/content/index.json',
+        entries: [{ relative_path: 'content/self-evolution/rule.v1.md', purpose: '治理资产的人读镜像', kind: 'mirror', bytes: 120 }],
+      };
+      if (path.includes('plugin-discovery') || path.includes('failure-observations')) return { items: [] };
+      if (path.includes('outcomes')) return { counts: {}, total: 0, items: [] };
+      return { items: [] };
+    },
+    presentation, notify: () => {}, fail: (e: Error) => { throw e; }, ask: () => null, operator: () => 'op',
+    projectRoot: () => 'C:/work/project', paint: () => {}, go: () => {}, openInlineOn: () => {},
+  });
+  const view = await pages.evolution();
+  assert.match(view.html, /本地可读目录/u);
+  assert.match(view.html, /content\/self-evolution\/rule\.v1\.md/u);
+  assert.match(view.html, /治理资产（可读正文）/u);
+  assert.match(view.html, /查看正文/u);
+  assert.equal(view.html.includes('Run the checklist.'), false);
+
+  const pre = { hidden: true, textContent: '' };
+  const row = { querySelector: (selector: string) => (selector === '[data-governance-body]' ? pre : null) };
+  const button = { disabled: false, textContent: '查看正文', onclick: null as null | (() => void),
+    getAttribute: (name: string) => (name === 'data-governance-view' ? 'gov-1' : null), closest: () => row };
+  const root = { querySelector: () => null,
+    querySelectorAll: (selector: string) => (selector === '[data-governance-view]' ? [button] : []) };
+  view.mounts[0](root as never);
+  button.onclick!();
+  await flush();
+  assert.equal(calls.some(path => path.startsWith('/api/workbench/markdown-view?project_root=C%3A%2Fwork%2Fproject&id=gov-1')), true);
+  assert.equal(pre.hidden, false);
+  assert.equal(pre.textContent, '# Release rule\n\nRun the checklist.');
+  assert.equal(button.textContent, '收起正文');
+});
