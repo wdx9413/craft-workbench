@@ -1,3 +1,4 @@
+import { mountTimeline } from './task-timeline.js';
 import { mountContextAuditPanel } from './context-audit-panel.js';
 const BASE = '/api/workbench/evaluations';
 const labels = { starting: '准备中', running: '评测中', cancelling: '正在取消', cancelled: '已取消', completed: '已生成报告', failed: '执行失败', unknown: '结果未知，需核对' };
@@ -26,12 +27,19 @@ export function mountEvaluationPanel(root, { api, invoke, clock = globalThis, st
     </details>
     <section data-eval="recovery" class="evaluation-recovery" aria-label="核对未知结果" hidden><strong>先核对这次运行</strong><p>结果未知不代表执行已停止。请检查输出目录及相关进程，避免重复执行。</p><p data-eval="identity" class="evaluation-run-identity"></p><label><input type="checkbox" data-eval="confirmed">我已核对输出和进程，确认原执行已停止</label><button type="button" class="btn" data-eval="prepare" disabled>保留记录并准备新评测</button><p>原结果保持未知。这里只准备新表单，不会停止进程、修改记录或重新发送。</p></section>
     <details data-eval="unresolved" class="evaluation-comparison" hidden><summary>待核对的评测</summary><p>最近 20 个本机查看过的未知运行。记录不会因新评测而删除，查看时会重新核对服务状态。</p><div class="evaluation-fields"><label>运行记录<select data-eval="unknown-run" aria-label="待核对运行"></select></label></div><button type="button" class="btn" data-eval="open-unknown" disabled>查看运行记录</button></details>
+    <details class="evaluation-comparison"><summary>任务时间线</summary>
+      <p>用 craft-usage timeline 10 导出最近十小时的 JSON，在本机查看。文件不会上传。</p>
+      <div class="evaluation-fields"><label>本地报告<input type="file" data-trace-file accept=".json"></label>
+        <label>任务与执行轮次<select data-trace-run disabled></select></label></div>
+      <p role="status" data-trace-status></p><div class="evaluation-report" data-trace-list></div>
+    </details>
     <details class="evaluation-comparison"><summary>比较两次评测</summary><p>选择在本机查看过的两次已完成运行。比较只用于诊断，不代表知识晋级或发布通过。</p>
     <div class="evaluation-fields"><label>基准运行<select data-eval="baseline" aria-label="基准运行"></select></label><label>候选运行<select data-eval="candidate" aria-label="候选运行"></select></label></div>
     <button type="button" class="btn" data-eval="compare" disabled>比较结果</button><p data-eval="comparison-status" role="status" aria-live="polite"></p><div data-eval="comparison-report" class="evaluation-report"></div></details>
     <details class="evaluation-comparison"><summary>知识效果门槛</summary><p>用一次已登记的检索运行和上面选中的两次已完成评测，核对这条知识是否够格进入晋级流程。结论只作诊断，不代替人工授权。</p>
     <div class="evaluation-fields"><label>检索运行 ID<input data-eval="gate-run" aria-label="检索运行 ID" placeholder="knowledge_evaluation_run 的 id"></label></div>
     <button type="button" class="btn" data-eval="gate-assess" disabled>评估门槛结论</button><p data-eval="gate-status" role="status" aria-live="polite"></p><div data-eval="gate-report" class="evaluation-report"></div></details>`;
+  mountTimeline(root);
   const q = key => root.querySelector(`[data-eval="${key}"]`);
   let id = '', operation = '', active = false, unknown = false, stopped = false, serial = 0, timer;
   let completed = [], unresolved = [], comparing = false, assessing = false;
