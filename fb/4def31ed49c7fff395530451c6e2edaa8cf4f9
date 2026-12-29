@@ -1,0 +1,19 @@
+desktop/src-tauri/src/system_open.rs
+  s_5f4c56926c9b5a::t_0ef2a0abec497f 1-29,34-120
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.10",
+  "base_commit_sha": "fb4def31ed49c7fff395530451c6e2edaa8cf4f9",
+  "prompts": {},
+  "sessions": {
+    "s_5f4c56926c9b5a": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2c265-9805-7361-8f0a-8f0390ec92fc",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "weidongxuan <weidongxuan@didiglobal.com>"
+    }
+  }
+}
