@@ -1,0 +1,25 @@
+desk/index.html
+  s_5f4c56926c9b5a::t_63361ed17e8f4c 5
+desk/desk.css
+  s_5f4c56926c9b5a::t_3eb4146b116b1a 3,78,87
+tests/tauri-desktop-contract.test.ts
+  s_5f4c56926c9b5a::t_87c033e14aae8c 9-20
+desktop/src-tauri/src/lib.rs
+  s_5f4c56926c9b5a::t_e372fe07adabc1 204,376,400-401
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.10",
+  "base_commit_sha": "1310337da81a7332501f073a1449f0610a5888d9",
+  "prompts": {},
+  "sessions": {
+    "s_5f4c56926c9b5a": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2c265-9805-7361-8f0a-8f0390ec92fc",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "weidongxuan <weidongxuan@didiglobal.com>"
+    }
+  }
+}
