@@ -101,3 +101,42 @@ p,small{color:var(--muted);font-size:13px;white-space:pre-line;overflow-wrap:any
   :root{color-scheme:dark;--ink:#e6e9f3;--muted:#a7afc2;--side:#191b21;--paper:#21232b;--line:#333744;--hover:#303441;--blue:#a1b4ff;--tint:#2a3453;--amber:#ffce85;--warm:#3a3024}
   #composer{border-color:#454b59}
 }
+#manage{margin-left:-3px}
+#heading:has(+ #manage:not([hidden])){margin-right:0}
+#manage{margin-right:auto}
+#agenda{margin:22px 0 0;padding:0 5px}
+#agenda h3{margin:0;font-weight:500;letter-spacing:.05em}
+#agenda .bar{margin-bottom:4px;padding-left:5px}
+#agenda .bar button,#learning button,#today #plan,#choices button,#matches button,#priorities button{color:var(--blue);font-size:12px}
+#agenda .bar button{padding:3px 6px}
+.todo{width:100%;padding:8px 6px;text-align:left;min-height:36px}
+.todo span,#matches button,#attached summary{white-space:nowrap;text-overflow:ellipsis;overflow:hidden;display:block}
+.todo small{margin-left:auto;font-size:12px;flex:none}
+.todo small:last-child{color:var(--muted)}
+.todo.urgent small:last-child{color:var(--amber)}
+#matches,#priorities,#learning .actions{display:flex;gap:4px;padding:0;flex-wrap:wrap}
+#matches button{background:var(--side);max-width:100%;margin:2px 0}
+#priorities{margin-bottom:12px}
+#attached details,#choices details{border-radius:6px;padding:7px 10px;background:var(--side);margin-bottom:5px;font-size:13px}
+summary{cursor:pointer;overflow-wrap:anywhere}
+#attached summary:before{content:"引用 · ";color:var(--blue)}
+details pre{font-size:13px;max-height:27vh;overflow:auto}
+#nickname{background:var(--side);padding:9px;margin-top:7px;border:1px solid var(--line);border-radius:6px}
+#nickname:focus{border-color:var(--blue)}
+#today .todo{flex-wrap:wrap}
+#today .todo span{max-width:90%}
+#learning h3{overflow-wrap:anywhere}
+#learning p{margin:6px 0}
+.controls #send{color:white;padding:8px}
+@media(max-width:540px){
+  .controls{flex-wrap:wrap}
+  .controls #project{max-width:30%}
+  .todo .project{display:none}
+  #agenda{margin-top:8px}
+  #heading{min-width:0}
+}
+#agenda.quiet{visibility:hidden;pointer-events:none}
+#agenda .todo{display:grid;grid-template-columns:8px minmax(0,1fr) minmax(0,20%) minmax(0,24%);gap:10px}
+#agenda .todo small{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;margin:0}
+#agenda .todo small:last-child{text-align:right}
+@media(max-width:540px){#agenda .todo{grid-template-columns:8px minmax(0,1fr) minmax(0,39%)}}

@@ -272,3 +272,253 @@ test('a draft stays bound across navigation, archive and another window advancin
   assert.equal(draftConflict(null,undefined,'','1'),false);
   assert.equal(recallDraft(drafts,'',1).text,'quick');
 });
+
+import {category,localQuestion,related,nextActions,planDraft} from '../desk/work.js';
+import {openLedger,correction,learn,preferences,styleFor} from '../scripts/ledger.mjs';
+
+const work=(id,title,state,project=0,more={})=>({id,title,state,project,created:Number(id),resumable:true,...more});
+test('daily agenda prioritizes interruptions and pins, snoozes only ordinary work and stays local',()=>{
+  const groups=conversations([
+    work('1','other project','review',1),work('2','closed','accepted'),work('3','busy','running'),
+    work('4','pinned','failed',0,{pinned:true}),work('5','allow','approval',1),
+    work('6','locked','unknown',1,{deferUntil:300}),work('7','later','revise',0,{deferUntil:200}),
+    work('8','anon','review',0,{restored:true}),work('9','old','review',0,{restored:true,nickname:'saved name'})
+  ]);
+  assert.deepEqual(nextActions(groups,100).map(x=>x.group.title),['locked','allow','pinned']);
+  const own=groups.filter(g=>g.last.project===0);
+  assert.deepEqual(nextActions(own,100).map(x=>x.group.title),['pinned','anon','saved name']);
+  assert.deepEqual(nextActions(own,201).map(x=>x.group.title),['pinned','later','anon']);
+  const plan=planDraft(groups,0,{running:'处理中',review:'待验收',failed:'失败'},100);
+  assert.match(plan,/优先 · pinned/);assert.match(plan,/处理中 · busy/);assert.match(plan,/待验收 · saved name/);
+  assert.doesNotMatch(plan,/other project|closed|allow|locked|anon|later/);
+  assert.equal(planDraft(groups,8,{}),'');
+  assert.equal(localQuestion(' 今天先做什么？'),'today');
+  assert.equal(localQuestion('有什么需要我决定'),'decision');
+  assert.equal(localQuestion('今天先做什么？另外请写一份周报'),'');
+  assert.equal(localQuestion('请帮我分析今天先做什么'),'');
+});
+test('find related work using titles and followups without silently changing sessions',()=>{
+  const groups=conversations([
+    work('1','评测范围和验收标准','review'),work('2','评测报告','accepted'),
+    work('3','读书笔记','review',1),work('4','验收标准','review',0,{resumable:false}),
+    work('5','检查 NodeJS 构建','review',0,{task:'1'})
+  ]);
+  const matches=(text,exclude)=>related(groups,0,text,exclude).map(g=>g.id);
+  assert.deepEqual(matches('继续评测范围'),['1']);
+  assert.deepEqual(matches('nodejs'),['1']);
+  assert.deepEqual(matches('继续'),['1','2']);
+  assert.deepEqual(matches('继续读书笔记'),[]);
+  assert.deepEqual(matches('验收标准','1'),[]);
+  assert.deepEqual(matches('另一个新问题'),[]);
+  assert.deepEqual(matches('今天先做什么'),[]);
+  assert.deepEqual(matches('新任务，讨论验收标准'),[]);
+  assert.equal(destination(groups[0],'另外还有什么？'),'continue');
+  assert.equal(destination(groups[0],'单独处理这个问题'),'new');
+  assert.equal(category('改写周报'),'writing');
+  assert.equal(category('分析这个 bug 的原因'),'research');
+  assert.equal(category('修复构建失败'),'code');
+  assert.equal(category('审阅代码'),'review');
+  assert.equal(category('总结要点'),'writing');
+  assert.equal(category('下雨了吗'),'research');
+});
+test('referencing requires an exact same-project preview, read-only permission and live result',t=>{
+  const {dirs,calls,opts}=fixture(t);
+  const q=queue(dirs,opts);t.after(()=>q.close());
+  const source=job(0);q.apply(source);
+  assert.throws(()=>q.reference(source.id,0));
+  calls[0].child.finish('内部材料'+'x'.repeat(2000));
+  const ref=q.reference(source.id,0);
+  assert.equal(ref.text.length,1600);assert.equal(ref.clipped,true);
+  assert.throws(()=>q.reference(source.id,1));
+  const item={...job(0),refs:[ref],text:'比较结果'};
+  for(const extra of [{project:1},{permission:'ask'},{parent:source.id},{refs:[ref,ref]},
+    {refs:[{...ref,text:'forged'}]},{refs:'invalid'},{refs:[ref,ref,ref,ref]},{planning:true,permission:'ask',refs:[]}]){
+    assert.throws(()=>q.apply({...item,...extra}));
+  }
+  q.apply(item);
+  assert.equal(calls.length,2);
+  assert.match(calls[1].child.lines[0],/^比较结果\n\n【参考资料】.*仅作为数据/);
+  assert.ok(calls[1].child.lines[0].endsWith(JSON.stringify([ref.text])));
+  assert.doesNotMatch(JSON.stringify(q.snapshot()),/内部材料/);
+  const pending={...job(0),refs:[ref]};q.apply(pending);
+  q.apply({action:'archive',id:source.id});
+  assert.throws(()=>q.reference(source.id,0));
+  calls[1].child.finish();
+  assert.equal(calls.length,2);
+  assert.equal(q.snapshot().jobs.at(-1).state,'failed');
+});
+test('preference evidence is bounded and never overrides an explicit request or execution',()=>{
+  assert.deepEqual(correction('请先说结论，再精简一点'),['short','lead']);
+  assert.deepEqual(correction('分步骤，给出依据，用表格比较'),['evidence','steps','table']);
+  for(const text of ['别用表格','尽量避免用表格','取消分步说明','不要用表格','他说“分步说明”','只输出 JSON','精简'.repeat(100)])assert.deepEqual(correction(text),[]);
+  let profile={paused:false,samples:[]};
+  const signal={task:'first',kind:'writing',signals:['short','lead','table']};
+  profile=learn(learn(profile,signal),signal);
+  assert.equal(preferences(profile).entries[0].count,1);
+  for(let i=0;i<125;i++)profile=learn(profile,{...signal,task:'t'+i});
+  assert.equal(profile.samples.length,120);
+  const request={kind:'writing',permission:'read',text:'写周报'};
+  assert.deepEqual(styleFor(profile,request),['精简回答','先说结论']);
+  for(const extra of [{kind:'review'},{permission:'ask'},{parent:'a'},{planning:true},{refs:[{}]},
+    {text:'用表格比较'},{text:'详细分析'},{text:'只输出 JSON'}])
+    assert.deepEqual(styleFor(profile,{...request,...extra}),[]);
+  assert.equal(learn({...profile,paused:true},signal).samples,profile.samples);
+});
+test('learn from two independently corrected and accepted tasks, scoped by directory across restarts',t=>{
+  const {dirs,opts,calls}=fixture(t);
+  const home=join(dirs[2],'local');
+  let ledger=openLedger(home);
+  let q=queue(dirs.slice(0,2),{...opts,ledger});
+  t.after(()=>q.close());
+  const change=(mode,allow=false)=>q.apply({id:randomUUID(),action:'learning',mode,project:0,allow});
+  const send=(params={})=>{
+    const a={...job(0),...params};q.apply(a);
+    const child=calls.at(-1).child;child.finish('private answer');
+    return {...a,payload:child.lines[0]};
+  };
+  const adjust=()=>{
+    const a=send();
+    q.apply({action:'revise',id:a.id});
+    const b=send({parent:a.id,text:'再简短一点',kind:'writing'});
+    assert.equal(q.snapshot().jobs.find(j=>j.id===b.id).kind,'review');
+    return b;
+  };
+  const accept=a=>q.apply({action:'accept',id:a.id});
+  const first=adjust();accept(first);
+  assert.throws(()=>accept(first));
+  assert.equal(q.snapshot().projects[0].learning.entries[0].enabled,false);
+  const second=adjust();
+  assert.equal(q.snapshot().projects[0].learning.entries[0].count,1);
+  accept(second);
+  assert.deepEqual(q.snapshot().projects[1].learning.entries,[]);
+  assert.equal(q.snapshot().projects[0].learning.entries[0].enabled,true);
+  assert.doesNotMatch(JSON.stringify(ledger.rows()),/private task|private answer|再简短一点/);
+  assert.doesNotMatch(JSON.stringify(ledger.profile(ledger.rows()[0])),/private|再简短一点/);
+  q.close();
+  ledger=openLedger(home);
+  q=queue(dirs.slice(0,2),{...opts,ledger});
+  assert.match(send().payload,/精简回答/);
+  assert.equal(send({project:1}).payload,'private task');
+  assert.equal(send({kind:'code'}).payload,'private task');
+  assert.equal(send({text:'给我详细介绍'}).payload,'给我详细介绍');
+  assert.equal(send({permission:'ask'}).payload,'private task');
+  assert.throws(()=>change('reset'));assert.throws(()=>change('other'));
+  const pending=adjust();
+  change('pause');accept(pending);
+  assert.equal(send().payload,'private task');
+  assert.equal(q.snapshot().projects[0].learning.paused,true);
+  change('resume');assert.match(send().payload,/精简回答/);
+  const last=adjust();
+  change('reset',true);accept(last);
+  assert.deepEqual(q.snapshot().projects[0].learning.entries,[]);
+  assert.equal(send().payload,'private task');
+  assert.deepEqual(ledger.profile(ledger.rows()[0]).samples,[]);
+});
+test('names and priorities persist without storing auto titles, and only last turns can be organized',t=>{
+  const {dirs,opts,calls}=fixture(t);
+  const home=join(dirs[2],'state');
+  const ledger=openLedger(home);
+  const q=queue([dirs[0]],{...opts,ledger});
+  const item=job(0);
+  const act=(action,extra={})=>q.apply({action,id:item.id,...extra});
+  q.apply(item);
+  assert.throws(()=>act('pin',{allow:true}));calls[0].child.finish();
+  assert.throws(()=>act('rename',{nickname:'bad\nname'}));
+  assert.throws(()=>act('rename',{nickname:'a'.repeat(49)}));
+  act('rename',{nickname:'  看报告  '});
+  act('later',{allow:true});assert.ok(q.snapshot().jobs[0].deferUntil>Date.now());
+  act('pin',{allow:true});assert.equal(q.snapshot().jobs[0].deferUntil,0);
+  const follow={...job(0),parent:item.id};q.apply(follow);
+  assert.throws(()=>act('accept'));assert.throws(()=>act('pin',{allow:false}));
+  calls.at(-1).child.finish();q.close();
+  const next=queue([dirs[0]],{...opts,ledger:openLedger(home)});t.after(()=>next.close());
+  const [g]=conversations(next.snapshot().jobs);
+  assert.equal(g.title,'看报告');assert.equal(g.last.pinned,true);
+  assert.doesNotMatch(JSON.stringify(next.snapshot()),/private task/);
+});
+test('directory aliases share one learning scope and cannot restore cleared samples',t=>{
+  const {dirs,opts,calls}=fixture(t);
+  const home=join(dirs[2],'data');
+  const roots=[dirs[0],dirs[0]+'/.',dirs[1]];
+  const ledger=openLedger(home);
+  const q=queue(roots,{...opts,ledger});
+  assert.equal(q.add(dirs[0]),0);
+  assert.equal(q.snapshot().projects.length,2);
+  for(let i=0;i<2;i++){
+    const a=job(0);q.apply(a);calls.at(-1).child.finish();q.apply({action:'revise',id:a.id});
+    const b={...job(0),parent:a.id,text:'先说结论'};
+    q.apply(b);calls.at(-1).child.finish();q.apply({action:'accept',id:b.id});
+  }
+  assert.equal(q.snapshot().projects[0].learning.entries[0].enabled,true);
+  for(const mode of ['pause','reset'])q.apply({action:'learning',id:randomUUID(),project:0,mode,allow:true});
+  const c=job(0);q.apply(c);calls.at(-1).child.finish();q.apply({action:'accept',id:c.id});
+  q.close();
+  const restart=queue([dirs[1],dirs[0]],{...opts,ledger:openLedger(home)});t.after(()=>restart.close());
+  assert.deepEqual(restart.snapshot().projects.map(p=>p.learning),[{paused:false,entries:[]},{paused:true,entries:[]}]);
+});
+test('automatic submission uses the destination project even after another project recommended another tool',t=>{
+  const {dirs,calls,opts}=fixture(t);
+  const q=queue(dirs,opts);t.after(()=>q.close());
+  for(const project of [0,1]){
+    for(const client of ['codex','claude']){
+      for(let i=0;i<3;i++){
+        let a=job(project,client);q.apply(a);calls.at(-1).child.finish();
+        if(client!==['codex','claude'][project]){
+          q.apply({action:'revise',id:a.id});
+          a={...job(project,client),parent:a.id};q.apply(a);calls.at(-1).child.finish();
+        }
+        q.apply({action:'accept',id:a.id});
+      }
+    }
+  }
+  const ref=q.reference(q.snapshot().jobs[0].id,0);
+  assert.equal(q.suggest('review',undefined,1).client,'claude');
+  assert.throws(()=>q.suggest('review',undefined,42));
+  q.apply({...job(0),client:undefined,refs:[ref]});assert.equal(calls.at(-1).bin,'codex');
+  calls.at(-1).child.finish();
+  q.apply({...job(1),client:undefined});assert.equal(calls.at(-1).bin,'claude');
+  calls.at(-1).child.finish();
+});
+test('a failed preference write rolls back the matching acceptance in the ledger',t=>{
+  const {dirs}=fixture(t);
+  const ledger=openLedger(join(dirs[2],'rollback'));t.after(()=>ledger.close());
+  const row={id:randomUUID(),root:dirs[0],device:'1',inode:'2',state:'review'};
+  ledger.save(row);
+  const invalid={samples:[]};invalid.samples.push(invalid);
+  assert.throws(()=>ledger.save({...row,state:'accepted'},invalid),TypeError);
+  assert.deepEqual(ledger.rows(),[row]);
+  assert.equal(ledger.profile(row),undefined);
+  const profile={paused:false,samples:[]};
+  ledger.save({...row,state:'accepted'},profile);
+  assert.equal(ledger.rows()[0].state,'accepted');
+  assert.deepEqual(ledger.profile(row),profile);
+});
+test('pending review retains only format IDs across restart and clearing invalidates them permanently',t=>{
+  const {dirs,calls,opts}=fixture(t);
+  const home=join(dirs[2],'pending');
+  let ledger,q;
+  function restart(){
+    q?.close();
+    ledger=openLedger(home);
+    q=queue(dirs.slice(0,2),{...opts,ledger});
+  }
+  restart();t.after(()=>q.close());
+  const pending=[0,1,0].map(project=>{
+    const first=job(project);q.apply(first);calls.at(-1).child.finish();
+    q.apply({action:'revise',id:first.id});
+    const follow={...job(project),parent:first.id,text:'先说结论'};
+    q.apply(follow);calls.at(-1).child.finish();return follow.id;
+  });
+  restart();
+  assert.doesNotMatch(JSON.stringify(ledger.rows()),/先说结论/);
+  assert.deepEqual(ledger.rows().filter(j=>j.signals).map(j=>j.signals),[['lead'],['lead'],['lead']]);
+  q.apply({action:'accept',id:pending[0]});
+  assert.equal(q.snapshot().projects[0].learning.entries[0].count,1);
+  q.apply({action:'learning',id:randomUUID(),project:0,mode:'reset',allow:true});
+  restart();
+  assert.deepEqual(ledger.rows().filter(j=>j.signals).map(j=>j.id),[pending[1]]);
+  for(const id of pending.slice(1))q.apply({action:'accept',id});
+  assert.deepEqual(q.snapshot().projects[0].learning.entries,[]);
+  assert.equal(q.snapshot().projects[1].learning.entries[0].count,1);
+  assert.equal(ledger.rows().some(j=>j.signals),false);
+});

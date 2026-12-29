@@ -5,7 +5,7 @@ on:
       native_mac:
         description: Run on Apple Silicon instead of cross-compiling on Intel
         type: boolean
-        default: false
+        default: true
   push:
     branches: ['feat/csc-*-native-pilot']
 permissions:
@@ -20,7 +20,7 @@ jobs:
             platform: windows
             format: nsis
             artifact: 'desktop/src-tauri/target/release/bundle/nsis/*-setup.exe'
-          - os: ${{ inputs.native_mac && 'macos-latest' || 'macos-15-intel' }}
+          - os: ${{ github.event_name == 'workflow_dispatch' && !inputs.native_mac && 'macos-15-intel' || 'macos-latest' }}
             platform: macos
             format: dmg
             artifact: 'desktop/src-tauri/target/aarch64-apple-darwin/release/bundle/dmg/*.dmg'

@@ -24,6 +24,7 @@
   <header>
     <button id="toggle" aria-label="切换工作列表" title="工作列表"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/></svg></button>
     <span id="heading">新工作</span>
+    <button id="manage" aria-label="管理这件工作" title="命名与安排" hidden><svg viewBox="0 0 24 24"><path d="M5 12h.01M12 12h.01M19 12h.01" stroke-width="3.5"/></svg></button>
     <button id="pending" hidden></button>
     <button id="quick" title="新建工作" aria-label="新建工作"><svg><use href="#plus"/></svg></button>
     <button id="focus" aria-pressed="false"><svg viewBox="0 0 24 24"><path d="M3 9V4h5m8 0h5v5M3 15v5h5m8 0h5v-5"/><circle cx="12" cy="12" r="3"/></svg><span>专注</span></button>
@@ -37,8 +38,11 @@
     <p id="notice" role="alert"></p>
     <form id="composer">
       <button type="button" id="context" hidden></button>
+      <div id="attached"></div>
       <textarea rows="3" id="prompt" maxlength="6000" aria-label="交代工作" placeholder="写下目标，或者随手记下一件事…" autofocus></textarea>
+      <div id="matches"></div>
       <div class="controls">
+        <button type="button" id="attach" hidden title="引用同一文件夹的结果" aria-label="引用工作结果"><svg viewBox="0 0 24 24"><path d="m19 13-7 7a6 6 0 0 1-8-9l9-9a4 4 0 0 1 6 6L10 17a2 2 0 1 1-3-3l8-8"/></svg></button>
         <button type="button" id="add" hidden><svg><use href="#folder"/></svg><span>打开文件夹</span></button>
         <select id="project" aria-label="工作文件夹" hidden></select>
         <select id="permission" aria-label="允许的操作"><option value="read">分析与起草</option><option value="ask">允许执行</option></select>
@@ -46,17 +50,38 @@
       </div>
     </form>
     <div class="bar foot"><span id="route"></span><span id="shortcut"></span></div>
+    <section id="agenda" aria-label="建议先看" hidden></section>
   </div>
 </main>
+<dialog id="workOptions">
+  <form method="dialog">
+    <div class="bar"><h2>安排这件工作</h2><button aria-label="关闭" value="cancel" type="button" id="dismissWork">×</button></div>
+    <label>工作名称<input id="nickname" maxlength="48" placeholder="取个名字，下次打开还能找到"></label>
+    <p>只在本机保存这个名称。留空使用临时标题。</p>
+    <div id="priorities"></div>
+    <button class="primary" value="save">保存名称</button>
+  </form>
+</dialog>
+<dialog id="sources">
+  <div class="bar"><h2>引用工作结果</h2><button id="dismissSources" aria-label="关闭">×</button></div>
+  <p>只列出同一文件夹本次打开后完成的结果。先预览，再添加到新工作。最多三项，仅用于分析。</p>
+  <div id="choices"></div>
+</dialog>
+<dialog id="today">
+  <div class="bar"><h2 id="todayTitle">今天先做什么</h2><button id="dismissToday" aria-label="关闭">×</button></div>
+  <div id="actions"></div>
+  <p id="planNote"></p><button id="plan">起草安排</button>
+</dialog>
 <dialog id="prefs">
   <div class="bar"><h2>设置</h2><button id="close" aria-label="关闭">×</button></div>
   <label class="bar">新任务使用<select id="client"><option value="">自动选择</option></select></label>
   <p>自动选择 Codex 或 Claude。Antigravity 需手动选择。沿用本机登录，发送后可能消耗模型额度。</p>
   <div id="hosts">正在检查…</div>
   <div class="bar"><button id="refresh">重新检查</button><small>清单无法证明 Hook 实际生效</small></div>
+  <section id="learning"></section>
   <h3>近七天</h3><div id="stats"></div>
-  <p>只统计工作台内的操作。参与自动选择的客户端同类验收均满三项后，自动选择会优先参考首次通过率。</p>
-  <p>本机只保留任务编号、目录、会话关联和状态。退出后正文不保留，客户端可能另存原生历史。</p>
+  <p>只统计工作台内的操作。默认按文件夹分别统计，参与自动选择的客户端同类验收均满三项后，自动选择会优先参考首次通过率。</p>
+  <p>本机保留任务编号、目录、会话关联、状态、你填写的工作名称、优先级和反馈记录。退出后正文不保留，客户端可能另存原生历史。</p>
 </dialog>
 <dialog id="confirm"><h2 id="confirmTitle"></h2><p id="confirmBody"></p><form method="dialog" class="bar"><button value="no" autofocus>取消</button><button class="primary" value="yes">确认</button></form></dialog>
 <script type="module" src="./desk.js"></script>
