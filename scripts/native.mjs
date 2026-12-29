@@ -64,6 +64,7 @@ export function conversation(job, io) {
   const acp=client==='agy';
   const send=msg=>io.write(acp?{jsonrpc:'2.0',...msg}:msg);
   let waiting,turn;
+  const rendered=new Set();
   function request(n,method,params) {
     waiting=n;send({id:n,method,params});
   }
@@ -95,8 +96,14 @@ export function conversation(job, io) {
         return;
       }
       if(!turn || p.threadId!==id)return;
-      if(m.method==='item/agentMessage/delta' && p.turnId===turn)delta(p.delta);
-      if(m.method==='item/completed' && p.turnId===turn && p.item?.type==='agentMessage' && !streamed)delta(p.item.text);
+      if(m.method==='item/agentMessage/delta' && p.turnId===turn){
+        if(streamed&&!rendered.has(p.itemId))delta('\n\n');
+        rendered.add(p.itemId);delta(p.delta);
+      }
+      if(m.method==='item/completed' && p.turnId===turn && p.item?.type==='agentMessage' && !rendered.has(p.item.id)){
+        if(streamed)delta('\n\n');
+        rendered.add(p.item.id);delta(p.item.text);
+      }
       if(m.method==='turn/completed') {
         check(p.turn?.id===turn && p.turn.status==='completed');io.done();
       }

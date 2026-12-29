@@ -53,3 +53,18 @@ test('missing, disabled and unobserved plugins are distinct',()=>{
   assert.equal(p.missing.length,5);
   assert.throws(()=>pluginReport('codex',{}));
 });
+
+test('Codex does not mistake commentary for the final answer or duplicate completed chunks',()=>{
+  const c=session('codex',{permission:'read',session:'abc'});
+  c.receive({id:1,result:{}});
+  assert.equal(c.sent.at(-1).method,'thread/resume');
+  c.receive({id:2,result:{thread:{id:'abc',ephemeral:false},cwd:'/project',sandbox:{type:'readOnly'},approvalPolicy:'never'}});
+  c.receive({id:3,result:{turn:{id:'t'}}});
+  const event=(method,params)=>c.receive({method,params:{threadId:'abc',turnId:'t',...params}});
+  event('item/agentMessage/delta',{itemId:'first',delta:'progress'});
+  event('item/completed',{item:{type:'agentMessage',id:'first',text:'progress'}});
+  event('item/completed',{item:{type:'agentMessage',id:'second',text:'answer'}});
+  assert.equal(c.output.join(''),'progress\n\nanswer');
+  assert.throws(()=>event('turn/completed',{turn:{id:'different',status:'completed'}}));
+  assert.ok(!c.complete());
+});

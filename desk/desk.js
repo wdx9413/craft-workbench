@@ -6,6 +6,7 @@ const labels={review:'待验收',accepted:'已验收',revise:'需改进',approva
   failed:'未完成',cancelled:'已停止',queued:'排队中',running:'执行中',stopping:'停止中'};
 const names={codex:'Codex',claude:'Claude',agy:'Antigravity'};
 const prompt=el('prompt');
+const stale=()=>parent&&!jobs.some(j=>j.id===parent.id&&j.resumable);
 const live=j=>['running','approval','queued','stopping'].includes(j.state);
 let rev=-1,busy=false,online=false,selected='',parent=null,uncertain,health,diagnosing=false;
 let jobs=[],projects=[],clients=[];
@@ -48,9 +49,10 @@ function sync(){
   const client=el('client').value||suggestion;
   el('project').title=project?.path||'';
   el('route').textContent=!clients.length?'未找到客户端，请检查设置':
-    !project?'先用 ＋ 选择工作目录':!client?'正在选择客户端…':
+    !project?'先用 ＋ 选择工作目录':project.locked?'先展开中断任务，核对是否已停止':
+    stale()?'接续目标已变化，请先保留草稿并重新选择':!client?'请检查登录或手动选择客户端':
     names[client]+' · '+(editing?'可在项目内操作，部分动作无需逐次确认':'分析模式，按客户端能力限制工具');
-  el('send').disabled=!online||busy||!project||!client||!prompt.value.trim()||!!uncertain;
+  el('send').disabled=!online||busy||!project||project.locked||stale()||!client||!prompt.value.trim()||!!uncertain;
   el('context').hidden=!parent;
   el('target').textContent=parent?'接续 · '+parent.title:'';
   el('project').disabled=el('client').disabled=!!parent;
@@ -65,7 +67,10 @@ async function suggest(){
     if(n===sequence){suggestion=plan.client;el('route').title=plan.reason;sync();}
   }catch{if(n===sequence)el('route').textContent='请选择可用的客户端';}
 }
-function follow(j){
+function follow(j,submitted=false){
+  if(!submitted && (busy||prompt.value.trim())){
+    warn('当前草稿已保留。请先处理草稿再切换任务。');return;
+  }
   parent=j;
   if(j){
     el('project').value=String(j.project);el('client').value=j.client;
@@ -115,7 +120,12 @@ function draw(j){
         if(await send('revise')&&j.resumable)follow(j);
       }));
     }
-    if(!live(j))actions.append(button('归档',()=>send('archive')));
+    if(j.state==='unknown'){
+      actions.append(button('核对中断任务',async()=>{
+        if(await confirmAction('确认原客户端已停止？','请先核对原生会话和已产生的变更。确认后将解除工作区锁，不会重新提交任务。'))
+          await act({action:'reconcile',id:j.id,allow:true});
+      }));
+    }else if(!live(j))actions.append(button('归档',()=>send('archive')));
     article.append(answer);
     if(j.hooks)article.append(element('small','Craft Hook 已信任并启用 '+j.hooks.trusted+'/'+j.hooks.total+' · 本次会话声明'));
     article.append(actions);
@@ -149,6 +159,7 @@ function render(data){
     el('project').replaceChildren(...projects.map((p,i)=>new Option(p.name,i)));
     if(last)el('project').value=last;
   }
+  projects=data.projects;
   if(!clients.length){
     clients=data.clients;
     clients.forEach(c=>el('client').add(new Option(names[c],c)));
@@ -156,7 +167,7 @@ function render(data){
   }
   if(!jobs.some(j=>j.id===selected))selected='';
   if(!prompt.value && !parent && !busy && data.rev>0)suggest();
-  if(parent&&!jobs.some(j=>j.id===parent.id&&j.resumable))follow(null);
+
   el('intro').hidden=el('samples').hidden=!!jobs.length;
   el('board').hidden=!jobs.length;
   const count=state=>jobs.filter(j=>j.state===state).length;
@@ -178,7 +189,7 @@ async function act(body){
     if(body.action==='submit'){
       selected=body.id;
       if(prompt.value===body.text)prompt.value='';
-      follow(null);
+      if(!prompt.value)follow(null,true);
     }
     render(data);warn('');
     if(body.action==='submit')el('jobs').lastElementChild?.scrollIntoView({block:'center'});
@@ -196,8 +207,11 @@ el('composer').onsubmit=async e=>{
   const project=Number(el('project').value);
   const permission=el('permission').value;
   const text=prompt.value;
+  const bound=parent?.id;
   if(permission==='ask'&&!await confirmAction('允许执行本次任务？',names[client]+' · '+projects[project].path+
     '\n客户端可按本机权限运行工具、修改项目。客户端要求批准时会在这里询问。'))return;
+  if(stale()||bound!==parent?.id||el('send').disabled||text!==prompt.value||
+     project!==Number(el('project').value)||client!==(el('client').value||suggestion))return;
   await act({action:'submit',id:crypto.randomUUID(),client,kind:kind(),project,permission,text,parent:parent?.id});
 };
 let typing;
@@ -217,6 +231,7 @@ el('add').onclick=async()=>{
   try{
     const path=await invoke('choose_project_folder');
     if(!path)return;
+    if(prompt.value.trim()){warn('有未发送的草稿，请先处理后再添加目录。');return;}
     const result=await request({action:'add',path});
     render(result);el('project').value=result.project;warn('');sync();
   }catch{warn('无法添加目录，请检查路径和访问权限。');}
@@ -229,7 +244,7 @@ async function diagnose(){
   diagnosing=true;el('refresh').disabled=true;
   try{
     const {hosts,install}=await request({action:'hosts'});
-    health=hosts;
+    health=hosts;suggest();
     const installing=install?.state==='busy';
     const rows=hosts.map(({client,plugins,login,error,available})=>{
       const row=element('div');

@@ -105,3 +105,56 @@ test('timeout waits for process close and never retries',async t=>{
   assert.equal(q.snapshot().jobs[0].state,'stopping');
   calls[0].child.finish();assert.equal(calls.length,1);assert.equal(q.snapshot().jobs[0].state,'cancelled');
 });
+
+test('unconfirmed work retains a lock across restarts, queued turns are never replayed',t=>{
+  const {dirs,calls,opts}=fixture(t);
+  const saved=new Map();
+  const ledger={rows:()=>structuredClone([...saved.values()]),save:j=>{
+    const {requests,child,force,timer,...row}=j;saved.set(j.id,{...row});
+  },close(){}};
+  const a=job(0),b=job(3);
+  const first=queue(dirs,{...opts,ledger});
+  t.after(()=>{first.close();calls[0].child.finish();});
+  first.apply(a);first.apply(b);calls[0].child.begin();
+  const second=queue(dirs,{...opts,ledger});
+  t.after(()=>second.close());
+  assert.deepEqual(second.snapshot().jobs.map(j=>j.state),['unknown','cancelled']);
+  assert.equal(second.snapshot().projects[3].locked,true);
+  const resume={...job(0),parent:a.id};
+  assert.throws(()=>second.apply(resume));
+  assert.throws(()=>second.apply(job(3)));
+  assert.throws(()=>second.apply({...a,action:'archive'}));
+  assert.throws(()=>second.apply({...a,action:'reconcile',allow:false}));
+  assert.equal(calls.length,1);
+  second.apply({...a,action:'reconcile',allow:true});
+  assert.throws(()=>second.apply({...resume,client:'claude'}));
+  assert.throws(()=>second.apply({...resume,project:2}));
+  second.apply(resume);calls[1].child.finish();
+  assert.equal(calls[1].child.lines.find(x=>x.method==='thread/resume').params.threadId,'thread');
+  assert.equal(second.snapshot().jobs[2].task,a.id);
+  assert.throws(()=>second.apply({...resume,id:randomUUID()}));
+});
+test('approval replies match one pending request, feedback survives archive',t=>{
+  const {dirs,opts,calls}=fixture(t);
+  const q=queue(dirs,opts);t.after(()=>q.close());
+  const a={...job(1,'agy'),permission:'ask'};
+  q.apply(a);
+  const child=calls[0].child;
+  child.receive({id:1,result:{}});
+  child.receive({id:2,result:{sessionId:'test',modes:{currentModeId:'default'}}});
+  child.receive({id:9,method:'session/request_permission',params:{sessionId:'test',toolCall:{title:'edit'},options:[{kind:'allow_once',optionId:'one'}]}});
+  const {key}=q.snapshot().jobs[0].approval;
+  const decision={action:'decide',id:a.id,key,allow:true};
+  assert.throws(()=>q.apply({...decision,key:'stale'}));
+  q.apply(decision);
+  assert.equal(child.lines.at(-1).result.outcome.optionId,'one');
+  assert.throws(()=>q.apply(decision));
+  child.receive({method:'session/update',params:{sessionId:'test',update:{sessionUpdate:'agent_message_chunk',content:{text:'done'}}}});
+  child.receive({id:4,result:{stopReason:'end_turn'}});
+  child.emit('close',0);
+  q.apply({action:'accept',id:a.id});
+  assert.throws(()=>q.apply({action:'revise',id:a.id}));
+  q.apply({action:'archive',id:a.id});
+  const {stats}=q.snapshot();
+  assert.equal(stats.first,1);assert.equal(stats.decisions,1);assert.equal(stats.tasks,1);
+});

@@ -45,6 +45,16 @@ export function queue(dirs,{env=process.env,launch=spawn,find=executable,notify=
   const excluded=(env.CRAFT_PILOT_EXHAUSTED||'').split(',').map(s=>s.trim());
   const clients=hosts.filter(c=>bins[c]&&!excluded.includes(c));
   const jobs=new Map();
+  let signedOut=new Set();
+  const manager=hostManager(bins,env);
+  async function diagnose(){
+    const results=await manager.status();
+    signedOut=new Set(results.filter(h=>h.login==='missing').map(h=>h.client));
+    return results;
+  }
+  function locked(dir){
+    return [...jobs.values()].some(j=>j.state==='unknown'&&overlaps(j.lock||j.root,dir.lock));
+  }
   let rev=0,closing=false;
   const changed=()=>notify(++rev);
   function add(dir){
@@ -56,8 +66,9 @@ export function queue(dirs,{env=process.env,launch=spawn,find=executable,notify=
     projects.push(entry);changed();return projects.length-1;
   }
   for(const row of ledger?.rows()||[]){
-    const interrupted=live(row)||row.state==='queued';
-    if(interrupted){row.state='unknown';ledger.save(row);}
+    if(live(row)||row.state==='queued'){
+      row.state=row.state==='queued'?'cancelled':'unknown';ledger.save(row);
+    }
     const job={...row,project:-1,restored:true,title:'历史任务 · '+row.id.slice(0,8),output:''};
     jobs.set(job.id,job);
     if(desktop&&!row.archived){
@@ -71,7 +82,7 @@ export function queue(dirs,{env=process.env,launch=spawn,find=executable,notify=
     let routing=stats().routing;
     try{routing=brief(env.CRAFT_PILOT_BRIEF).routing||routing;}catch{ /* optional private brief */ }
     const panes=[...jobs.values()].filter(live).map(j=>({client:j.client,status:'working'}));
-    const plan=decide({command:'new',kind,routing,agent},panes,clients,env.CRAFT_PILOT_AGENT);
+    const plan=decide({command:'new',kind,routing,agent},panes,clients.filter(c=>!signedOut.has(c)),env.CRAFT_PILOT_AGENT);
     if(!agent&&!env.CRAFT_PILOT_AGENT&&plan.reason.startsWith('目录'))
       plan.reason=panes.length?'优先空闲客户端':'同类验收样本不足，按可用顺序选择';
     return plan;
@@ -172,9 +183,10 @@ export function queue(dirs,{env=process.env,launch=spawn,find=executable,notify=
       const dir=projects[project];
       if(!Number.isInteger(project)||!dir||!['read','ask'].includes(permission)||
          typeof text!=='string'||!text.trim()||text.length>6000||clean(text)!==text)throw Error('请检查项目、权限和输入');
+      if(locked(dir))throw Error('工作区有中断任务，请先核对是否已停止');
       const prev=parent?jobs.get(parent):null;
       if(parent && (!prev || !visible(prev)||!same(prev,dir)||!validSession(prev.session)||client!==prev.client||
-        !['review','accepted','revise','failed','unknown','cancelled'].includes(prev.state)||
+        !['review','accepted','revise','failed','cancelled'].includes(prev.state)||
         [...jobs.values()].some(x=>x.parent===parent)))throw Error('请从原会话的最新结果接续');
       if(client!==undefined && !clients.includes(client))throw Error('指定的客户端不可用');
       const plan=suggest(kind,client);
@@ -183,6 +195,10 @@ export function queue(dirs,{env=process.env,launch=spawn,find=executable,notify=
       save(j);jobs.set(id,j);pump();return;
     }
     if(!old||!visible(old))throw Error('找不到任务');
+    if(old.state==='unknown'){
+      if(action!=='reconcile'||allow!==true)throw Error('请核对原生任务');
+      old.state='cancelled';save(old);return;
+    }
     if(action==='stop')stop(old,'已请求停止，请核对实际进度');
     else if(action==='decide'&&old.state==='approval'&&old.requests[0].key===key&&typeof allow==='boolean'){
       const request=old.requests.shift();
@@ -196,16 +212,16 @@ export function queue(dirs,{env=process.env,launch=spawn,find=executable,notify=
   }
   function snapshot(){
     const parents=new Set([...jobs.values()].map(j=>j.parent));
-    return {rev,clients,stats:stats(),projects:projects.map(({root})=>({name:clean(basename(root)),path:clean(root)})),
+    return {rev,clients,stats:stats(),projects:projects.map(p=>({name:clean(basename(p.root)),path:clean(p.root),locked:locked(p)})),
       jobs:[...jobs.values()].filter(visible).sort((a,b)=>a.created-b.created).map(j=>{
         const {id,title,client,kind,state,reason,clipped,restored,created,task,permission}=j;
         const approval=j.requests?.[0];
         return {id,title,client,kind,state,reason,clipped,restored,created,task,permission,hooks:j.hooks,
-          project:projects.findIndex(p=>same(j,p)),resumable:!!j.session&&!parents.has(id)&&!live(j)&&state!=='queued',
+          project:projects.findIndex(p=>same(j,p)),resumable:!locked(projects.find(p=>same(j,p)))&&!!j.session&&!parents.has(id)&&!live(j)&&state!=='queued',
           approval:approval&&{key:approval.key,label:approval.label}};
       })};
   }
-  return {apply,snapshot,suggest,add,manager:hostManager(bins,env),output:id=>jobs.get(id)?.output||'',close(){
+  return {apply,snapshot,suggest,add,manager,diagnose,output:id=>jobs.get(id)?.output||'',close(){
     if(closing)return;
     closing=true;
     for(const job of jobs.values())if(live(job)||job.state==='queued')stop(job,'工作台关闭');
@@ -247,7 +263,7 @@ export async function start(dirs,options={}){
       const r=JSON.parse(body);
       if(r.action==='suggest')return json(tasks.suggest(r.kind));
       if(r.action==='output')return json({text:tasks.output(r.id)});
-      if(r.action==='hosts')return json({hosts:await tasks.manager.status(),install});
+      if(r.action==='hosts')return json({hosts:await tasks.diagnose(),install});
       if(r.action==='install'){
         if(r.confirm!==true||!hosts.includes(r.client)||install?.state==='busy')return json({},400);
         install={client:r.client,state:'busy'};

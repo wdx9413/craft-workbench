@@ -17,8 +17,8 @@ export function openLedger(root) {
     db.exec('CREATE TABLE IF NOT EXISTS turns (id TEXT PRIMARY KEY, data TEXT NOT NULL)');
     const write=db.prepare('INSERT OR REPLACE INTO turns VALUES (?,?)');
     return {
-      save({id,root,client,kind,session,state,parent,task,created,decisions,feedback,archived,ended,device,inode}) {
-        write.run(id,JSON.stringify({id,root,client,kind,session,state,parent,task,created,decisions,feedback,archived,ended,device,inode}));
+      save({id,root,client,kind,session,state,parent,task,created,decisions,feedback,archived,ended,device,inode,lock}) {
+        write.run(id,JSON.stringify({id,root,client,kind,session,state,parent,task,created,decisions,feedback,archived,ended,device,inode,lock}));
       },
       rows:()=>db.prepare('SELECT data FROM turns ORDER BY rowid').all().map(r=>JSON.parse(r.data)),
       close(){db.close();lock.close();}

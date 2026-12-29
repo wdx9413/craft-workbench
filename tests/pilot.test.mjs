@@ -126,6 +126,7 @@ test('local brief combines decisions with blocked panes and selects by reviewed 
   data.generated='2020-01-01';save();
   assert.match(plan().reason,/目录/);
   assert.throws(()=>f.invoke('status','--brief',file),/过期/);
+  data.generated=new Date().toISOString();save();
   chmodSync(file,0o644);
   if(process.getuid)assert.throws(()=>f.invoke('status','--brief',file),/私有/);
   else assert.doesNotThrow(()=>f.invoke('status','--brief',file));
