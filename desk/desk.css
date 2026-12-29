@@ -9,11 +9,10 @@ button:hover,select:hover{background:var(--hover)}
 button:disabled,select:disabled{cursor:default;opacity:.55}
 :focus-visible{outline:2px solid var(--blue);outline-offset:1px}
 svg{display:block;width:17px;height:17px;flex:none;fill:none;stroke:currentColor;stroke-width:1.65;stroke-linejoin:round;stroke-linecap:round}
-.logo,.flight{stroke:none}
 aside{width:248px;flex:none;display:flex;flex-direction:column;gap:6px;background:var(--side);border-right:1px solid var(--line);padding:0 13px 12px}
 .brand{height:66px;padding:0 7px;gap:9px;font-size:18px;font-weight:650;letter-spacing:-.5px}
 .brand span{font-size:12px;font-weight:450;color:var(--muted);letter-spacing:1px}
-.logo{width:27px;height:27px}
+.logo{width:38px;height:38px;filter:drop-shadow(0 1px 1px #16276814)}
 #new{background:var(--paper);border:1px solid var(--line);padding:9px 11px;font-weight:550;box-shadow:0 1px 2px #15224308}
 #new:hover{border-color:var(--blue)}
 #new svg{color:var(--blue)}
@@ -35,9 +34,9 @@ nav p{font-size:12px;line-height:1.7;margin-top:8px}
 .running .dot,.dot.running{background:#6178ef}
 .review .dot,.accepted .dot,.dot.review,.dot.accepted{background:var(--green)}
 :is(.approval,.unknown,.failed) .dot,.dot:is(.approval,.unknown,.failed){background:#d98530}
-#settings{border-top:1px solid var(--line);padding:14px 10px 6px;border-radius:0;color:var(--muted)}
+#dayView{border-top:1px solid var(--line);padding:14px 10px 6px;border-radius:0;color:var(--muted)}
 main{min-width:0;flex:1;display:flex;flex-direction:column;height:100%;overflow:auto}
-header{flex:none;min-height:53px;border-bottom:1px solid var(--line);padding:0 18px;gap:7px;color:var(--muted)}
+header{flex:none;min-height:66px;padding:0 22px;gap:6px;color:var(--muted)}
 header button{padding:7px}
 #heading{margin-right:auto;font-weight:500;color:var(--ink);font-size:13px}
 #pending{background:var(--warm);color:var(--amber);flex-shrink:0}
@@ -56,25 +55,22 @@ pre{font:inherit;white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.85;ma
 .actions button,.meta button{color:var(--muted);font-size:12px;padding:4px 6px}
 .actions button:first-child{color:var(--blue)}
 #dock{width:min(calc(100% - 46px),740px);padding:10px 0 16px}
-#thread[hidden]+#dock{margin:auto;width:min(86%,680px);padding:12px 0 clamp(18px,12vh,138px)}
-#welcome{text-align:center;margin:0 auto 26px}
-.flight{width:108px;height:54px;margin:0 auto 10px}
-h1{font-size:clamp(24px,3vw,30px);font-weight:600;letter-spacing:-.5px;margin:0}
-#composer{padding:12px;background:var(--paper);border:1px solid #cdd2de;border-radius:14px;box-shadow:0 5px 24px #22375c0b,0 1px 3px #22375c06}
-#composer:focus-within{border-color:#8595dd;box-shadow:0 0 0 3px #6178ef0d,0 6px 26px #22375c0a}
-textarea{display:block;resize:none;width:100%;font-size:15px;padding:6px;outline:none!important;max-height:20vh}
+#thread[hidden]+#dock{margin:auto;width:min(86%,652px);padding:0 0 clamp(30px,13vh,126px)}
+#composer{padding:14px 15px 12px;background:var(--paper);border:1px solid var(--line);border-radius:22px;box-shadow:0 6px 26px #15275308,0 1px 4px #16275307}
+#composer:focus-within{border-color:var(--edge);box-shadow:0 5px 28px #1627530c,0 1px 4px #16275308}
+textarea{display:block;resize:none;width:100%;font-size:17px;padding:7px;outline:none!important;max-height:20vh}
 #context{font-size:12px;padding:4px 8px;margin-bottom:4px}
 .controls{gap:4px;margin-top:7px}
 .controls :is(select,button){font-size:12px;color:var(--muted);padding:6px;max-width:37%;text-overflow:ellipsis}
 .controls #add{background:var(--side);gap:5px}
 #send,.primary{background:#485bdd;color:white}
-#send{margin-left:auto;padding:8px;border-radius:9px}
-#send:disabled{opacity:.42}
+#send{margin-left:auto;padding:8px;border-radius:50%}
+#send:disabled{opacity:1;background:var(--idle)}
 #send svg{stroke-width:2}
 .bar{justify-content:space-between}
 .foot{margin:8px 5px 0;gap:10px}
 #shortcut{flex:none}
-.decision,#notice{padding:14px;border-radius:9px;background:var(--warm);color:var(--amber);margin:10px 0}
+.decision:not(.statusRow),#notice{padding:14px;border-radius:9px;background:var(--warm);color:var(--amber);margin:10px 0}
 .decision button{display:inline-flex;margin-right:10px;border:1px solid currentColor}
 .decision pre{max-height:38vh;overflow:auto}
 #notice:empty{display:none}
@@ -96,7 +92,6 @@ p,small{color:var(--muted);font-size:13px;white-space:pre-line;overflow-wrap:any
   #composer{padding:8px}
   #thread{padding:0 13px 18px;scrollbar-gutter:auto}
 }
-@media(max-height:530px){.flight{display:none}#welcome{margin:0 0 8px}h1{font-size:20px}#thread[hidden]+#dock{padding-bottom:8px}}
 @media(prefers-color-scheme:dark){
   :root{color-scheme:dark;--ink:#e6e9f3;--muted:#a7afc2;--side:#191b21;--paper:#21232b;--line:#333744;--hover:#303441;--blue:#a1b4ff;--tint:#2a3453;--amber:#ffce85;--warm:#3a3024}
   #composer{border-color:#454b59}
@@ -104,11 +99,6 @@ p,small{color:var(--muted);font-size:13px;white-space:pre-line;overflow-wrap:any
 #manage{margin-left:-3px}
 #heading:has(+ #manage:not([hidden])){margin-right:0}
 #manage{margin-right:auto}
-#agenda{margin:22px 0 0;padding:0 5px}
-#agenda h3{margin:0;font-weight:500;letter-spacing:.05em}
-#agenda .bar{margin-bottom:4px;padding-left:5px}
-#agenda .bar button,#learning button,#today #plan,#choices button,#matches button,#priorities button{color:var(--blue);font-size:12px}
-#agenda .bar button{padding:3px 6px}
 .todo{width:100%;padding:8px 6px;text-align:left;min-height:36px}
 .todo span,#matches button,#attached summary{white-space:nowrap;text-overflow:ellipsis;overflow:hidden;display:block}
 .todo small{margin-left:auto;font-size:12px;flex:none}
@@ -123,8 +113,8 @@ summary{cursor:pointer;overflow-wrap:anywhere}
 details pre{font-size:13px;max-height:27vh;overflow:auto}
 #nickname{background:var(--side);padding:9px;margin-top:7px;border:1px solid var(--line);border-radius:6px}
 #nickname:focus{border-color:var(--blue)}
-#today .todo{flex-wrap:wrap}
-#today .todo span{max-width:90%}
+#today .todo,#activity .todo{flex-wrap:wrap}
+#today .todo span,#activity .todo span{max-width:90%}
 #learning h3{overflow-wrap:anywhere}
 #learning p{margin:6px 0}
 .controls #send{color:white;padding:8px}
@@ -132,11 +122,66 @@ details pre{font-size:13px;max-height:27vh;overflow:auto}
   .controls{flex-wrap:wrap}
   .controls #project{max-width:30%}
   .todo .project{display:none}
-  #agenda{margin-top:8px}
   #heading{min-width:0}
 }
-#agenda.quiet{visibility:hidden;pointer-events:none}
-#agenda .todo{display:grid;grid-template-columns:8px minmax(0,1fr) minmax(0,20%) minmax(0,24%);gap:10px}
-#agenda .todo small{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;margin:0}
-#agenda .todo small:last-child{text-align:right}
-@media(max-width:540px){#agenda .todo{grid-template-columns:8px minmax(0,1fr) minmax(0,39%)}}
+:root{--edge:#cdd4df;--idle:#c7ccd5;--canvas:#f9fafc;--orange:#c76509;--wash:#fff0df}
+main{background:var(--canvas)}
+main:has(#thread:not([hidden])){background:var(--paper)}
+#home{font-size:17px;font-weight:610;letter-spacing:-.55px;color:var(--ink);gap:5px;padding:4px 8px 4px 2px;flex-shrink:0}
+header button:not(#manage){flex-shrink:0}
+header button{border-radius:10px}
+#toggle[aria-expanded=true]{background:var(--hover)}
+#focus span,#health:empty,#heading:empty:before{display:none}
+#heading:before{content:"/";color:var(--edge);margin:0 13px 0 3px}
+#health{font-size:11px}
+#scope{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#scope:disabled{opacity:.68}
+#more{border-radius:50%;background:var(--side)}
+#more[aria-expanded=true]{transform:rotate(45deg);color:var(--blue);background:var(--tint)}
+#options{border-top:1px solid var(--line);padding-top:8px;flex-wrap:wrap}
+#options button,#options select{max-width:100%}
+#shortcut{color:var(--muted);font-size:11px;opacity:.85}
+#route{padding-left:5px}
+textarea::placeholder{color:var(--muted);opacity:.86}
+#welcome{height:122px;display:flex;align-items:end;padding-bottom:15px}
+#agenda{width:100%;padding:0 5px}
+.statusRow{width:100%;min-height:45px;gap:11px;border-radius:12px;overflow:hidden;padding:8px 12px;color:var(--ink);text-align:left;font-size:14px}
+.statusRow:hover{background:var(--hover)}
+.statusRow strong{font-weight:550;font-size:13px;flex:none}
+.statusRow span{overflow:hidden;white-space:nowrap;text-overflow:ellipsis;color:var(--muted)}
+.statusRow:after{content:"";border:solid var(--muted);border-width:1.5px 1.5px 0 0;width:6px;height:6px;transform:rotate(45deg);opacity:.65;margin:0 4px 0 auto;flex:none}
+.statusRow+.statusRow{margin-top:1px}
+.statusRow.decision{margin:0;background:transparent;color:var(--orange);border:0;padding:8px 12px;font-size:14px}
+.statusRow.decision span{color:var(--ink)}
+.statusRow.decision:hover{background:var(--wash)}
+.signal{width:18px;height:18px;flex:none;display:grid;place-items:center;border-radius:50%;font:600 12px/1 system-ui}
+.statusRow.decision .signal{background:var(--orange);color:var(--paper)}
+.statusRow.decision .signal:before{content:"!"}
+.statusRow.active .signal{border:2px solid var(--tint);border-top-color:var(--blue);border-right-color:var(--blue)}
+.statusRow.result .signal{color:var(--green);border:1.5px solid currentColor}
+.statusRow.result .signal:before{content:"✓"}
+.statusRow.result:is(.failed,.revise) .signal{color:var(--orange)}
+.statusRow.result:is(.failed,.revise) .signal:before{content:"·"}
+@media(prefers-reduced-motion:no-preference){
+  .statusRow.running .signal{animation:activity 1.5s linear infinite}
+  @keyframes activity{to{transform:rotate(360deg)}}
+}
+@media(prefers-color-scheme:dark){
+  :root{--edge:#454b59;--idle:#535968;--canvas:#1c1d20;--orange:#ffb469;--wash:#372a1d;--green:#74cbb0}
+}
+@media(max-width:760px){
+  #toggle span{display:none}
+  #home{font-size:15px;padding-right:3px}
+  .logo{width:32px;height:32px}
+  #thread[hidden]+#dock{width:calc(100% - 30px)}
+  .statusRow{padding:7px 5px;gap:8px;font-size:13px}
+  #heading:not(:empty){min-width:12px}
+  header:has(#heading:not(:empty)) #home{font-size:0;gap:0}
+  #heading:before{display:none}
+}
+@media(max-height:560px){
+  header{min-height:46px}
+  #thread[hidden]+#dock{padding-bottom:12px}
+  #welcome{height:104px;padding-bottom:8px}
+}
+.location{color:inherit;font-size:13px;white-space:pre-wrap;overflow-wrap:anywhere;unicode-bidi:plaintext}

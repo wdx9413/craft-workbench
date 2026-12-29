@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="porcelain" x2="0" y2="1">
+      <stop stop-color="#fff"/><stop offset="1" stop-color="#e9eeff"/>
+    </linearGradient>
+    <linearGradient id="wing" x1="0" y1="0" x2=".65" y2="1">
+      <stop stop-color="#7695ff"/><stop offset=".52" stop-color="#546bfa"/><stop offset="1" stop-color="#344ace"/>
+    </linearGradient>
+    <linearGradient id="fold" x2="0" y2="1">
+      <stop stop-color="#eef6ff"/><stop offset="1" stop-color="#95aeff"/>
+    </linearGradient>
+  </defs>
+  <path fill="url(#porcelain)" stroke="#d7def3" stroke-width="6" d="M512 103C182 103 103 125 103 512S182 921 512 921 921 899 921 512 842 103 512 103Z"/>
+  <g transform="translate(196 194) scale(20)">
+    <path fill="url(#wing)" d="M2 14 29 3 19 30l-5-11z"/>
+    <path fill="url(#fold)" d="M14 19 29 3 11 16l-1 10z"/>
+    <path fill="#3348b6" d="m10 26 4-7 2 3z"/>
+  </g>
+</svg>

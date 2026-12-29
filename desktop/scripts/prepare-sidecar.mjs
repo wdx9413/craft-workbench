@@ -1,10 +1,14 @@
 import {copyFile,mkdir,rm} from 'node:fs/promises';
 import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
+import {createRequire} from 'node:module';
 import {execFileSync} from 'node:child_process';
 
 const root=fileURLToPath(new URL('../../',import.meta.url));
 async function prepareSidecar(){
+  // Both the launcher and the native bundles use the visible Workbench mark.
+  const cli=createRequire(import.meta.url).resolve('@tauri-apps/cli/tauri.js');
+  execFileSync(process.execPath,[cli,'icon',join(root,'desk','icon.svg'),'--output',join(root,'dist','icons')]);
   const dest=join(root,'dist','runtime','app');
   // CI may build the arm64 app on an Intel host. Never ship the host's x64 Node.
   const cross=process.platform==='darwin' && process.arch==='x64' &&

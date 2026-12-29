@@ -8,51 +8,58 @@
 </head>
 <body>
 <svg hidden xmlns="http://www.w3.org/2000/svg">
-  <symbol id="mark" viewBox="0 0 32 32"><path fill="#5165e8" d="M2 14 29 3 19 30l-5-11z"/><path fill="#a8bbff" d="M14 19 29 3 11 16l-1 10z"/><path fill="#3348b6" d="m10 26 4-7 2 3z"/></symbol>
   <symbol id="plus" viewBox="0 0 24 24"><path d="M5 12h14M12 5v14"/></symbol>
   <symbol id="folder" viewBox="0 0 24 24"><path d="M3 6a2 2 0 0 1 2-2h5l2 3h7a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2zM3 10h18"/></symbol>
 </svg>
-<aside id="side">
-  <div class="brand"><svg class="logo"><use href="#mark"/></svg>Craft <span>领航员</span></div>
+<aside id="side" hidden>
+  <div class="brand"><img class="logo" src="./icon.svg" alt="">工作历史</div>
   <button id="new"><svg><use href="#plus"/></svg>新建工作<kbd id="newKey"></kbd></button>
   <label id="find"><svg viewBox="0 0 24 24"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></svg><input id="search" type="search" placeholder="搜索工作" aria-label="搜索工作"></label>
   <nav id="list" aria-label="工作列表"></nav>
-  <button id="settings"><svg viewBox="0 0 24 24"><path d="M3 7h5m5 0h8M3 17h10m5 0h3"/><circle cx="10" cy="7" r="2.5"/><circle cx="15" cy="17" r="2.5"/></svg>设置<span id="health"></span></button>
+  <button id="dayView"><svg viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="16" rx="3"/><path d="M7 3v4m10-4v4M3 10h18"/></svg>安排今天</button>
 </aside>
 <button id="shade" aria-label="收起列表" hidden></button>
 <main>
   <header>
-    <button id="toggle" aria-label="切换工作列表" title="工作列表"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/></svg></button>
-    <span id="heading">新工作</span>
+    <button id="home" aria-label="返回首页" title="回到输入框"><img class="logo" src="./icon.svg" alt="">Craft</button>
+    <span id="heading"></span>
     <button id="manage" aria-label="管理这件工作" title="命名与安排" hidden><svg viewBox="0 0 24 24"><path d="M5 12h.01M12 12h.01M19 12h.01" stroke-width="3.5"/></svg></button>
     <button id="pending" hidden></button>
-    <button id="quick" title="新建工作" aria-label="新建工作"><svg><use href="#plus"/></svg></button>
-    <button id="focus" aria-pressed="false"><svg viewBox="0 0 24 24"><path d="M3 9V4h5m8 0h5v5M3 15v5h5m8 0h5v-5"/><circle cx="12" cy="12" r="3"/></svg><span>专注</span></button>
+    <button id="quick" hidden title="新建工作" aria-label="新建工作"><svg><use href="#plus"/></svg></button>
+    <button id="toggle" aria-label="工作历史" title="工作历史" aria-controls="side"><svg viewBox="0 0 24 24"><path d="M3 11a9 9 0 1 1 2 7M3 5v6h6m3-4v5l3 2"/></svg><span>历史</span></button>
+    <button id="focus" title="专注" aria-label="专注" aria-pressed="false"><svg viewBox="0 0 24 24"><path d="M3 9V4h5m8 0h5v5M3 15v5h5m8 0h5v-5"/><circle cx="12" cy="12" r="3"/></svg><span>专注</span></button>
+    <button id="settings" aria-label="设置" title="设置"><svg viewBox="0 0 24 24"><path d="M3 7h5m5 0h8M3 17h10m5 0h3"/><circle cx="10" cy="7" r="2.5"/><circle cx="15" cy="17" r="2.5"/></svg><span id="health"></span></button>
   </header>
   <section id="thread" hidden aria-label="当前对话"></section>
   <div id="dock">
     <div id="welcome">
-      <svg class="flight" viewBox="0 0 128 64" aria-hidden="true"><path d="M3 51c19-19 43 19 57-5 12-20-19-25-16-7 2 16 28 10 44-9" fill="none" stroke="#97a8de" stroke-width="1.6" stroke-dasharray="3 5"/><use href="#mark" x="81" y="1" width="43" height="43"/></svg>
-      <h1>想先做点什么？</h1>
+      <section id="agenda" aria-label="工作动态" hidden></section>
     </div>
     <p id="notice" role="alert"></p>
     <form id="composer">
       <button type="button" id="context" hidden></button>
       <div id="attached"></div>
-      <textarea rows="3" id="prompt" maxlength="6000" aria-label="交代工作" placeholder="写下目标，或者随手记下一件事…" autofocus></textarea>
+      <textarea rows="3" id="prompt" maxlength="6000" aria-label="交代工作" placeholder="说说你的想法…" autofocus></textarea>
       <div id="matches"></div>
       <div class="controls">
-        <button type="button" id="attach" hidden title="引用同一文件夹的结果" aria-label="引用工作结果"><svg viewBox="0 0 24 24"><path d="m19 13-7 7a6 6 0 0 1-8-9l9-9a4 4 0 0 1 6 6L10 17a2 2 0 1 1-3-3l8-8"/></svg></button>
+        <button type="button" id="more" aria-controls="options" aria-expanded="false" aria-label="工作选项" title="工作选项"><svg><use href="#plus"/></svg></button>
+        <button type="button" id="scope" aria-label="选择工作文件夹"></button>
+        <button id="send" aria-label="发送"><svg viewBox="0 0 24 24"><path d="M12 20V4m-7 7 7-7 7 7"/></svg></button>
+      </div>
+      <div class="controls" id="options" hidden>
+        <button type="button" id="attach" hidden title="引用同一文件夹的结果" aria-label="引用工作结果"><svg viewBox="0 0 24 24"><path d="m19 13-7 7a6 6 0 0 1-8-9l9-9a4 4 0 0 1 6 6L10 17a2 2 0 1 1-3-3l8-8"/></svg>引用结果</button>
         <button type="button" id="add" hidden><svg><use href="#folder"/></svg><span>打开文件夹</span></button>
         <select id="project" aria-label="工作文件夹" hidden></select>
-        <select id="permission" aria-label="允许的操作"><option value="read">分析与起草</option><option value="ask">允许执行</option></select>
-        <button id="send" aria-label="发送"><svg viewBox="0 0 24 24"><path d="M12 20V4m-7 7 7-7 7 7"/></svg></button>
+        <select id="permission" aria-label="允许的操作"><option value="read">只读</option><option value="ask">本次申请执行</option></select>
       </div>
     </form>
     <div class="bar foot"><span id="route"></span><span id="shortcut"></span></div>
-    <section id="agenda" aria-label="建议先看" hidden></section>
   </div>
 </main>
+<dialog id="activity">
+  <div class="bar"><h2 id="activityTitle"></h2><button id="dismissActivity" aria-label="关闭">×</button></div>
+  <div id="activityItems"></div>
+</dialog>
 <dialog id="workOptions">
   <form method="dialog">
     <div class="bar"><h2>安排这件工作</h2><button aria-label="关闭" value="cancel" type="button" id="dismissWork">×</button></div>

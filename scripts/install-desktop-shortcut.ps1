@@ -7,7 +7,7 @@ $ErrorActionPreference = 'Stop'
 
 $repo = Split-Path -Parent $PSScriptRoot
 $desktop = Join-Path $repo 'desktop'
-$icon = Join-Path $repo 'assets\craft.ico'
+$icon = Join-Path $repo 'dist\icons\icon.ico'
 
 function Get-DesktopExecutable {
   $candidates = @(
@@ -34,7 +34,13 @@ function New-Shortcut([string]$path, [string]$target, [string]$workingDirectory,
   $shortcut.WorkingDirectory = $workingDirectory
   # Always assign: reusing a .lnk must not keep the old launcher's arguments.
   $shortcut.Arguments = $extraArguments
-  if (Test-Path -LiteralPath $icon) { $shortcut.IconLocation = "$icon,0" }
+  if ([IO.Path]::GetExtension($target) -eq '.exe') {
+    $shortcut.IconLocation = "$target,0"
+  } elseif (Test-Path -LiteralPath $icon) {
+    $shortcut.IconLocation = "$icon,0"
+  } else {
+    $shortcut.IconLocation = ''
+  }
   $shortcut.Description = 'Craft Workbench'
   $shortcut.Save()
 }

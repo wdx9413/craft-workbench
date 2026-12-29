@@ -19,8 +19,9 @@
     "active": true,
     "targets": "all",
     "icon": [
-      "../../assets/craft.png",
-      "../../assets/craft.ico"
+      "../../dist/icons/icon.icns",
+      "../../dist/icons/icon.ico",
+      "../../dist/icons/icon.png"
     ],
     "resources": {
       "../../dist/runtime/app/": "app/"

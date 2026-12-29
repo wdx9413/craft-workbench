@@ -527,3 +527,42 @@ test('pending review retains only format IDs across restart and clearing invalid
   assert.equal(q.snapshot().projects[1].learning.entries[0].count,1);
   assert.equal(ledger.rows().some(j=>j.signals),false);
 });
+
+test('home prioritizes decisions, groups running work once and stays empty when idle',async()=>{
+  const {homeStatus}=await import('../desk/work.js');
+  const overview=(...states)=>homeStatus(conversations(states.map((state,i)=>work(String(i),'item '+i,state))));
+  assert.deepEqual(overview(),[]);
+  assert.deepEqual(overview('cancelled','accepted'),[]);
+  const rows=overview('running','queued','approval','unknown','review','stopping');
+  assert.deepEqual(rows.map(r=>r.kind),['decision','active']);
+  assert.deepEqual(rows[0].items.map(g=>g.last.state),['unknown','approval']);
+  assert.deepEqual(rows[1].items.map(g=>g.last.state),['running','queued','stopping']);
+  assert.deepEqual(overview('approval').map(r=>r.kind),['decision']);
+  assert.deepEqual(overview('running').map(r=>r.kind),['active']);
+  assert.deepEqual(overview('review','revise','failed').map(r=>r.items[0].last.state),['failed']);
+  assert.equal(overview('review','review')[0].items[0].id,'1');
+  assert.deepEqual(homeStatus(conversations([work('1','historical','review',0,{restored:true})])),[]);
+  const jobs=[work('1','earlier','approval'),work('2','latest','running',0,{task:'1'})];
+  assert.deepEqual(homeStatus(conversations(jobs)).map(r=>r.kind),['active']);
+  assert.deepEqual(homeStatus(conversations([work('3','later','review',0,{deferUntil:Date.now()+100000})])),[]);
+});
+test('desktop branding and the visible home logo have a shared source',async t=>{
+  const {readFile}=await import('node:fs/promises');
+  const config=JSON.parse(await readFile('desktop/src-tauri/tauri.conf.json','utf8'));
+  assert.deepEqual(config.bundle.icon.map(s=>s.split('/').at(-1)),['icon.icns','icon.ico','icon.png']);
+  const shortcut=await readFile('scripts/install-desktop-shortcut.ps1','utf8');
+  assert.ok(shortcut.includes('$shortcut.IconLocation = "$target,0"'));
+  assert.ok(shortcut.includes('dist\\icons\\icon.ico'));
+  const prepare=await readFile('desktop/scripts/prepare-sidecar.mjs','utf8');
+  assert.match(prepare,/desk.*icon\.svg/);
+  const {dirs,opts}=fixture(t);
+  const server=await start(dirs,opts);t.after(server.close);
+  const {origin}=new URL(server.url);
+  const html=await (await fetch(origin)).text();
+  assert.match(html,/src=".\/icon.svg"/);
+  assert.ok(html.indexOf('id="agenda"')>0&&html.indexOf('id="agenda"')<html.indexOf('id="prompt"'));
+  const icon=await fetch(origin+'/icon.svg');
+  assert.equal(icon.status,200);
+  assert.match(icon.headers.get('content-type'),/image\/svg\+xml/);
+  assert.equal(await icon.text(),await readFile('desk/icon.svg','utf8'));
+});
