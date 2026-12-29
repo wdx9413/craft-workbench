@@ -82,7 +82,7 @@ export function queue(dirs,{env=process.env,launch=spawn,find=executable,notify=
     let routing=stats().routing;
     try{routing=brief(env.CRAFT_PILOT_BRIEF).routing||routing;}catch{ /* optional private brief */ }
     const panes=[...jobs.values()].filter(live).map(j=>({client:j.client,status:'working'}));
-    const plan=decide({command:'new',kind,routing,agent},panes,clients.filter(c=>!signedOut.has(c)),env.CRAFT_PILOT_AGENT);
+    const plan=decide({command:'new',kind,routing,agent},panes,clients.filter(c=>!signedOut.has(c)&&(c!=='agy'||agent==='agy')),env.CRAFT_PILOT_AGENT==='agy'?undefined:env.CRAFT_PILOT_AGENT);
     if(!agent&&!env.CRAFT_PILOT_AGENT&&plan.reason.startsWith('目录'))
       plan.reason=panes.length?'优先空闲客户端':'同类验收样本不足，按可用顺序选择';
     return plan;
@@ -116,10 +116,10 @@ export function queue(dirs,{env=process.env,launch=spawn,find=executable,notify=
     child.stdin.on('error',()=>abort('未确认接收，请核对原生会话'));
     child.stdout.setEncoding('utf8');
     child.stdout.on('error',()=>abort('客户端输出中断'));
-    child.on('close',()=>{
+    child.on('close',code=>{
       clearTimeout(j.timer);clearTimeout(j.force);
       if(j.state==='stopping')j.state=j.error?'failed':'cancelled';
-      else if(complete&&j.output.trim())j.state='review';
+      else if(complete&&j.output.trim()&&(j.client!=='codex'||code===0))j.state='review';
       else {j.state='failed';j.reason='未收到完整结果，请核对登录状态、权限和原生会话';}
       j.ended=Date.now();
       delete j.child;delete j.timer;delete j.force;j.requests=[];
@@ -129,7 +129,7 @@ export function queue(dirs,{env=process.env,launch=spawn,find=executable,notify=
     const receive=conversation({...j,cwd:dir.root},{
       write:m=>child.stdin.write(JSON.stringify(m)+'\n'),
       session:id=>{j.session=id;save(j);},
-      hooks:report=>{j.hooks=report;changed();},
+      input:text=>child.stdin.end(text),
       text:s=>{
         const part=clean(s);
         if(j.output.length+part.length>32000)j.clipped=true;
@@ -143,8 +143,8 @@ export function queue(dirs,{env=process.env,launch=spawn,find=executable,notify=
       done:()=>{
         if(j.requests.length)throw Error();
         complete=true;clearTimeout(j.timer);
-        child.stdin.end();
-        j.force=setTimeout(()=>terminate(child,true),1500);
+        if(!child.stdin.writableEnded)child.stdin.end();
+        j.force=setTimeout(()=>terminate(child,true),j.client==='codex'?10000:1500);
       }
     });
     j.text='';
@@ -218,7 +218,7 @@ export function queue(dirs,{env=process.env,launch=spawn,find=executable,notify=
         if(unbound(j))return {id,state,created,client,restored:true,resumable:false,
           title:'相关工作区存在中断任务 · '+id.slice(0,8),project:projects.findIndex(p=>blocks(j,p))};
         const approval=j.requests?.[0];
-        return {id,title,client,kind,state,reason,clipped,restored,created,task,permission,hooks:j.hooks,
+        return {id,title,client,kind,state,reason,clipped,restored,created,task,permission,
           project:projects.findIndex(p=>same(j,p)),resumable:!locked(projects.find(p=>same(j,p)))&&!!j.session&&!parents.has(id)&&!live(j)&&state!=='queued',
           approval:approval&&{key:approval.key,label:approval.label}};
       })};

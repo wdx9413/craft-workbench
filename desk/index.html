@@ -8,15 +8,10 @@
 </head>
 <body>
 <header>
-  <div class="brand"><svg viewBox="0 0 36 36" aria-hidden="true"><circle cx="18" cy="18" r="16" fill="#202327"/><path d="M8 28 14 14 28 8 22 22Z" fill="#e6c68b"/><path d="M8 28 14 14 22 22Z" fill="white"/><circle cx="18" cy="18" r="2.5" fill="#202327"/></svg>Craft <span>领航员</span></div>
+  <div class="brand"><svg viewBox="0 0 36 36" aria-hidden="true"><circle cx="18" cy="18" r="16" fill="#1976ba"/><path d="M8 28 14 14 28 8 22 22Z" fill="#97d6ff"/><path d="M8 28 14 14 22 22Z" fill="white"/><circle cx="18" cy="18" r="2.5" fill="#1976ba"/></svg>Craft <span>领航员</span></div>
   <div class="tools"><span id="health" role="status">连接中</span><button id="settings" aria-label="客户端与复盘" title="客户端与复盘"><svg viewBox="0 0 24 24" class="line"><path d="M3 7h5m4 0h9M3 17h10m4 0h4"/><circle cx="10" cy="7" r="2.1"/><circle cx="15" cy="17" r="2.1"/></svg></button></div>
 </header>
 <main>
-  <section id="intro">
-    <svg viewBox="0 0 128 80" class="compass" aria-hidden="true"><path d="M4 65C31 61 34 30 62 42S95 70 123 15" fill="none" stroke="currentColor" stroke-width="1.5" stroke-dasharray="3 5"/><circle cx="38" cy="45" r="4" fill="currentColor"/><path d="m55 36 42-24-16 46-8-18z" fill="#bb914c"/><path d="m73 40 24-28-17 34z" fill="#88652f"/><path d="m40 8 2 8 8 2-8 2-2 8-2-8-8-2 8-2z" fill="#dab97c"/></svg>
-    <h1>今天想推进什么？</h1>
-    <p>说出目标就好。任务可以并行，重要决定留给你。</p>
-  </section>
   <section id="board" hidden>
     <div class="bar"><h2>工作进度</h2><span id="counts"></span></div>
     <div id="jobs"></div>
@@ -25,26 +20,26 @@
     <p id="notice" role="alert"></p>
     <form id="composer">
       <div id="context" hidden><span id="target"></span><button type="button" id="reset">新任务 ×</button></div>
-      <textarea rows="3" id="prompt" maxlength="6000" aria-label="工作目标" placeholder="交给我处理…" autofocus></textarea>
+      <textarea rows="3" id="prompt" maxlength="6000" aria-label="工作目标" placeholder="输入任务或问题…" autofocus></textarea>
       <div class="bar controls">
         <button type="button" id="add" title="添加项目" aria-label="添加项目" hidden>＋</button>
         <select id="project" aria-label="工作目录"><option value="" disabled selected>选择目录</option></select>
-        <select id="client" aria-label="客户端"><option value="">自动选择</option></select>
+        <select id="client" aria-label="客户端"><option value="">自动</option></select>
         <select id="permission" aria-label="权限"><option value="read">分析与起草</option><option value="ask">允许执行</option></select>
         <button id="send" aria-label="发送" disabled><svg class="line" viewBox="0 0 24 24"><path d="M12 20V4m-7 7 7-7 7 7"/></svg></button>
       </div>
     </form>
-    <div class="foot"><span id="route"></span><span id="shortcut">⌘ / Ctrl + Enter</span></div>
-    <div id="samples"><button>审查最近的改动</button><button>梳理项目文档</button><button>准备本周总结</button></div>
+    <div class="foot"><span id="route"></span><span id="shortcut">Ctrl + Enter</span></div>
+
   </div>
 </main>
 <dialog id="prefs">
   <div class="bar"><h2>客户端与复盘</h2><button id="close" aria-label="关闭">×</button></div>
-  <p>沿用本机登录和权限。只把任务交给一个客户端。发送后可能消耗模型额度。</p>
+  <p>自动选择 Codex 或 Claude。Antigravity 需手动选择。沿用本机登录，发送后可能消耗模型额度。</p>
   <div id="hosts">正在检查…</div>
   <div class="bar"><button id="refresh">重新检查</button><small>清单无法证明 Hook 实际生效</small></div>
   <h3>近七天</h3><div id="stats"></div>
-  <p>只统计工作台内的操作。各可用客户端同类验收均满三项后，自动选择会优先参考首次通过率。</p>
+  <p>只统计工作台内的操作。参与自动选择的客户端同类验收均满三项后，自动选择会优先参考首次通过率。</p>
   <p>本机只保留任务编号、目录、会话关联和状态。退出后正文不保留，客户端可能另存原生历史。</p>
 </dialog>
 <dialog id="confirm"><h2 id="confirmTitle"></h2><p id="confirmBody"></p><form method="dialog" class="bar"><button value="no" autofocus>取消</button><button class="primary" value="yes">确认</button></form></dialog>

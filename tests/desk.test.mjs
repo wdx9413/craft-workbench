@@ -21,19 +21,18 @@ function fixture(t){
       child.stdout=new PassThrough();child.stdin=new PassThrough();
       child.kill=()=>{child.stopped=true;};
       child.lines=[];
-      child.stdin.on('data',s=>child.lines.push(JSON.parse(s)));
+      child.stdin.on('data',s=>child.lines.push(bin==='codex'?String(s):JSON.parse(s)));
       child.receive=m=>child.stdout.write(JSON.stringify(m)+'\n');
       child.begin=()=>{
-        child.receive({id:1,result:{}});
-        child.receive({id:2,result:{thread:{id:'thread',ephemeral:false},cwd:options.cwd,sandbox:{type:'readOnly'},approvalPolicy:'never'}});
-        child.receive({id:3,result:{turn:{id:'turn'}}});
+        child.receive({type:'thread.started',thread_id:'thread'});
+        child.receive({type:'turn.started'});
       };
       child.finish=(text='complete',code=0)=>{
         if(!code&&!child.stopped){
           if(bin==='codex'){
             child.begin();
-            child.receive({method:'item/agentMessage/delta',params:{threadId:'thread',turnId:'turn',delta:text}});
-            child.receive({method:'turn/completed',params:{threadId:'thread',turn:{id:'turn',status:'completed'}}});
+            child.receive({type:'item.completed',item:{type:'agent_message',id:'msg',text}});
+            child.receive({type:'turn.completed'});
           }else if(bin==='claude'){
             child.receive({type:'control_response',response:{request_id:child.lines[0].request_id,subtype:'success'}});
             child.receive({type:'system',subtype:'init',session_id:'session',cwd:options.cwd,permissionMode:'dontAsk'});
@@ -55,11 +54,11 @@ test('one operation per click, isolated roots run in parallel, same checkout wai
   q.apply(a);assert.throws(()=>q.apply(a));q.apply(b);q.apply(c);q.apply(d);
   assert.deepEqual(calls.map(c=>c.bin),['codex','agy']);
   calls[0].child.begin();
-  assert.equal(calls[0].child.lines.find(x=>x.method==='thread/start').params.sandbox,'read-only');assert.ok(calls[1].args.includes('--sandbox'));
+  assert.equal(calls[0].args[calls[0].args.indexOf('--sandbox')+1],'read-only');assert.ok(calls[1].args.includes('--sandbox'));
   assert.equal(calls[0].options.env.SC_TASK_ID,a.id);
   assert.equal(calls[0].options.env.CODEX_THREAD_ID,undefined);
   assert.deepEqual(calls[0].options.env,{PWD:dirs[3],SC_TASK_ID:a.id});
-  assert.equal(calls[0].child.lines.at(-1).params.input[0].text,a.text);
+  assert.equal(calls[0].child.lines.at(-1),a.text);
   assert.equal(calls[0].args.includes(a.text),false);
   assert.equal(calls[0].options.shell,false);
   q.apply({...d,action:'stop'});q.apply({...a,action:'stop'});
@@ -130,7 +129,7 @@ test('unconfirmed work retains a lock across restarts, queued turns are never re
   assert.throws(()=>second.apply({...resume,client:'claude'}));
   assert.throws(()=>second.apply({...resume,project:2}));
   second.apply(resume);calls[1].child.finish();
-  assert.equal(calls[1].child.lines.find(x=>x.method==='thread/resume').params.threadId,'thread');
+  assert.equal(calls[1].args[calls[1].args.indexOf('resume')+1],'thread');
   assert.equal(second.snapshot().jobs[2].task,a.id);
   assert.throws(()=>second.apply({...resume,id:randomUUID()}));
 });
@@ -196,4 +195,16 @@ test('documented pilot desk command starts, authenticates and exits without subm
     authorization:'Bearer '+link.hash.slice(1),'content-type':'application/json'},body:'{"action":"status"}'});
   assert.equal(r.status,200);
   assert.deepEqual((await r.json()).jobs,[]);
+});
+
+test('Codex CLI must exit successfully even after reporting a completed turn',t=>{
+  const {dirs,opts,calls}=fixture(t);
+  const q=queue(dirs,opts);t.after(()=>q.close());
+  q.apply(job(0));
+  const {child}=calls[0];
+  child.begin();
+  child.receive({type:'item.completed',item:{type:'agent_message',id:'item',text:'answer'}});
+  child.receive({type:'turn.completed'});
+  child.emit('close',1);
+  assert.equal(q.snapshot().jobs[0].state,'failed');
 });

@@ -12,28 +12,24 @@ function session(client, extra={}) {
   const sent=[], output=[], prompts=[], ids=[];
   let complete;
   const channel=conversation({client,cwd:'/project',permission:'ask',text:'hello',...extra},{
-    write:o=>sent.push(o), text:s=>output.push(s), session:id=>ids.push(id),
+    input:text=>sent.push(text), write:o=>sent.push(o), text:s=>output.push(s), session:id=>ids.push(id),
     ask:(label,answer)=>prompts.push({label,answer}), done:()=>{complete=true;}
   });
   return {sent,output,prompts,ids,receive:channel,complete:()=>complete};
 }
-test('Codex checks effective access before sending and routes one native decision',()=>{
-  const c=session('codex');
-  c.receive({id:1,result:{}});
-  const reply={thread:{id:'abc',ephemeral:false},cwd:'/project',sandbox:{type:'workspaceWrite',networkAccess:false},approvalPolicy:'on-request',approvalsReviewer:'user'};
-  c.receive({id:2,result:reply});
-  assert.equal(c.sent.at(-1).method,'turn/start');
-  c.receive({id:3,result:{turn:{id:'t'}}});
-  c.receive({id:55,method:'item/commandExecution/requestApproval',params:{threadId:'abc',turnId:'t',command:'show'}});
-  c.prompts[0].answer(false);
-  assert.deepEqual(c.sent.at(-1),{id:55,result:{decision:'decline'}});
-  c.receive({method:'item/agentMessage/delta',params:{threadId:'abc',turnId:'t',delta:'hello'}});
-  c.receive({method:'turn/completed',params:{threadId:'abc',turn:{id:'t',status:'completed'}}});
-  assert.equal(c.complete(),true);assert.deepEqual(c.output,['hello']);
-  const bad=session('codex',{permission:'read'});
-  bad.receive({id:1,result:{}});
-  assert.throws(()=>bad.receive({id:2,result:reply}));
-  assert.equal(bad.sent.at(-1).method,'thread/start');
+test('Codex uses one sandboxed CLI invocation with stdin and exact session binding',()=>{
+  for(const permission of ['read','ask']){
+    const args=argumentsFor({client:'codex',permission,session:'original'});
+    assert.deepEqual(args.slice(0,2),['exec','--json']);
+    assert.equal(args[args.indexOf('--sandbox')+1],permission==='ask'?'workspace-write':'read-only');
+    assert.deepEqual(args.slice(-3),['resume','original','-']);
+    assert.ok(args.includes('approval_policy="never"'));
+    const c=session('codex',{permission,session:'original'});
+    assert.deepEqual(c.sent,['hello']);
+    assert.throws(()=>c.receive({type:'thread.started',thread_id:'other'}));
+    assert.throws(()=>c.receive({type:'turn.completed'}));
+    assert.equal(c.complete(),undefined);
+  }
 });
 test('Ledger never persists source text, results or executable approvals',t=>{
   const root=mkdtempSync(join(tmpdir(),'ledger-'));t.after(()=>rmSync(root,{recursive:true,force:true}));
@@ -54,19 +50,23 @@ test('missing, disabled and unobserved plugins are distinct',()=>{
   assert.throws(()=>pluginReport('codex',{}));
 });
 
-test('Codex does not mistake commentary for the final answer or duplicate completed chunks',()=>{
-  const c=session('codex',{permission:'read',session:'abc'});
-  c.receive({id:1,result:{}});
-  assert.equal(c.sent.at(-1).method,'thread/resume');
-  c.receive({id:2,result:{thread:{id:'abc',ephemeral:false},cwd:'/project',sandbox:{type:'readOnly'},approvalPolicy:'never'}});
-  c.receive({id:3,result:{turn:{id:'t'}}});
-  const event=(method,params)=>c.receive({method,params:{threadId:'abc',turnId:'t',...params}});
-  event('item/agentMessage/delta',{itemId:'first',delta:'progress'});
-  event('item/completed',{item:{type:'agentMessage',id:'first',text:'progress'}});
-  event('item/completed',{item:{type:'agentMessage',id:'second',text:'answer'}});
+test('Codex renders completed messages once and never accepts a failed turn',()=>{
+  const c=session('codex');
+  c.receive({type:'thread.started',thread_id:'abc'});
+  c.receive({type:'turn.started'});
+  for(const text of ['progress','progress','answer'])
+    c.receive({type:'item.completed',item:{id:text,type:'agent_message',text}});
   assert.equal(c.output.join(''),'progress\n\nanswer');
-  assert.throws(()=>event('turn/completed',{turn:{id:'different',status:'completed'}}));
+  assert.throws(()=>c.receive({type:'turn.failed'}));
   assert.ok(!c.complete());
+});
+test('automatic routing never starts ACP and explicit agy retains its permission channel',async()=>{
+  const {queue}=await import('../scripts/desk.mjs');
+  const q=queue([process.cwd()],{env:{CRAFT_PILOT_AGENT:'agy'},find:name=>name});
+  try{
+    assert.notEqual(q.suggest('code').client,'agy');
+    assert.equal(q.suggest('code','agy').client,'agy');
+  }finally{q.close();}
 });
 
 import {hostManager,childEnvironment} from '../scripts/hosts.mjs';

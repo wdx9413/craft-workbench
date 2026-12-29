@@ -50,9 +50,9 @@ function sync(){
   const missing=health?.some(h=>h.client===client&&h.login==='missing');
   el('project').title=project?.path||'';
   el('route').textContent=!clients.length?'未找到客户端，请检查设置':
-    !project?'先用 ＋ 选择工作目录':project.locked?'先展开中断任务，核对是否已停止':
-    missing?'请先登录所选客户端':stale()?'接续目标已变化，请先保留草稿并重新选择':!client?'请检查登录或手动选择客户端':
-    names[client]+' · '+(editing?'可在项目内操作，部分动作无需逐次确认':'分析模式，按客户端能力限制工具');
+    !project?'点击 ＋ 打开文件夹':project.locked?'先展开中断任务，核对是否已停止':
+    missing?'请先登录所选客户端':stale()?'接续目标已变化，请先保留草稿并重新选择':!client?'请选择客户端':
+    names[client]+' · '+(editing?'可执行命令和修改文件':'分析与起草');
   el('send').disabled=!online||busy||!project||project.locked||missing||stale()||!client||!prompt.value.trim()||!!uncertain;
   el('context').hidden=!parent;
   el('target').textContent=parent?'接续 · '+parent.title:'';
@@ -129,7 +129,6 @@ function draw(j){
       }));
     }else if(!live(j))actions.append(button('归档',()=>send('archive')));
     article.append(answer);
-    if(j.hooks)article.append(element('small','Craft Hook 已信任并启用 '+j.hooks.trusted+'/'+j.hooks.total+' · 本次会话声明'));
     article.append(actions);
   }
   return article;
@@ -170,7 +169,6 @@ function render(data){
   if(!jobs.some(j=>j.id===selected))selected='';
   if(!prompt.value && !parent && !busy && data.rev>0)suggest();
 
-  el('intro').hidden=el('samples').hidden=!!jobs.length;
   el('board').hidden=!jobs.length;
   const count=state=>jobs.filter(j=>j.state===state).length;
   el('counts').textContent=count('approval')+' 待决定 · '+count('running')+' 执行中 · '+count('review')+' 待验收';
@@ -215,7 +213,8 @@ el('composer').onsubmit=async e=>{
   const text=prompt.value;
   const bound=parent?.id;
   if(permission==='ask'&&!await confirmAction('允许执行本次任务？',names[client]+' · '+projects[project].path+
-    '\n客户端可按本机权限运行工具、修改项目。客户端要求批准时会在这里询问。'))return;
+    (client==='codex'?'\n可在工作区写入和执行命令，不再逐项询问。需要额外权限时停止。':
+      '\n客户端可按本机权限运行工具、修改项目。客户端要求批准时会在这里询问。')))return;
   if(stale()||bound!==parent?.id||el('send').disabled||text!==prompt.value||
      project!==Number(el('project').value)||client!==(el('client').value||suggestion))return;
   await act({action:'submit',id:crypto.randomUUID(),client,kind:kind(),project,permission,text,parent:parent?.id});
@@ -228,16 +227,22 @@ prompt.oninput=()=>{
 prompt.onkeydown=e=>{
   if(e.key==='Enter'&&(e.metaKey||e.ctrlKey)&&!e.isComposing){e.preventDefault();el('composer').requestSubmit();}
 };
-for(const b of el('samples').children)b.onclick=()=>{if(!prompt.value)prompt.value=b.textContent;prompt.focus();suggest();};
+document.addEventListener('keydown',event=>{
+  if(event.isComposing||el('prefs').open||el('confirm').open)return;
+  if((event.metaKey||event.ctrlKey)&&event.key.toLowerCase()==='l'){
+    event.preventDefault();prompt.focus();
+  }
+});
 el('client').onchange=suggest;
 el('project').onchange=el('permission').onchange=sync;
 el('reset').onclick=()=>follow(null);
 el('add').hidden=!invoke;
 el('add').onclick=async()=>{
+  if(projects.length && prompt.value.trim()){warn('请先处理当前目录中的草稿。');return;}
   try{
     const path=await invoke('choose_project_folder');
     if(!path)return;
-    if(prompt.value.trim()){warn('有未发送的草稿，请先处理后再添加目录。');return;}
+    if(projects.length && prompt.value.trim()){warn('请先处理当前目录中的草稿。');return;}
     const result=await request({action:'add',path});
     render(result);el('project').value=result.project;warn('');sync();
   }catch{warn('无法添加目录，请检查路径和访问权限。');}
@@ -286,7 +291,7 @@ async function diagnose(){
 function updateHealth(){
   el('health').classList.toggle('ready',online&&clients.length>0);
   el('health').textContent=!online?'连接中断':!clients.length?'缺少客户端':
-    health?.some(h=>h.available&&(h.error||h.login==='missing'||h.plugins?.missing.length))?'检查设置':clients.length+' 个客户端';
+    health?.some(h=>h.available&&(h.error||h.login==='missing'||h.plugins?.missing.length))?'检查设置':'已发现 '+clients.length+' 个客户端';
 }
 async function poll(){
   try{
@@ -300,6 +305,7 @@ async function boot(){
     const error=await invoke('workbench_startup_error');
     if(error){warn(error);return;}
   }
-  await poll();diagnose();
+  el('shortcut').textContent=/mac/i.test(navigator.platform)?'⌘ Enter 发送':'Ctrl + Enter 发送';
+  await poll();
 }
 boot().catch(()=>warn('无法连接本机工作台，请重启应用。'));
