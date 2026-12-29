@@ -239,7 +239,7 @@ export async function start(dirs,options={}){
   let tasks;
   try{tasks=queue(dirs.length||desktop?dirs:[process.cwd()],{...options,ledger});}
   catch(e){ledger?.close();throw e;}
-  const assets=desktop?new Map():new Map(['index.html','desk.js','desk.css'].map(name=>[name,readFileSync(new URL('../desk/'+name,import.meta.url))]));
+  const assets=desktop?new Map():new Map(['index.html','desk.js','work.js','desk.css'].map(name=>[name,readFileSync(new URL('../desk/'+name,import.meta.url))]));
   let origin,install;
   const server=createServer(async(req,res)=>{
     res.setHeader('Cache-Control','no-store');
@@ -253,7 +253,7 @@ export async function start(dirs,options={}){
     if(!origin||'http://'+req.headers.host!==origin)return json({},403);
     const key=req.url==='/'?'index.html':req.url.slice(1);
     if(!desktop&&req.method==='GET'&&assets.has(key)){
-      res.writeHead(200,{'Content-Type':({'index.html':'text/html','desk.js':'text/javascript','desk.css':'text/css'})[key]+';charset=utf-8'});
+      res.writeHead(200,{'Content-Type':({'index.html':'text/html','desk.js':'text/javascript','work.js':'text/javascript','desk.css':'text/css'})[key]+';charset=utf-8'});
       return res.end(assets.get(key));
     }
     if(req.method!=='POST'||key!==(desktop?'api/desk':'desk')||req.headers.origin!==(desktop?undefined:origin)||

@@ -208,3 +208,67 @@ test('Codex CLI must exit successfully even after reporting a completed turn',t=
   child.emit('close',1);
   assert.equal(q.snapshot().jobs[0].state,'failed');
 });
+
+import {active,attention,conversations,destination,recallDraft} from '../desk/work.js';
+test('one work item per conversation, with approvals ahead of ordinary outcomes',()=>{
+  const first={id:'t',task:'t',created:1,title:'first',state:'review'};
+  const follow={...first,id:'r',title:'follow',created:3,state:'approval'};
+  const accepted={...first,id:'a',task:'a',created:2,state:'accepted'};
+  const unknown={id:'x',title:'interrupted',state:'unknown',created:4};
+  const list=conversations([first,accepted,follow,unknown]);
+  assert.deepEqual(list.map(g=>g.section),['decision','decision','history']);
+  assert.equal(list[1].title,'first');
+  assert.deepEqual(list[1].turns,[first,follow]);
+  assert.equal(list[0].id,'x');
+  assert.equal(active(follow),true);
+  assert.equal(active(unknown),false);
+  assert.equal(attention(first),false);
+  assert.equal(conversations([first])[0].section,'current');
+  assert.equal(conversations([{...first,restored:true},follow])[0].title,'follow');
+  assert.equal(conversations([{...first,restored:true}])[0].title,'first');
+});
+test('quick capture starts a new task and explicit choice beats phrasing',()=>{
+  const current={id:'selected'};
+  assert.equal(destination(undefined,'继续上次的工作','continue'),'new');
+  assert.equal(destination(current,'再简短一点'),'continue');
+  assert.equal(destination(current,'另外，写一份总结'),'new');
+  assert.equal(destination(current,'  换个话题'),'new');
+  assert.equal(destination(current,'另外还有什么？','continue'),'continue');
+  assert.equal(destination(current,'再简短一点','new'),'new');
+  const drafts=new Map([['selected',{project:'1',text:'private',choice:'new'}]]);
+  assert.deepEqual(recallDraft(drafts,'',0),{text:'',project:0,choice:''});
+  assert.deepEqual(recallDraft(drafts,'selected',0),drafts.get('selected'));
+});
+test('desk serves every imported UI module and no local sources',async t=>{
+  const {dirs,opts}=fixture(t);
+  const desk=await start(dirs,opts);t.after(desk.close);
+  const {origin}=new URL(desk.url);
+  const html=await (await fetch(origin)).text();
+  assert.equal(html.match(/<textarea/g).length,1);
+  assert.doesNotMatch(html.split('<dialog')[0],/Codex|Claude|Antigravity|id="client"/);
+  const js=await (await fetch(origin+'/desk.js')).text();
+  const modules=[...js.matchAll(/from '\.\/(.*?)'/g)];
+  assert.ok(modules.length);
+  for(const [,file] of modules){
+    const res=await fetch(origin+'/'+file);
+    assert.equal(res.status,200);
+    assert.match(res.headers.get('content-type'),/^text\/javascript/);
+  }
+  assert.equal((await fetch(origin+'/scripts/desk.mjs')).status,403);
+});
+
+import {draftConflict} from '../desk/work.js';
+test('a draft stays bound across navigation, archive and another window advancing the task',()=>{
+  const original={id:'first',project:1,client:'claude'};
+  const draft={text:'follow-up',project:'1',choice:'',anchor:original};
+  const drafts=new Map([['task',draft],['',{text:'quick',project:'0',choice:''}]]);
+  const {anchor,project,choice}=recallDraft(drafts,'task',0);
+  assert.equal(draftConflict(anchor,original,choice,project),false);
+  for(const changed of [undefined,{...original,id:'second'},{...original,project:0},{...original,client:'agy'}]){
+    assert.equal(draftConflict(anchor,changed,choice,project),true);
+    assert.equal(draftConflict(anchor,changed,'new',project),false);
+  }
+  assert.equal(draftConflict(anchor,original,choice,'0'),true);
+  assert.equal(draftConflict(null,undefined,'','1'),false);
+  assert.equal(recallDraft(drafts,'',1).text,'quick');
+});
