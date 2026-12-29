@@ -788,3 +788,149 @@ test('desktop service starts without a project and validates the root at click t
   await post({action:'archive',id:item.id});
   await post(button,400);
 });
+
+const pendingChoice='已完成准备工作。\n\n【请你决定】保留明细还是只留摘要？\n【建议】只留摘要\n【影响】不会保留逐条明细';
+const pendingBlock='【受阻】缺少源文件\n【下一步】选择已授权的目录';
+const delivered='【结果】整理了 7 条记录\n【核验】只核验了条数，未核验内容';
+test('only complete, explicitly formatted final notes can change the attention queue',async()=>{
+  const {readBrief}=await import('../scripts/desk.mjs');
+  assert.deepEqual(readBrief(pendingChoice),{type:'choice',headline:'保留明细还是只留摘要？',suggestion:'只留摘要',impact:'不会保留逐条明细'});
+  assert.deepEqual(readBrief(pendingBlock.replaceAll('\n','\r\n')),{type:'blocked',headline:'缺少源文件',next:'选择已授权的目录'});
+  assert.deepEqual(readBrief(delivered),{type:'result',headline:'整理了 7 条记录',evidence:'只核验了条数，未核验内容'});
+  for(const text of ['你要改吗？','【请你决定】删除？',pendingChoice+'\n其他正文',
+    '~~~\n'+pendingChoice,'> '+pendingBlock,pendingBlock+'\n'+pendingChoice,
+    delivered.replace('整理','x'.repeat(300)),delivered.replace('7','\u202e7'),'【受阻】\n【下一步】要求权限']){
+    assert.equal(readBrief(text),undefined,text.slice(0,40));
+  }
+});
+test('assistant questions never approve, trigger a second tool or count as accepted work',t=>{
+  const {dirs,calls,opts}=fixture(t);
+  const q=queue(dirs,opts);t.after(()=>q.close());
+  configure(q,'project',{reviewer:'claude'},0,true);
+  const reviewRevision=q.snapshot().projects[0].card.revision;
+  const submit=(text)=>({...job(0),kind:'code',permission:'ask',reviewRevision,briefing:true,text});
+  const first=submit('实现导出');q.apply(first);
+  assert.match(calls[0].child.lines[0],/【请你决定】/);
+  calls[0].child.finish(pendingChoice);
+  const item=q.snapshot().jobs[0];
+  assert.equal(item.outcome,'choice');assert.equal(item.state,'review');assert.equal(item.approval,undefined);
+  assert.equal(q.brief(item.id).suggestion,'只留摘要');
+  assert.equal(calls.length,1);assert.equal(q.snapshot().stats.choices,1);
+  assert.throws(()=>q.apply({action:'decide',id:item.id,allow:true}));
+  assert.throws(()=>q.apply({action:'accept',id:item.id}));
+  assert.throws(()=>q.reference(item.id,0));
+  q.apply({...job(0),briefing:true,text:'摘要',parent:item.id});
+  assert.ok(calls[1].args.includes('read-only'));assert.ok(calls[1].args.includes('resume'));
+  calls[1].child.finish(delivered);
+  assert.equal(conversations(q.snapshot().jobs)[0].section,'current');
+  assert.equal(q.snapshot().stats.accepted,0);
+  q.apply(submit('实现导出'));calls[2].child.finish(pendingBlock);
+  assert.equal(calls.length,3);assert.equal(q.snapshot().stats.blocks,1);
+  q.apply(submit('完成导出'));calls[3].child.finish(delivered);
+  assert.equal(calls.length,5);assert.equal(calls[4].bin,'claude');calls[4].child.finish();
+});
+test('strict formats, ordinary answers, errors and clipped turns do not invent outcomes',t=>{
+  const {dirs,calls,opts}=fixture(t);
+  const q=queue(dirs,opts);t.after(()=>q.close());
+  for(const [text,output,code] of [['只输出 JSON',pendingChoice,0],['只回复 OK',pendingBlock,0],
+    ['分析原因','是否需要更多材料？',0],['整理','a'.repeat(33000)+pendingBlock,0],['分析',pendingChoice,1]]){
+    const item={...job(0),text,briefing:true};q.apply(item);
+    if(text.startsWith('只'))assert.equal(calls.at(-1).child.lines[0],text);
+    calls.at(-1).child.finish(output,code);
+    assert.equal(q.snapshot().jobs.at(-1).outcome,undefined);assert.equal(q.brief(item.id),undefined);
+  }
+});
+test('filing is reversible, never records approval and never persists a private brief',t=>{
+  const {dirs,calls,opts,beforeRemove}=fixture(t);
+  const data=join(dirs[1],'state');
+  let ledger=openLedger(data),q=queue(dirs.slice(0,1),{...opts,ledger});
+  beforeRemove(()=>q.close());
+  const item={...job(0),briefing:true};q.apply(item);
+  const file=allow=>q.apply({action:'file',id:item.id,allow});
+  assert.throws(()=>file(true));
+  calls[0].child.finish(pendingChoice);
+  assert.throws(()=>file('yes'));file(true);
+  assert.throws(()=>q.apply({action:'pin',id:item.id,allow:true}),/请先恢复/);
+  assert.equal(conversations(q.snapshot().jobs)[0].section,'history');
+  assert.doesNotMatch(JSON.stringify(ledger.rows()),/明细|摘要|private task/);
+  assert.doesNotMatch(JSON.stringify(q.snapshot()),/保留明细|只留摘要/);
+  q.close();ledger=openLedger(data);q=queue(dirs.slice(0,1),{...opts,ledger});
+  assert.equal(q.snapshot().jobs[0].filed,true);assert.equal(q.snapshot().stats.accepted,0);
+  assert.equal(q.brief(item.id),undefined);file(false);
+  assert.throws(()=>q.apply({action:'later',id:item.id,allow:true}),/待决定/);
+  assert.equal(conversations(q.snapshot().jobs)[0].section,'decision');
+  q.apply({...job(0),parent:item.id});
+  assert.throws(()=>file(true));
+  calls[1].child.finish(delivered);
+  q.apply({action:'archive',id:item.id});
+  assert.equal(q.brief(item.id),undefined);
+});
+test('decisions precede ordinary work, newest finished result wins and filed work stays quiet',async()=>{
+  const {homeStatus}=await import('../desk/work.js');
+  const set=conversations([work('1','取舍','review',0,{outcome:'choice'}),work('2','阻塞','review',0,{outcome:'blocked'}),
+    work('3','授权','approval'),work('4','中断','unknown'),work('5','收起','review',0,{filed:true,outcome:'choice'}),work('6','进行','running')]);
+  const rows=homeStatus(set);
+  assert.deepEqual(rows[0].items.map(g=>g.id),['4','3','1','2']);
+  const later=work('7','稍晚的问题','review',0,{outcome:'choice'});
+  assert.deepEqual(homeStatus([...conversations([later]),...set])[0].items.map(g=>g.id),['4','3','1','7','2']);
+  assert.deepEqual(rows[1].items.map(g=>g.id),['6']);
+  assert.deepEqual(nextActions(set).map(x=>x.group.id),['4','3','1']);
+  assert.equal(homeStatus(conversations([work('1','last','review',0,{ended:40}),work('2','earlier','review',0,{ended:30})]))[0].items[0].id,'1');
+  assert.deepEqual(homeStatus(set.filter(g=>g.last.filed)),[]);
+});
+
+test('unfinished or ambiguous development replies never start external review',t=>{
+  const {dirs,calls,opts}=fixture(t);
+  const q=queue(dirs,opts);t.after(()=>q.close());
+  configure(q,'project',{reviewer:'claude'},0,true);
+  const reviewRevision=q.snapshot().projects[0].card.revision;
+  for(const [text,answer,outcome] of [
+    ['实现 CSV 导出',pendingBlock,'blocked'],
+    ['实现解析器','格式示例\n~~~\n'+delivered+'\n~~~\n\n'+pendingChoice,'choice'],
+    ['实现导入','x'.repeat(35000)+pendingChoice,'unchecked'],
+    ['写代码','还在等你确认','unchecked'],
+    ['只返回 JSON','{}','unchecked']
+  ]){
+    q.apply({...job(0),text,kind:'code',permission:'ask',briefing:true,reviewRevision});
+    const count=calls.length;
+    calls.at(-1).child.finish(answer);
+    assert.equal(calls.length,count);assert.equal(q.snapshot().jobs.at(-1).outcome,outcome);
+    assert.equal(attention(q.snapshot().jobs.at(-1)),true);
+  }
+});
+
+test('keep the original session for a decision and do not resurrect its prompt after archiving a reply',async t=>{
+  const {homeStatus}=await import('../desk/work.js');
+  const {dirs,calls,opts}=fixture(t);
+  const q=queue(dirs,opts);t.after(()=>q.close());
+  for(const answer of [pendingChoice,pendingBlock]){
+    const first={...job(0),briefing:true};q.apply(first);
+    const child=calls.at(-1).child;child.begin();
+    child.receive({type:'item.completed',item:{type:'agent_message',id:'msg',text:answer}});
+    child.receive({type:'turn.completed',usage:{input_tokens:81000}});child.emit('close',0);
+    const reply={...job(0),parent:first.id,text:'简版'};
+    q.apply(reply);
+    assert.ok(calls.at(-1).args.includes('resume'));
+    calls.at(-1).child.finish('已回复');q.apply({action:'archive',id:reply.id});
+    const groups=conversations(q.snapshot().jobs);
+    assert.ok(groups.every(g=>g.section==='history'));assert.deepEqual(homeStatus(groups),[]);
+  }
+});
+test('cancelling an unsent answer returns its question to the queue even after restart',t=>{
+  const {dirs,calls,opts,beforeRemove}=fixture(t);
+  const data=join(dirs[2],'recover');
+  let q=queue([dirs[0]],{...opts,ledger:openLedger(data)});
+  beforeRemove(()=>q.close());
+  const first={...job(0),briefing:true};q.apply(first);calls[0].child.finish(pendingChoice);
+  q.apply(job(0));
+  const queued={...job(0),parent:first.id};
+  q.apply(queued);q.apply({action:'stop',id:queued.id});
+  const get=()=>q.snapshot().jobs.find(j=>j.id===first.id);
+  assert.ok(get().resumable&&attention(get()));
+  q.apply({...queued,id:randomUUID()});
+  q.close();calls[1].child.finish();
+  q=queue([dirs[0]],{...opts,ledger:openLedger(data)});
+  assert.ok(get().resumable&&attention(get()));assert.equal(calls.length,2);
+  q.apply({...queued,id:randomUUID()});calls[2].child.finish();
+  assert.equal(conversations(q.snapshot().jobs).find(g=>g.id===first.id).section,'current');
+});
