@@ -6,6 +6,18 @@ import test from "node:test";
 
 const root = path.resolve(import.meta.dirname, "..");
 
+test("Pilot keeps native windows, first paint and form controls light under a dark system preference", async () => {
+  const html = await readFile(path.join(root, "desk/index.html"), "utf8");
+  const css = await readFile(path.join(root, "desk/desk.css"), "utf8");
+  const rust = await readFile(path.join(root, "desktop/src-tauri/src/lib.rs"), "utf8");
+  assert.match(html, /<meta name="color-scheme" content="only light">[^]*<link rel="stylesheet"/u);
+  assert.match(css, /:root\s*\{[^}]*color-scheme:\s*only light\b/u);
+  assert.doesNotMatch(css, /prefers-color-scheme|color-scheme\s*:[^;{}]*dark/iu);
+  for (const window of rust.matchAll(/WebviewWindowBuilder::new\([^;]+/gu)) {
+    assert.match(window[0], /\.theme\(Some\(tauri::Theme::Light\)\)/u);
+  }
+});
+
 test("Tauri desktop keeps the Workbench sidecar and untrusted embedded pages in separate capability scopes", async () => {
   const config = JSON.parse(await readFile(path.join(root, "desktop/src-tauri/tauri.conf.json"), "utf8"));
   const capability = JSON.parse(await readFile(path.join(root, "desktop/src-tauri/capabilities/default.json"), "utf8"));

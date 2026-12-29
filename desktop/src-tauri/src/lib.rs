@@ -201,6 +201,7 @@ fn open_embedded_page(window: tauri::WebviewWindow, app: AppHandle, url: String)
         window.close().map_err(|error| error.to_string())?;
     }
     WebviewWindowBuilder::new(&app, "embedded", WebviewUrl::External(parsed))
+        .theme(Some(tauri::Theme::Light))
         .title("网页查看 · Craft Workbench")
         .inner_size(1180.0, 820.0)
         .min_inner_size(760.0, 520.0)
@@ -372,6 +373,7 @@ pub fn run() {
                 .build(),
         )
         .setup(move |app| {
+            app.set_theme(Some(tauri::Theme::Light));
             let (child, backend, startup_error) = match start_workbench(app.handle()) {
                 Ok((child, url)) => {
                     let backend = runtime_bridge::Backend {
@@ -395,6 +397,8 @@ pub fn run() {
                 ""
             };
             let mut window = WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
+                .theme(Some(tauri::Theme::Light))
+                .background_color(tauri::window::Color(249, 250, 252, 255))
                 .title("Craft 领航员")
                 .inner_size(1200.0, 800.0)
                 .min_inner_size(380.0, 400.0);
