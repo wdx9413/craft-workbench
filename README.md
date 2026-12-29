@@ -66,7 +66,7 @@ npm --prefix desktop install --no-save --no-package-lock --ignore-scripts --regi
 npm run desktop:dev
 ```
 
-[构建工作流](.github/workflows/pilot-desktop.yml)只产出临时测试包，不发布、不签发证书、不公证。手动更新时核对来源并保留旧安装包。
+[构建工作流](.github/workflows/pilot-desktop.yml)默认在 GitHub 的 Intel Mac 上交叉编译 Apple Silicon 应用，校验 Node 发布包摘要及两个可执行文件的架构。手动触发时可选原生 Apple Silicon 构建。工作流只产出临时测试包，不发布、不签发证书、不公证。手动更新时核对来源并保留旧安装包。
 
 ## 原有 Craft 服务
 

@@ -1,6 +1,11 @@
 name: Pilot desktop
 on:
   workflow_dispatch:
+    inputs:
+      native_mac:
+        description: Run on Apple Silicon instead of cross-compiling on Intel
+        type: boolean
+        default: false
   push:
     branches: ['feat/csc-*-native-pilot']
 permissions:
@@ -15,10 +20,10 @@ jobs:
             platform: windows
             format: nsis
             artifact: 'desktop/src-tauri/target/release/bundle/nsis/*-setup.exe'
-          - os: macos-latest
+          - os: ${{ inputs.native_mac && 'macos-latest' || 'macos-15-intel' }}
             platform: macos
             format: dmg
-            artifact: 'desktop/src-tauri/target/release/bundle/dmg/*.dmg'
+            artifact: 'desktop/src-tauri/target/aarch64-apple-darwin/release/bundle/dmg/*.dmg'
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     steps:
@@ -33,10 +38,36 @@ jobs:
       - run: node --test tests/tauri-desktop-contract.test.ts
       - run: node desktop/scripts/prepare-sidecar.mjs
       - run: cargo test --locked --release --manifest-path desktop/src-tauri/Cargo.toml
-      - name: Use ad hoc signing for local macOS testing
+      - if: runner.os == 'Windows'
+        run: npm --prefix desktop run build -- --bundles ${{ matrix.format }}
+      - name: Prepare matching Apple Silicon runtime
+        if: runner.os == 'macOS' && runner.arch == 'X64'
+        working-directory: ${{ runner.temp }}
+        run: |
+          set -euo pipefail
+          version=$(node --version)
+          package="node-$version-darwin-arm64"
+          source="https://nodejs.org/dist/$version"
+          curl --retry 3 -fsSLO "$source/$package.tar.gz"
+          curl --retry 3 -fsSLO "$source/SHASUMS256.txt"
+          awk -v name="$package.tar.gz" '$2 == name { print }' SHASUMS256.txt | shasum -a 256 -c -
+          tar -xzf "$package.tar.gz" "$package/bin/node"
+          lipo "$package/bin/node" -verify_arch arm64
+          echo "CRAFT_MAC_ARM_NODE=$PWD/$package/bin/node" >> "$GITHUB_ENV"
+      - name: Build and verify the Apple Silicon test image
         if: runner.os == 'macOS'
-        run: echo 'APPLE_SIGNING_IDENTITY=-' >> "$GITHUB_ENV"
-      - run: npm --prefix desktop run build -- --bundles ${{ matrix.format }}
+        env:
+          APPLE_SIGNING_IDENTITY: '-'
+        run: |
+          set -euo pipefail
+          rustup target add aarch64-apple-darwin
+          npm --prefix desktop run build -- --target aarch64-apple-darwin --bundles dmg
+          bundle=desktop/src-tauri/target/aarch64-apple-darwin/release/bundle
+          app="$bundle/macos/Craft Workbench.app"
+          lipo "$app/Contents/MacOS/craft-workbench-desktop" -verify_arch arm64
+          lipo "$app/Contents/Resources/app/node" -verify_arch arm64
+          codesign --verify --strict --deep "$app"
+          hdiutil verify "$bundle"/dmg/*.dmg
       - uses: actions/upload-artifact@v4
         with:
           name: Craft-Workbench-${{ matrix.platform }}
