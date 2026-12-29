@@ -63,11 +63,15 @@ jobs:
           rustup target add aarch64-apple-darwin
           npm --prefix desktop run build -- --target aarch64-apple-darwin --bundles dmg
           bundle=desktop/src-tauri/target/aarch64-apple-darwin/release/bundle
-          app="$bundle/macos/Craft Workbench.app"
+          # A dmg-only build may remove the staging app. Verify the shipped copy.
+          hdiutil verify "$bundle"/dmg/*.dmg
+          mountpoint=$(mktemp -d)
+          hdiutil attach -readonly -nobrowse -mountpoint "$mountpoint" "$bundle"/dmg/*.dmg
+          trap 'hdiutil detach "$mountpoint"' EXIT
+          app="$mountpoint/Craft Workbench.app"
           lipo "$app/Contents/MacOS/craft-workbench-desktop" -verify_arch arm64
           lipo "$app/Contents/Resources/app/node" -verify_arch arm64
           codesign --verify --strict --deep "$app"
-          hdiutil verify "$bundle"/dmg/*.dmg
       - uses: actions/upload-artifact@v4
         with:
           name: Craft-Workbench-${{ matrix.platform }}
