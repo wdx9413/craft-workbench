@@ -32,8 +32,9 @@ p{margin:6px 0 14px;font-size:14px}
 #target{overflow:hidden;white-space:nowrap;text-overflow:ellipsis;flex:1}
 textarea{display:block;width:100%;resize:vertical;outline:none!important;min-height:68px;max-height:35vh;font-size:16px;padding:5px 8px 10px}
 .controls{gap:3px;justify-content:flex-start}
-.controls select{max-width:30%;text-overflow:ellipsis;min-width:0;padding:6px;color:var(--muted)}
-#project{color:var(--fg);background:var(--light)}
+.controls select{appearance:none;-webkit-appearance:none;max-width:30%;text-overflow:ellipsis;min-width:0;padding:7px 22px 7px 10px;color:var(--muted);background-image:linear-gradient(45deg,transparent 50%,currentColor 50%),linear-gradient(135deg,currentColor 50%,transparent 50%);background-position:right 13px center,right 9px center;background-size:4px 4px;background-repeat:no-repeat}
+.controls select:disabled{cursor:default;opacity:.8}
+#project{color:var(--fg);background-color:var(--light)}
 #add{font-size:19px;line-height:1}
 #send,.primary{background:var(--fg);color:var(--paper)}
 #send{border-radius:50%;padding:9px;margin-left:auto}
@@ -65,5 +66,5 @@ dialog p{font-size:13px;white-space:pre-line}
 #hosts>div{padding:10px 0;border-top:1px solid var(--edge)}
 #hosts button{color:var(--accent)}
 #stats{background:var(--light);padding:12px;border-radius:10px;font-size:13px}
-@media(max-width:560px){#shortcut{display:none}#composer{padding:9px}.controls select{font-size:12px;padding:5px 2px;max-width:27%}#samples{gap:5px}#samples button{padding:6px 9px}#board{padding-top:10px}#health{max-width:110px}header{padding:10px 14px}#intro{margin-top:6vh}#counts{max-width:55%}}
+@media(max-width:560px){#shortcut{display:none}#composer{padding:9px}.controls select{font-size:12px;padding:5px 15px 5px 4px;max-width:27%;background-position:right 7px center,right 3px center}#samples{gap:5px}#samples button{padding:6px 9px}#board{padding-top:10px}#health{max-width:110px}header{padding:10px 14px}#intro{margin-top:6vh}#counts{max-width:55%}}
 @media(prefers-color-scheme:dark){:root{--paper:#1c1e21;--fg:#f0f1f3;--edge:#383c43;--muted:#b2b6bf;--light:#2a2e34;--accent:#edc688;color-scheme:dark}#composer{border-color:#484b52}.approval,#notice{background:#382f1f;color:#eec289}}

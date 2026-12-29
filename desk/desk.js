@@ -56,7 +56,8 @@ function sync(){
   el('send').disabled=!online||busy||!project||project.locked||missing||stale()||!client||!prompt.value.trim()||!!uncertain;
   el('context').hidden=!parent;
   el('target').textContent=parent?'接续 · '+parent.title:'';
-  el('project').disabled=el('client').disabled=!!parent;
+  el('client').disabled=!!parent;
+  el('project').disabled=!!parent||!projects.length;
   el('add').disabled=!!parent;
 }
 async function suggest(){
@@ -157,7 +158,7 @@ function render(data){
   if(projects.length!==data.projects.length||rev===0){
     const last=el('project').value;
     projects=data.projects;
-    el('project').replaceChildren(...projects.map((p,i)=>new Option(p.name,i)));
+    if(projects.length)el('project').replaceChildren(...projects.map((p,i)=>new Option(p.name,i)));
     if(last)el('project').value=last;
   }
   projects=data.projects;

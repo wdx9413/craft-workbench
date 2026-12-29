@@ -28,7 +28,7 @@
       <textarea rows="3" id="prompt" maxlength="6000" aria-label="工作目标" placeholder="交给我处理…" autofocus></textarea>
       <div class="bar controls">
         <button type="button" id="add" title="添加项目" aria-label="添加项目" hidden>＋</button>
-        <select id="project" aria-label="工作目录"></select>
+        <select id="project" aria-label="工作目录"><option value="" disabled selected>选择目录</option></select>
         <select id="client" aria-label="客户端"><option value="">自动选择</option></select>
         <select id="permission" aria-label="权限"><option value="read">分析与起草</option><option value="ask">允许执行</option></select>
         <button id="send" aria-label="发送" disabled><svg class="line" viewBox="0 0 24 24"><path d="M12 20V4m-7 7 7-7 7 7"/></svg></button>

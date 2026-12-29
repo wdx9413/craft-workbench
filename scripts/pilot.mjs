@@ -212,12 +212,15 @@ export function run(args, {env=process.env,cwd=process.cwd(),spawn=spawnSync,fin
   if (result.error || result.status===null) throw Error('客户端未正常退出，未自动重试');
   return result.status;
 }
-if (process.argv[1] && realpathSync(process.argv[1])===fileURLToPath(import.meta.url)) {
-  try {
-    if (process.argv[2]==='desk') {
-      const {start}=await import('./desk.mjs');
-      await start(process.argv.slice(3),{persistent:true});
-    } else process.exitCode=run(process.argv.slice(2));
+async function main(){
+  if(process.argv[2]!=='desk'){
+    process.exitCode=run(process.argv.slice(2));
+    return;
   }
-  catch (error) { console.error(error.message); process.exitCode=1; }
+  const {start}=await import('./desk.mjs');
+  await start(process.argv.slice(3),{persistent:true});
+}
+// desk imports routing helpers from this module. Complete module evaluation first.
+if(process.argv[1] && realpathSync(process.argv[1])===fileURLToPath(import.meta.url)){
+  main().catch(error=>{console.error(error.message);process.exitCode=1;});
 }

@@ -176,3 +176,24 @@ test('unbound interrupted subdirectory exposes only its lock and never its sessi
   assert.throws(()=>q.apply({...job(0),parent:record.id}));
   assert.equal(calls.length,0);
 });
+
+test('documented pilot desk command starts, authenticates and exits without submitting',async t=>{
+  const {spawn}=await import('node:child_process');
+  const {once}=await import('node:events');
+  const root=mkdtempSync(join(tmpdir(),'craft-cli-'));
+  const child=spawn(process.execPath,['scripts/pilot.mjs','desk',root],{
+    env:{...process.env,CRAFT_DATA_DIR:root},stdio:['ignore','pipe','ignore']});
+  const closed=once(child,'close');
+  t.after(async()=>{
+    if(child.exitCode===null)child.kill();
+    await closed;rmSync(root,{recursive:true,force:true});
+  });
+  const link=await Promise.race([
+    once(child.stdout,'data',{signal:AbortSignal.timeout(10000)}).then(([b])=>new URL(b.toString().split('\n')[1])),
+    closed.then(([code])=>{throw Error('Pilot exited at startup '+code);})
+  ]);
+  const r=await fetch(link.origin+'/desk',{method:'POST',headers:{origin:link.origin,
+    authorization:'Bearer '+link.hash.slice(1),'content-type':'application/json'},body:'{"action":"status"}'});
+  assert.equal(r.status,200);
+  assert.deepEqual((await r.json()).jobs,[]);
+});
