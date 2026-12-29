@@ -27,6 +27,7 @@
     <button id="pending" hidden></button>
     <button id="quick" hidden title="新建工作" aria-label="新建工作"><svg><use href="#plus"/></svg></button>
     <button id="toggle" aria-label="工作历史" title="工作历史" aria-controls="side"><svg viewBox="0 0 24 24"><path d="M3 11a9 9 0 1 1 2 7M3 5v6h6m3-4v5l3 2"/></svg><span>历史</span></button>
+    <button id="records" aria-label="档案" title="档案"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="4" rx="1.5"/><path d="M5 8v11a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V8m-9 5h4"/></svg><span>档案</span></button>
     <button id="focus" title="专注" aria-label="专注" aria-pressed="false"><svg viewBox="0 0 24 24"><path d="M3 9V4h5m8 0h5v5M3 15v5h5m8 0h5v-5"/><circle cx="12" cy="12" r="3"/></svg><span>专注</span></button>
     <button id="settings" aria-label="设置" title="设置"><svg viewBox="0 0 24 24"><path d="M3 7h5m5 0h8M3 17h10m5 0h3"/><circle cx="10" cy="7" r="2.5"/><circle cx="15" cy="17" r="2.5"/></svg><span id="health"></span></button>
   </header>
@@ -40,6 +41,7 @@
       <button type="button" id="context" hidden></button>
       <div id="attached"></div>
       <textarea rows="3" id="prompt" maxlength="6000" aria-label="交代工作" placeholder="说说你的想法…" autofocus></textarea>
+      <div id="ambiguity"></div>
       <div id="matches"></div>
       <div class="controls">
         <button type="button" id="more" aria-controls="options" aria-expanded="false" aria-label="工作选项" title="工作选项"><svg><use href="#plus"/></svg></button>
@@ -79,10 +81,35 @@
   <div id="actions"></div>
   <p id="planNote"></p><button id="plan">起草安排</button>
 </dialog>
+<dialog id="notebook">
+  <div class="bar"><h2>档案</h2><button id="closeBook" aria-label="关闭">×</button></div>
+  <p>保存在本机。个人说明用于所有新会话，项目内容只交给处理这个项目的工具。请勿填写凭据。清空后保存即可移除。</p>
+  <label class="entry">我的工作和偏好<input id="about" maxlength="900" placeholder="例如，关注评测和个人成长，先给结论"></label>
+  <button id="saveAbout">保存个人说明</button>
+  <p id="withoutProject" hidden>从首页的「＋」添加文件夹后，可以为项目设置别名、目标和决定。</p>
+  <section id="projectNotes">
+    <div class="bar"><h3>项目档案</h3><select id="bookProject" aria-label="档案所属项目"></select></div>
+    <small id="bookPath"></small>
+    <label class="entry">怎么称呼它<input id="aliases" maxlength="160" placeholder="多个别名用逗号分隔"></label>
+    <label class="entry">项目目标和当前进度<input id="goal" maxlength="800"></label>
+    <label class="entry">已确认的决定和约束<input id="decisions" maxlength="1200"></label>
+    <label class="bar">开发完成后独立验收<select id="reviewer"><option value="">关闭</option></select></label>
+    <p>只对这个项目中新建、确认执行的开发任务生效。选定工具会收到任务标题和最多 1600 字结果，额外执行一次只读验收，可能消耗额度。</p>
+    <button class="primary" id="saveProject">保存项目档案</button>
+  </section>
+  <p id="bookStatus" role="status"></p>
+</dialog>
 <dialog id="prefs">
   <div class="bar"><h2>设置</h2><button id="close" aria-label="关闭">×</button></div>
-  <label class="bar">新任务使用<select id="client"><option value="">自动选择</option></select></label>
-  <p>自动选择 Codex 或 Claude。Antigravity 需手动选择。沿用本机登录，发送后可能消耗模型额度。</p>
+  <details id="assignment"><summary>工具与分工</summary>
+    <p>未指定工具时由领航员接手。每件新工作会带上领航员的通用说明和对应职责。续聊沿用原工具。</p>
+    <div id="roles"></div>
+    <label class="bar">长对话自动接续<input type="checkbox" id="rotation"></label>
+    <p>只在两轮只读工作之间切换。同一工具会收到目标和上次回答的摘录，不重发执行任务。</p>
+    <button id="saveRoles" class="primary">保存分工</button><p id="roleStatus" role="status"></p>
+  </details>
+  <label class="bar">临时指定新工作工具<select id="client"><option value="">自动选择</option></select></label>
+  <p>自动选择时使用 Codex 或 Claude。Antigravity 需指定。沿用本机登录，发送后可能消耗模型额度。</p>
   <div id="hosts">正在检查…</div>
   <div class="bar"><button id="refresh">重新检查</button><small>清单无法证明 Hook 实际生效</small></div>
   <section id="learning"></section>

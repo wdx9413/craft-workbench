@@ -15,9 +15,13 @@ export function openLedger(root) {
     lock.exec('BEGIN EXCLUSIVE');
     db=new DatabaseSync(join(root,'tasks.sqlite'));
     db.exec('CREATE TABLE IF NOT EXISTS turns (id TEXT PRIMARY KEY, data TEXT NOT NULL)');
-    const write=db.prepare('INSERT OR REPLACE INTO turns VALUES (?,?)');
+    const write=db.prepare('INSERT INTO turns VALUES (?,?) ON CONFLICT(id) DO UPDATE SET data=excluded.data');
+    db.exec('CREATE TABLE IF NOT EXISTS guidance (scope TEXT PRIMARY KEY, data TEXT NOT NULL)');
     db.exec('CREATE TABLE IF NOT EXISTS preferences (scope TEXT PRIMARY KEY, data TEXT NOT NULL)');
     const scope=({root,device,inode})=>JSON.stringify([root,device,inode]);
+    const guideKey=dir=>dir?scope(dir):'personal';
+    const getGuide=db.prepare('SELECT data FROM guidance WHERE scope=?');
+    const putGuide=db.prepare('INSERT OR REPLACE INTO guidance VALUES (?,?)');
     const readProfile=db.prepare('SELECT data FROM preferences WHERE scope=?');
     const writeProfile=db.prepare('INSERT OR REPLACE INTO preferences VALUES (?,?)');
     const forgetPending=db.prepare(`UPDATE turns SET data=json_remove(data,'$.signals')
@@ -29,6 +33,11 @@ export function openLedger(root) {
       catch(error){db.exec('ROLLBACK');throw error;}
     }
     return {
+      guidance(dir){const row=getGuide.get(guideKey(dir));return row&&JSON.parse(row.data);},
+      setGuidance(dir,value){putGuide.run(guideKey(dir),JSON.stringify(value));},
+      listed(){return db.prepare("SELECT scope FROM guidance WHERE scope != 'personal'").all().map(({scope})=>{
+        const [root,device,inode]=JSON.parse(scope);return {root,device,inode};
+      });},
       profile(dir){
         const row=readProfile.get(scope(dir));
         return row?JSON.parse(row.data):undefined;
@@ -39,8 +48,8 @@ export function openLedger(root) {
           writeProfile.run(scope(dir),JSON.stringify(value));
         });
       },
-      save({id,root,client,kind,session,state,parent,task,created,decisions,feedback,archived,ended,device,inode,lock,nickname,pinned,deferUntil,signals},profile) {
-        const row={id,root,client,kind,session,state,parent,task,created,decisions,feedback,archived,ended,device,inode,lock,nickname,pinned,deferUntil};
+      save({id,root,client,kind,session,state,parent,task,created,decisions,feedback,archived,ended,device,inode,lock,nickname,pinned,deferUntil,signals,load,renewed,checkOf},profile) {
+        const row={id,root,client,kind,session,state,parent,task,created,decisions,feedback,archived,ended,device,inode,lock,nickname,pinned,deferUntil,load,renewed,checkOf};
         if(state==='review'&&!archived&&signals?.length){
           row.signals=formats.map(([key])=>key).filter(key=>signals.includes(key));
         }

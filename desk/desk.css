@@ -185,3 +185,24 @@ textarea::placeholder{color:var(--muted);opacity:.86}
   #welcome{height:104px;padding-bottom:8px}
 }
 .location{color:inherit;font-size:13px;white-space:pre-wrap;overflow-wrap:anywhere;unicode-bidi:plaintext}
+.deliverables{display:flex;flex-wrap:wrap;gap:6px;margin:12px 0}
+.deliverables:empty{display:none}
+.deliverables button{background:var(--side);border:1px solid var(--line);overflow-wrap:anywhere;text-align:left}
+.deliverables button:hover{background:var(--tint)}
+.deliverables button span{color:var(--blue);flex:none}
+#notebook,#prefs{width:min(510px,94vw)}
+.entry,.assignment{display:block;margin:14px 0 9px;font-size:13px}
+.entry input,.assignment input{display:block;margin-top:6px;border:1px solid var(--line);background:var(--side);padding:9px;border-radius:8px}
+.entry input:focus,.assignment input:focus{border-color:var(--blue)}
+#notebook select,#assignment select{max-width:60%}
+#notebook label.bar{font-size:13px;margin-top:14px}
+#saveAbout,#ambiguity button{color:var(--blue)}
+#assignment{border-bottom:1px solid var(--line);padding:8px 0 16px;margin-bottom:16px}
+#rotation{width:auto;outline:revert!important}
+#bookStatus,#roleStatus{color:var(--green)}
+#ambiguity button{max-width:100%;text-align:left;overflow-wrap:anywhere}
+@media(max-width:670px){#records span{display:none}header{gap:0}header button{padding:6px}#health{display:none}}
+
+#agenda .deliverables{margin:0 0 6px 24px;flex-wrap:nowrap}
+#agenda .deliverables button{min-width:0;max-width:48%;display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#agenda .deliverables span{margin-right:6px}

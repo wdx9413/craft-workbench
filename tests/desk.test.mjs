@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {mkdtempSync,mkdirSync,rmSync,symlinkSync,realpathSync} from 'node:fs';
+import {mkdtempSync,mkdirSync,rmSync,symlinkSync,realpathSync,renameSync,unlinkSync} from 'node:fs';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import {randomUUID} from 'node:crypto';
@@ -565,4 +565,226 @@ test('desktop branding and the visible home logo have a shared source',async t=>
   assert.equal(icon.status,200);
   assert.match(icon.headers.get('content-type'),/image\/svg\+xml/);
   assert.equal(await icon.text(),await readFile('desk/icon.svg','utf8'));
+});
+
+test('result links are inert text until clicked and use the destination, not markup',async()=>{
+  const {references}=await import('../desk/links.js');
+  const input='[报告](</Users/Me/Documents/周报 一.pdf>) 与 [说明](docs/readme.md)\n'+
+    'https://example.org/q?q=1&v=2。 `C:\\Users\\Me\\Report 2.xlsx`\n'+
+    'file:///Users/Me/a%20b.txt\n[官网](https://example.org/page)\n./img/test.png';
+  assert.deepEqual(references(input).map(r=>[r.type,r.target]),[
+    ['file','/Users/Me/Documents/周报 一.pdf'],['file','docs/readme.md'],
+    ['url','https://example.org/q?q=1&v=2'],['file','C:\\Users\\Me\\Report 2.xlsx'],
+    ['file','/Users/Me/a b.txt'],['url','https://example.org/page'],['file','./img/test.png']]);
+  for(const s of ['[click](javascript:alert(1))','[x](data:text/html,42)','file://server/link.docx',
+    'file:///tmp/bad%00.pdf','[url](https://who:p*@example.org/)','\\\\host\\file.docx','file:///tmp/%zz.docx']){
+    assert.deepEqual(references(s),[]);
+  }
+  assert.equal(references('https://example.org/ '.repeat(100)).length,1);
+  assert.equal(references('[下载](</tmp/Report (1).docx>)')[0].target,'/tmp/Report (1).docx');
+});
+
+import {destinations} from '../desk/work.js';
+import {continuation} from '../scripts/desk.mjs';
+const configure=(q,action,value,project,allow=false)=>q.apply({id:randomUUID(),action,project,value,allow});
+test('project and role cards survive restart, bind to the folder identity and never include chat history',t=>{
+  const {dirs,calls,opts,beforeRemove}=fixture(t);
+  const data=join(dirs[2],'cards');
+  let db=openLedger(data);
+  let q=queue(dirs.slice(0,2),{...opts,desktop:true,inbox:dirs[2],ledger:db});
+  beforeRemove(()=>q.close());
+  assert.equal(q.snapshot().projects[0].inbox,true);
+  assert.throws(()=>q.apply({...job(0),permission:'ask'}));
+  assert.throws(()=>configure(q,'project',{goal:'no'},0));
+  assert.throws(()=>configure(q,'personal',{about:'a'.repeat(901)}));
+  assert.throws(()=>configure(q,'personal',{roles:{lead:{client:'fake'}}}));
+  assert.throws(()=>configure(q,'project',{reviewer:'fake'},1));
+  const value={about:'只写重点',roles:{lead:{client:'claude',description:'梳理目标'},
+    review:{client:'codex',description:'复核证据'}}};
+  configure(q,'personal',value);
+  configure(q,'project',{aliases:'评测,评估，Apollo',goal:'整理报告',decisions:'保留原文'},1);
+  configure(q,'project',{aliases:'评估、发布',goal:'例行维护'},2);
+  q.close();
+  db=openLedger(data);
+  q=queue([],{...opts,desktop:true,inbox:dirs[2],ledger:db});
+  const {projects}=q.snapshot();
+  assert.equal(projects.length,3);
+  const a=projects.findIndex(p=>p.path===dirs[0]),b=projects.findIndex(p=>p.path===dirs[1]);
+  assert.deepEqual(destinations(projects,'今天评估一下'),[a,b]);
+  assert.deepEqual(destinations(projects,'帮我改一下 Apollo 的设置'),[a]);
+  assert.deepEqual(destinations(projects,'apollo2'),[]);
+  assert.deepEqual(destinations(projects,'昨天的评测'),[a]);
+  assert.deepEqual(destinations(projects,'帮我写个故事'),[]);
+  assert.equal(q.suggest('writing').client,'claude');
+  assert.equal(q.suggest('review').client,'codex');
+  assert.equal(q.suggest('review','agy').client,'agy');
+  const first={...job(a),client:undefined};q.apply(first);
+  assert.equal(calls[0].bin,'codex');
+  const input=calls[0].child.lines[0];
+  for(const str of ['只写重点','梳理目标','复核证据','整理报告','保留原文'])assert.ok(input.includes(str));
+  assert.doesNotMatch(input,/例行维护|Apollo/);
+  calls[0].child.finish('private answer');
+  q.apply({...job(a),parent:first.id,text:'继续'});
+  assert.equal(calls[1].child.lines[0],'继续');calls[1].child.finish();
+  q.apply(job(0));assert.doesNotMatch(calls[2].child.lines[0],/整理报告|例行维护/);calls[2].child.finish();
+  assert.doesNotMatch(JSON.stringify(db.rows()),/private task|private answer|整理报告|只写重点/);
+  configure(q,'personal',{});configure(q,'project',{},a);
+  q.apply(job(a));assert.equal(calls[3].child.lines[0],'private task');calls[3].child.finish();
+});
+
+test('only completed read turns can rotate, with bounded handoff and no write replay',t=>{
+  const {dirs,opts,calls}=fixture(t);
+  const q=queue(dirs,opts);t.after(()=>q.close());
+  const long={state:'review',permission:'read',load:80000,goal:'调查',title:'细节',output:'first'+'x'.repeat(2300)+'last'};
+  const handoff=JSON.parse(continuation(long,'read',true));
+  assert.equal(handoff.goal,'调查');assert.match(handoff.result,/^first.*last$/);assert.ok(handoff.result.length<1900);
+  for(const patch of [{state:'approval'},{state:'failed'},{load:0},{clipped:true},{restored:true},{permission:'ask'},{output:''}]){
+    assert.equal(continuation({...long,...patch},'read',true),'');
+  }
+  assert.equal(continuation(long,'ask',true),'');assert.equal(continuation(long,'read',false),'');
+  const item=job(0);q.apply(item);
+  const child=calls[0].child;child.begin();
+  child.receive({type:'item.completed',item:{type:'agent_message',id:'msg',text:'已完成调研'}});
+  child.receive({type:'turn.completed',usage:{input_tokens:81000}});child.emit('close',0);
+  const next={...job(0),parent:item.id,text:'继续总结'};q.apply(next);
+  assert.equal(calls[1].args.includes('resume'),false);
+  assert.match(calls[1].child.lines[0],/已完成调研/);
+  assert.equal(calls[1].options.env.SC_TASK_ID,item.id);
+  assert.equal(q.snapshot().jobs.at(-1).renewed,true);
+  calls[1].child.finish('new reply');
+  q.apply({...job(0),parent:next.id});
+  assert.ok(calls[2].args.includes('resume'));calls[2].child.finish();
+});
+test('independent review is scoped, read-only and stops after one extra turn',t=>{
+  const {dirs,calls,opts}=fixture(t);
+  const q=queue(dirs,opts);t.after(()=>q.close());
+  assert.throws(()=>configure(q,'project',{reviewer:'claude'},0));
+  configure(q,'personal',{about:'私人信息',roles:{lead:{description:'领航员指令'}}});
+  configure(q,'project',{reviewer:'claude',goal:'项目私有内容'},0,true);
+  const reviewRevision=q.snapshot().projects[0].card.revision;
+  const code={...job(0),kind:'code',permission:'ask',text:'实现导出',reviewRevision};
+  assert.throws(()=>q.apply({...code,reviewRevision:'stale'}));
+  q.apply(code);calls[0].child.finish('完成导出');
+  assert.equal(calls.length,2);
+  assert.equal(calls[1].bin,'claude');
+  assert.ok(calls[1].args.includes('dontAsk'));
+  assert.equal(calls[1].options.cwd,dirs[0]);
+  const review=q.snapshot().jobs.at(-1);
+  assert.equal(review.checkOf,code.id);assert.notEqual(review.task,code.id);
+  calls[1].child.finish();
+  assert.match(calls[1].child.lines[1].message.content,/完成导出/);
+  assert.doesNotMatch(calls[1].child.lines[1].message.content,/私人信息|项目私有内容|领航员指令/);
+  assert.equal(calls.length,2);
+  for(const extra of [{project:1},{permission:'read'},{kind:'writing'}]){
+    q.apply({...code,...extra,id:randomUUID(),reviewRevision:''});calls.at(-1).child.finish();
+  }
+  assert.equal(calls.length,5);
+  q.apply({...code,id:randomUUID()});
+  configure(q,'project',{},0);calls.at(-1).child.finish();assert.equal(calls.length,6);
+});
+test('revoking and re-enabling a reviewer cancels its old queued copies',t=>{
+  const {dirs,calls,opts}=fixture(t);
+  const q=queue(dirs,opts);t.after(()=>q.close());
+  configure(q,'project',{reviewer:'claude'},0,true);
+  const reviewRevision=q.snapshot().projects[0].card.revision;
+  q.apply({...job(0),kind:'code',permission:'ask',reviewRevision});
+  q.apply(job(0));calls[0].child.finish();
+  assert.equal(q.snapshot().jobs.at(-1).state,'queued');
+  configure(q,'project',{},0);configure(q,'project',{reviewer:'claude'},0,true);
+  calls[1].child.finish();
+  assert.equal(calls.length,2);
+  assert.equal(q.snapshot().jobs.at(-1).state,'cancelled');
+  assert.throws(()=>q.apply({...job(0),kind:'code',permission:'ask',reviewRevision}));
+});
+
+test('pending work cannot receive updated role or project notes or retain deleted ones',t=>{
+  const {dirs,calls,opts}=fixture(t);
+  const q=queue(dirs,opts);t.after(()=>q.close());
+  configure(q,'personal',{about:'先前偏好',roles:{review:{client:'claude'}}});
+  configure(q,'project',{goal:'先前目标'},0);
+  q.apply(job(0));
+  q.apply({...job(0),client:undefined});
+  configure(q,'personal',{about:'新的偏好',roles:{review:{client:'codex',description:'新的分工'}}});
+  configure(q,'project',{goal:'新的项目'},0);
+  calls[0].child.finish();calls[1].child.finish();
+  assert.equal(calls[1].bin,'claude');
+  assert.equal(calls[1].child.lines[1].message.content,'private task');
+});
+
+test('a queued handoff keeps its context until it starts or is stopped',t=>{
+  const {dirs,opts,calls}=fixture(t);
+  const q=queue(dirs,opts);t.after(()=>q.close());
+  const first=job(0);q.apply(first);
+  const child=calls[0].child;child.begin();
+  child.receive({type:'item.completed',item:{type:'agent_message',id:'msg',text:'应保留的摘要'}});
+  child.receive({type:'turn.completed',usage:{input_tokens:81000}});child.emit('close',0);
+  q.apply(job(0));q.apply({...job(0),parent:first.id,text:'继续'});
+  assert.throws(()=>q.apply({action:'archive',id:first.id}),/接续/);
+  calls[1].child.finish();
+  assert.match(calls[2].child.lines[0],/应保留的摘要/);
+  calls[2].child.finish();q.apply({action:'archive',id:first.id});
+});
+
+test('result paths stay bound to the original workspace identity',t=>{
+  const {dirs,opts,calls}=fixture(t);
+  const q=queue(dirs,opts);t.after(()=>q.close());
+  const first=job(0);q.apply(first);
+  assert.throws(()=>q.resultRoot(first.id));
+  calls[0].child.finish('report.pdf');
+  assert.deepEqual(q.resultRoot(first.id),{root:dirs[0]});
+  renameSync(dirs[0],dirs[0]+'-gone');
+  symlinkSync(dirs[1],dirs[0],'junction');
+  assert.throws(()=>q.resultRoot(first.id));
+  unlinkSync(dirs[0]);mkdirSync(dirs[0]);
+  assert.throws(()=>q.resultRoot(first.id));
+});
+
+test('a clipped response continues in the native thread rather than handing off a false ending',t=>{
+  const {dirs,opts,calls}=fixture(t);
+  const q=queue(dirs,opts);t.after(()=>q.close());
+  const first=job(0);q.apply(first);
+  const child=calls[0].child;child.begin();
+  child.receive({type:'item.completed',item:{type:'agent_message',id:'msg',text:'HEAD'+'a'.repeat(34000)+'TAIL'}});
+  child.receive({type:'turn.completed',usage:{input_tokens:81000}});child.emit('close',0);
+  assert.equal(q.snapshot().jobs.at(-1).clipped,true);
+  q.apply({...job(0),parent:first.id,text:'继续'});
+  assert.ok(calls[1].args.includes('resume'));
+  assert.equal(q.snapshot().jobs.at(-1).renewed,false);
+  assert.equal(calls[1].child.lines[0],'继续');
+  calls[1].child.finish();
+});
+
+test('recognizes simple unquoted filenames and relative documents without promoting domains',async()=>{
+  const {references}=await import('../desk/links.js');
+  assert.deepEqual(references('文件：本周进展.pdf 和 docs/简报.xlsx。 example.com').map(r=>r.target),['本周进展.pdf','docs/简报.xlsx']);
+  assert.deepEqual(references('https://example.org/A_(B) (https://example.org/C)').map(r=>r.target),['https://example.org/A_(B)','https://example.org/C']);
+  assert.deepEqual(references('`hello` [x](mailto:no) foo.bar'),[]);
+  assert.equal(references(Array.from({length:20},(_,i)=>i+'.pdf').join(' ')).length,16);
+});
+
+test('desktop service starts without a project and validates the root at click time',async t=>{
+  const {dirs,opts,calls,beforeRemove}=fixture(t);
+  const old=process.env.CRAFT_DATA_DIR;
+  process.env.CRAFT_DATA_DIR=dirs[2];
+  let server;
+  try{server=await start([],{...opts,desktop:true,persistent:true});}
+  finally{if(old===undefined)delete process.env.CRAFT_DATA_DIR;else process.env.CRAFT_DATA_DIR=old;}
+  beforeRemove(server.close);
+  const {origin,hash}=new URL(server.url);
+  async function post(body,expected=200){
+    const response=await fetch(origin+'/api/desk',{method:'POST',headers:{
+      'content-type':'application/json',authorization:'Bearer '+hash.slice(7)},body:JSON.stringify(body)});
+    assert.equal(response.status,expected);
+    return response.json();
+  }
+  const {projects}=await post({action:'status'});
+  assert.equal(projects.length,1);assert.ok(projects[0].inbox);
+  await post({...job(0),permission:'ask'},409);
+  const {project}=await post({action:'add',path:dirs[1]});assert.equal(project,1);
+  const item=job(project);await post(item);
+  calls[0].child.finish('报告.pdf');
+  const button={action:'resultRoot',id:item.id};
+  assert.equal((await post(button)).root,dirs[1]);
+  await post({action:'archive',id:item.id});
+  await post(button,400);
 });

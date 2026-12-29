@@ -48,7 +48,7 @@ export function localQuestion(text){
   return '';
 }
 export function category(text){
-  if(/审查|评审|review|代码走查|审阅/i.test(text))return 'review';
+  if(/审查|评审|验收|review|代码走查|审阅/i.test(text))return 'review';
   if(/写(?:一份|个)?(?:文档|周报|邮件|方案|总结)|文案|润色|周报|起草|改写|整理成|撰写|汇报材料/i.test(text))return 'writing';
   if(/排查|分析|调研|评估|比较|对比|为什么|解释|怎么|可行性/i.test(text))return 'research';
   if(/修改|修复|重构|实现|代码|测试|开发|构建|编译|打包|部署|build|fix|bug/i.test(text))return 'code';
@@ -122,4 +122,19 @@ export function homeStatus(groups,now=Date.now()){
     if(latest)rows.push({kind:'result',items:[latest]});
   }
   return rows;
+}
+
+// Project matching stays on this device. Names are evidence, never permission.
+export function destinations(projects,text){
+  const input=text.normalize('NFKC').toLowerCase();
+  return projects.flatMap((p,i)=>{
+    if(p.inbox)return [];
+    const words=[p.name,...(p.card?.aliases||'').split(/[,，、\n]+/)];
+    return words.some(word=>{
+      const term=word.trim().normalize('NFKC').toLowerCase();
+      if(term.length<2)return false;
+      if(!/^[a-z0-9_.-]+$/.test(term))return input.includes(term);
+      return input.split(/[^a-z0-9_.-]+/).includes(term);
+    })?[i]:[];
+  });
 }

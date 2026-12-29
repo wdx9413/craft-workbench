@@ -59,6 +59,7 @@ export function conversation(job, io) {
         check(ready && m.session_id===id);delta(m.event.delta.text);
       } else if(m.type==='result') {
         check(ready && m.session_id===id && m.subtype==='success' && !m.is_error);
+        io.usage?.(m.usage?.input_tokens);
         if(!streamed)delta(m.result);
         io.done();
       }
@@ -84,7 +85,7 @@ export function conversation(job, io) {
           }
           break;
         case 'turn.completed':
-          check(started);io.done();break;
+          check(started);io.usage?.(m.usage?.input_tokens);io.done();break;
         case 'turn.failed':
           throw Error('Codex 未完成本轮任务');
       }

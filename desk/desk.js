@@ -1,4 +1,5 @@
-import {active,attention,conversations,destination,recallDraft,draftConflict,category,related,localQuestion,homeStatus,nextActions,planDraft} from './work.js';
+import {references} from './links.js';
+import {active,attention,conversations,destinations,destination,recallDraft,draftConflict,category,related,localQuestion,homeStatus,nextActions,planDraft} from './work.js';
 const el=id=>document.getElementById(id);
 const invoke=window.__TAURI__?.core?.invoke;
 const token=invoke?'':location.hash.slice(1)||sessionStorage.getItem('desk');
@@ -8,7 +9,7 @@ const labels={review:'已完成',accepted:'已验收',revise:'修改中',approva
 const names={codex:'Codex',claude:'Claude',agy:'Antigravity'};
 const prompt=el('prompt');
 let rev=-1,busy=false,online=false,selected='',anchor,health,diagnosing=false;
-let jobs=[],projects=[],clients=[];
+let jobs=[],projects=[],clients=[],settings;
 const warn=message=>el('notice').textContent=message;
 async function request(body){
   if(invoke){
@@ -53,16 +54,34 @@ const clientFor=()=>parent()?.client||el('client').value||undefined;
 const kind=()=>parent()?.kind||category(prompt.value);
 const modal=()=>!!document.querySelector('dialog[open]');
 const projectIndex=()=>el('project').value===''?-1:Number(el('project').value);
-let refs=[],planning=false,homeProject;
+let refs=[],planning=false,homeProject,autoScope=false,chosen=false,ambiguous=[];
+function matchProject(){
+  const inbox=projects.findIndex(p=>p.inbox);
+  ambiguous=[];
+  if(inbox<0||selected||scoped()||chosen||uncertain.has(selected))return;
+  const ids=destinations(projects,prompt.value);
+  if(ids.length>1)ambiguous=ids;
+  const next=ids.length===1?ids[0]:inbox;
+  if(next!==projectIndex())el('permission').value='read';
+  el('project').value=String(next);autoScope=next!==inbox;
+}
+function useProject(i){
+  el('project').value=String(i);chosen=true;autoScope=false;ambiguous=[];
+  el('permission').value='read';options(false);sync();prompt.focus();
+}
 const scoped=()=>planning||refs.length>0;
 const local=()=>!scoped()&&!uncertain.has(selected)&&localQuestion(prompt.value);
 function resetDraft(){
   prompt.value='';choice='';anchor=null;refs=[];planning=false;el('permission').value='read';
+  ambiguous=[];chosen=false;autoScope=false;
+  if(!selected&&projects[0]?.inbox)el('project').value=homeProject='0';
 }
 function sync(){
-  const prev=parent(),project=projects[el('project').value],client=clientFor();
+  const prev=parent(),project=projects[el('project').value];
+  const client=clientFor()||settings?.roles[kind()].client||settings?.roles.lead.client;
   const missing=health?.some(h=>h.client===client&&h.login==='missing');
   const reason=uncertain.has(selected)?'发送未确认，请核对后再编辑。':
+    ambiguous.length?'涉及多个项目，请选这次使用的文件夹。':
     conflict()?'原对话已变化，请重新选择这份草稿的去向。':
     !online?'正在连接工作台…':!project?'先选择这件工作所在的文件夹':
     project.locked?'请先核对中断的工作':prev&&active(prev)?'正在处理。可以先写下追问，或另开一件工作。':
@@ -77,18 +96,18 @@ function sync(){
   el('project').disabled=!!prev||busy||scoped();
   el('add').hidden=!invoke||!!prev||scoped();
   el('add').disabled=busy;
-  el('add').querySelector('span').textContent=projects.length?'':'打开文件夹';
+  el('add').querySelector('span').textContent='添加文件夹';
   el('add').title='添加文件夹';
   el('context').hidden=!current()&&!conflict();
   el('context').disabled=busy||scoped();
   el('context').textContent=conflict()?'保留草稿，改为新工作':prev?'继续当前对话  ·  另开一件':'作为新工作发送  ·  改为追问';
   prompt.placeholder=prev?'继续问，或告诉我哪里需要调整…':'说说你的想法…';
-  el('scope').textContent=project?(current()&&!prev?'新工作 · ':'')+project.name:'打开文件夹';
+  el('scope').textContent=project?(current()&&!prev?'新工作 · ':autoScope?'已匹配 · ':'')+project.name:'打开文件夹';
   el('scope').title=project?.path||'打开文件夹';
   el('scope').disabled=busy||!!prev||scoped();
   el('more').disabled=busy;
   el('quick').hidden=!selected;
-  el('permission').disabled=busy||scoped();
+  el('permission').disabled=busy||scoped()||!!project?.inbox;
   el('manage').hidden=!current()||current().last.state==='unknown';
   el('manage').disabled=busy;
   el('attach').hidden=!!prev||refs.length>=3||!availableSources().length;
@@ -109,8 +128,8 @@ function layout(){
   el('focus').querySelector('span').textContent=el('focus').title;
 }
 function remember(){
-  if(!selected)homeProject=el('project').value;
-  if(prompt.value||refs.length)drafts.set(selected,{text:prompt.value,project:el('project').value,choice,anchor,refs,planning});
+  if(!selected)homeProject=projects[0]?.inbox?'0':el('project').value;
+  if(prompt.value||refs.length)drafts.set(selected,{text:prompt.value,project:el('project').value,choice,anchor,refs,planning,autoScope,chosen,ambiguous});
   else drafts.delete(selected);
 }
 function openWork(key,autofocus=true){
@@ -118,6 +137,7 @@ function openWork(key,autofocus=true){
   remember();
   selected=key;
   const draft=recallDraft(drafts,key,current()?.last.project??homeProject??el('project').value);
+  autoScope=!!draft.autoScope;chosen=!!draft.chosen;ambiguous=draft.ambiguous||[];
   choice=draft.choice;anchor=draft.anchor;refs=draft.refs||[];planning=!!draft.planning;
   if(projects[draft.project])el('project').value=draft.project;
   prompt.value=draft.text;
@@ -163,6 +183,34 @@ function drawList(){
   }
   list.scrollTop=scroll;
 }
+function resultLinks(job,area,text,limit=16){
+  if(!area||!['review','accepted','revise'].includes(job.state))return;
+  area.replaceChildren();
+  for(const {type,target} of references(text).slice(0,limit)){
+    const url=type==='url';
+    const action=button(url?new URL(target).host:target.split(/[\\/]/).filter(Boolean).at(-1),async()=>{
+      if(!invoke&&url){window.open(target,'_blank','noopener,noreferrer');return;}
+      action.disabled=true;
+      try{
+        if(!invoke){
+          await navigator.clipboard.writeText(target);action.textContent='已复制路径';
+        }else if(url)await invoke('open_external_url',{url:target});
+        else{
+          const {root}=await request({action:'resultRoot',id:job.id});
+          const revealed=await invoke('open_result_path',{root,target});
+          if(revealed)action.textContent='已在文件夹中定位';
+        }
+      }catch(error){
+        warn(typeof error==='string'?error:'无法打开，请核对项目、路径或默认应用。');
+      }finally{action.disabled=false;}
+    });
+    const verb=url?'浏览器打开':invoke?'打开或定位':'复制路径';
+    action.title=verb+' · '+target;
+    action.setAttribute('aria-label',action.title);
+    action.prepend(element('span',url?'↗':invoke?'打开':'复制'));
+    area.append(action);
+  }
+}
 function updateOutput(j,node){
   if(j.restored){node.textContent='上次对话的正文未保存在工作台。';return;}
   const version=String(rev);
@@ -171,6 +219,7 @@ function updateOutput(j,node){
     if(!node.isConnected||node.dataset.version!==version)return;
     const value=[j.reason,text,j.clipped?'内容已截断，请在原工具中查看全文。':''].filter(Boolean).join('\n');
     if(value&&node.textContent!==value)node.textContent=value;
+    if(!active(j)&&text)resultLinks(j,node.parentElement.querySelector('.deliverables'),text);
   }).catch(()=>{if(node.dataset.version===version)node.textContent='读取失败，请重新打开这件工作。';});
 }
 function jobScope(job){
@@ -198,6 +247,8 @@ function drawThread(reset=false){
       const meta=element('div',null,'meta');
       const time=new Date(j.created).toLocaleString('zh-CN',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'});
       meta.append(element('i',null,'dot '+j.state),element('span',labels[j.state]+' · '+time));
+      if(j.renewed)meta.append(element('small',j.state==='queued'?'等待接续':'已带上交接摘要，新会话继续'));
+      if(j.checkOf)meta.append(element('small','独立验收'));
       if(j.applied?.length)meta.append(element('small',j.applied.join(' · ')));
       const send=action=>act({action,id:j.id});
       if(active(j)&&j.state!=='stopping')meta.append(button('停止',()=>send('stop')));
@@ -210,7 +261,7 @@ function drawThread(reset=false){
           button('拒绝',()=>decide(false)),button('仅允许这次',()=>decide(true),'primary'));
         next.append(panel);
       }
-      next.append(answer);
+      next.append(answer,element('div',null,'deliverables'));
       const actions=element('div',null,'actions');
       if(last&&j.state==='review'){
         actions.append(button('符合预期',()=>send('accept')),button('需要调整',async()=>{
@@ -245,7 +296,7 @@ function render(data){
     el('project').replaceChildren(...data.projects.map((p,i)=>new Option(p.name,i)));
     if(last)el('project').value=last;
   }
-  projects=data.projects;
+  projects=data.projects;settings=data.settings;
   if(initial){
     clients=data.clients;
     clients.forEach(c=>el('client').add(new Option(names[c],c)));
@@ -304,14 +355,17 @@ el('composer').onsubmit=async e=>{
   if(local()){const view=local();resetDraft();drafts.delete(selected);sync();showToday(view);return;}
   const explicit=clientFor(),project=projectIndex(),permission=el('permission').value;
   const text=prompt.value,bound=parent()?.id;
-  let client=explicit;
+  let client=explicit,reviewRevision;
   // Read-only work is routed atomically by the queue. For execution, bind the
   // authorization to the exact client whose permission policy was shown.
   if(permission==='ask'){
     busy=true;sync();
     try{
       if(!client)client=(await request({action:'suggest',kind:kind(),project})).client;
+      const peer=!bound&&kind()==='code'?projects[project].card.reviewer:'';
+      reviewRevision=peer?projects[project].card.revision:'';
       if(!client||modal()||!await confirmAction('允许在这个文件夹执行任务？',projects[project].path+
+        (peer?'\n完成后会将标题和结果摘录交给 '+names[peer]+' 独立验收。':'')+
         (client==='codex'?'\n可在工作区写入和执行命令，不再逐项询问。需要额外权限时停止。':
           '\n工具可按本机权限执行命令、修改项目。需要额外批准时会在这里询问。')))return;
     }catch{warn('暂时无法自动选择，请检查设置。');return;}
@@ -319,7 +373,7 @@ el('composer').onsubmit=async e=>{
     if(bound!==parent()?.id||el('send').disabled||text!==prompt.value||permission!==el('permission').value||
        project!==projectIndex()||explicit!==clientFor())return;
   }
-  await act({action:'submit',id:crypto.randomUUID(),client,kind:kind(),project,permission,text,parent:bound,planning,refs:refs.map(({id,text})=>({id,text}))});
+  await act({action:'submit',id:crypto.randomUUID(),client,kind:kind(),project,permission,text,parent:bound,planning,reviewRevision,refs:refs.map(({id,text})=>({id,text}))});
 };
 prompt.oninput=()=>{
   if(uncertain.has(selected)&&prompt.value!==uncertain.get(selected).text)uncertain.delete(selected);
@@ -328,7 +382,7 @@ prompt.oninput=()=>{
     if(current())el('project').value=String(current().last.project);
     if(selected&&!current()){openWork('');return;}
   }else if(!anchor)bindDraft();
-  sync();
+  matchProject();sync();
 };
 prompt.onkeydown=e=>{
   if(e.key==='Enter'&&(e.metaKey||e.ctrlKey)&&!e.isComposing){e.preventDefault();el('composer').requestSubmit();}
@@ -374,24 +428,91 @@ document.addEventListener('keydown',event=>{
 el('client').onchange=()=>{sync();};
 el('project').onchange=()=>{
   if(current())choice='new';
-  options(false);el('permission').value='read';sync();
+  useProject(projectIndex());
 };
 el('permission').onchange=()=>{options(false);sync();prompt.focus();};
 el('add').onclick=async()=>{
   if(scoped())return;
-  if(projects.length&&prompt.value.trim()){warn('请先处理当前文件夹中的草稿。');return;}
+  const initial=prompt.value;
   const key=selected;
   try{
     const path=await invoke('choose_project_folder');
-    if(!path||key!==selected||parent()||busy||scoped()||projects.length&&prompt.value.trim())return;
+    if(!path||key!==selected||parent()||busy||scoped()||prompt.value!==initial)return;
     const result=await request({action:'add',path});
     render(result);
-    if(key!==selected||parent()||busy||scoped()||projects.length>1&&prompt.value.trim())return;
+    if(key!==selected||parent()||busy||scoped()||prompt.value!==initial)return;
     if(current())choice='new';
-    options(false);el('project').value=result.project;el('permission').value='read';warn('');sync();prompt.focus();
+    useProject(result.project);warn('');
   }catch{warn('无法添加文件夹，请检查路径和访问权限。');}
 };
-el('settings').onclick=()=>{showLearning();el('prefs').showModal();diagnose();};
+const roleNames={lead:'领航员',research:'分析与设计',code:'全栈研发',review:'产品验收',writing:'知识与写作'};
+const examples={lead:'理解目标，协调工作，汇总结果',research:'比较方案、说明取舍',code:'实现改动并验证',review:'独立检查结果和证据',writing:'整理材料，写给目标读者'};
+function toolOptions(select,empty){
+  select.replaceChildren(new Option(empty,''));
+  for(const [id,name] of Object.entries(names))select.add(new Option(name,id));
+}
+function editRoles(){
+  el('roles').replaceChildren();el('roleStatus').textContent='';
+  for(const [key,label] of Object.entries(roleNames)){
+    const row=element('div',null,'assignment');
+    const line=element('label',label,'bar');
+    const select=element('select'),description=element('input');
+    select.id='role-'+key;description.id='job-'+key;
+    toolOptions(select,key==='lead'?'自动选择':'跟随领航员');
+    select.value=settings.roles[key].client;
+    description.value=settings.roles[key].description;
+    description.placeholder=examples[key];description.maxLength=260;
+    description.setAttribute('aria-label',label+'职责');
+    line.append(select);row.append(line,description);el('roles').append(row);
+  }
+  el('rotation').checked=settings.rollover;
+}
+el('saveRoles').onclick=async()=>{
+  const roles={};
+  for(const key of Object.keys(roleNames))roles[key]={client:el('role-'+key).value,description:el('job-'+key).value};
+  const value={about:settings.about,rollover:el('rotation').checked,roles};
+  const ok=await act({action:'personal',id:crypto.randomUUID(),value});
+  if(ok)el('client').value='';
+  el('roleStatus').textContent=ok?'已保存，下一件新工作生效。':'未能确认保存，请重新检查。';
+};
+function readCard(){
+  const project=projects[el('bookProject').value];
+  if(!project)return;
+  el('bookPath').textContent=project.path;
+  for(const key of ['aliases','goal','decisions','reviewer'])el(key).value=project.card[key];
+  el('bookStatus').textContent='';
+}
+el('bookProject').onchange=readCard;
+el('records').onclick=()=>{
+  if(!settings||busy)return;
+  el('about').value=settings.about;
+  el('bookStatus').textContent='';
+  const list=el('bookProject');
+  list.replaceChildren();
+  projects.forEach((p,i)=>{if(!p.inbox)list.add(new Option(p.name,i));});
+  if(projects[projectIndex()]&&!projects[projectIndex()].inbox)list.value=String(projectIndex());
+  el('projectNotes').hidden=!list.options.length;
+  el('withoutProject').hidden=!!list.options.length;
+  toolOptions(el('reviewer'),'关闭');
+  readCard();
+  el('notebook').showModal();
+};
+el('closeBook').onclick=()=>el('notebook').close();
+el('saveAbout').onclick=async()=>{
+  const ok=await act({action:'personal',id:crypto.randomUUID(),value:{...settings,about:el('about').value}});
+  el('bookStatus').textContent=ok?'个人说明已保存。':'未能确认保存。';
+};
+el('saveProject').onclick=async()=>{
+  const project=Number(el('bookProject').value);
+  const value=Object.fromEntries(['aliases','goal','decisions','reviewer'].map(k=>[k,el(k).value]));
+  const allow=!!value.reviewer&&projects[project].card.reviewer!==value.reviewer;
+  if(allow){
+    if(!await confirmAction('开启独立验收？',projects[project].path+'\n确认执行的新开发任务完成后，将把标题和最多 1600 字结果交给 '+names[value.reviewer]+' 做一次只读验收，可能产生额外费用。'))return;
+  }
+  const ok=await act({action:'project',id:crypto.randomUUID(),project,value,allow});
+  el('bookStatus').textContent=ok?'项目档案已保存。':'未能确认保存。';
+};
+el('settings').onclick=()=>{if(!settings||busy)return;editRoles();showLearning();el('prefs').showModal();diagnose();};
 el('close').onclick=()=>el('prefs').close();
 el('refresh').onclick=()=>diagnose();
 function todo({group,reason,rank}){
@@ -450,6 +571,14 @@ function showAgenda(){
     entry.setAttribute('aria-label',statusLabel(row)+'，'+title);
     return entry;
   }));
+  if(rows[0]?.kind==='result'&&rows[0].items[0].last.state==='review'){
+    const job=rows[0].items[0].last;
+    const links=element('div',null,'deliverables');
+    pane.append(links);
+    request({action:'output',id:job.id}).then(({text})=>{
+      if(links.isConnected)resultLinks(job,links,text,2);
+    }).catch(()=>{ /* The full result remains accessible from the status row. */ });
+  }
 }
 function showToday(view){
   const decisions=view==='decision';
@@ -525,6 +654,17 @@ el('attach').onclick=()=>{
 };
 function showSuggestions(){
   showAgenda();
+  const choices=el('ambiguity');
+  if(choices.dataset.ids!==ambiguous.join()){
+    choices.dataset.ids=ambiguous.join();
+    choices.replaceChildren(...ambiguous.map(i=>{
+      const {name,path}=projects[i];
+      const duplicate=ambiguous.some(j=>j!==i&&projects[j].name===name);
+      const option=button(duplicate?path:name,()=>useProject(i));
+      option.title=path;
+      return option;
+    }));
+  }
   const attached=el('attached'),matches=el('matches');
   const ids=refs.map(r=>r.id).join(',');
   if(attached.dataset.ids!==ids){
@@ -543,7 +683,7 @@ function showSuggestions(){
   if(matches.dataset.signature===signature)return;
   matches.dataset.signature=signature;
   matches.replaceChildren();
-  if(busy||scoped()||choice||focus||uncertain.has(selected)||conflict())return;
+  if(busy||ambiguous.length||scoped()||choice||focus||uncertain.has(selected)||conflict())return;
   const options=related(groups,projectIndex(),prompt.value,selected);
   for(const g of options){
     if(drafts.has(g.id)||uncertain.has(g.id))continue;

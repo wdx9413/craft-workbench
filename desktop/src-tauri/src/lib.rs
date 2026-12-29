@@ -19,6 +19,7 @@ struct RuntimeState {
 
 mod runtime_bridge;
 mod entry_window;
+mod system_open;
 
 #[tauri::command]
 fn entry_window_mode(window: tauri::WebviewWindow, mode: String) -> Result<(), String> {
@@ -208,24 +209,20 @@ fn open_embedded_page(window: tauri::WebviewWindow, app: AppHandle, url: String)
     Ok(())
 }
 
-/// Open an http(s) page in the user's default browser. The embedded webview
-/// cannot use the machine's proxy settings, so install guides otherwise land on
-/// a blank window when the docs host is unreachable.
 #[tauri::command]
-fn open_external_url(window: tauri::WebviewWindow, url: String) -> Result<(), String> {
+async fn open_external_url(window: tauri::WebviewWindow, url: String) -> Result<(), String> {
     require_main(&window)?;
-    let parsed = Url::parse(&url).map_err(|_| "请输入完整的 http:// 或 https:// 地址".to_owned())?;
-    if !matches!(parsed.scheme(), "http" | "https") {
-        return Err("外部浏览器只接受 http:// 或 https:// 地址".into());
-    }
-    #[cfg(target_os = "windows")]
-    let spawned = Command::new("rundll32").arg("url.dll,FileProtocolHandler").arg(parsed.as_str()).spawn();
-    #[cfg(target_os = "macos")]
-    let spawned = Command::new("open").arg(parsed.as_str()).spawn();
-    #[cfg(all(unix, not(target_os = "macos")))]
-    let spawned = Command::new("xdg-open").arg(parsed.as_str()).spawn();
-    spawned.map_err(|error| format!("无法打开系统浏览器：{error}"))?;
-    Ok(())
+    tauri::async_runtime::spawn_blocking(move || system_open::browser(&url))
+        .await.map_err(|_| "无法打开浏览器".to_owned())?
+}
+
+#[tauri::command]
+async fn open_result_path(window: tauri::WebviewWindow, root: PathBuf, target: String) -> Result<bool, String> {
+    require_main(&window)?;
+    let downloads = window.path().download_dir().ok();
+    let home = window.path().home_dir().ok();
+    tauri::async_runtime::spawn_blocking(move || system_open::open(root, target, downloads, home))
+        .await.map_err(|_| "无法调用系统应用".to_owned())?
 }
 
 #[derive(serde::Serialize)]
@@ -412,7 +409,7 @@ pub fn run() {
             let _ = app.global_shortcut().register(shortcut);
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![open_embedded_page, open_external_url, install_cli, open_managed_browser, notify, workbench_request, workbench_startup_error, entry_window_mode, choose_project_folder, choose_reference_files])
+        .invoke_handler(tauri::generate_handler![open_embedded_page, open_external_url, install_cli, open_managed_browser, notify, workbench_request, workbench_startup_error, entry_window_mode, choose_project_folder, choose_reference_files, open_result_path])
         .build(tauri::generate_context!())
         .expect("error while building Craft Workbench")
         .run(|app, event| {
