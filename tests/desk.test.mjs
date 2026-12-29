@@ -10,7 +10,12 @@ import {queue,start} from '../scripts/desk.mjs';
 
 function fixture(t){
   const dir=realpathSync(mkdtempSync(join(tmpdir(),'pilot-')));
-  t.after(()=>rmSync(dir,{recursive:true,force:true}));
+  // Windows cannot remove a directory until all SQLite handles have closed.
+  const cleanup=[];
+  t.after(()=>{
+    for(const close of cleanup)close();
+    rmSync(dir,{recursive:true,force:true});
+  });
   const dirs=['a','b','c','a/part','a/other'].map(name=>join(dir,name));
   for(const root of dirs)mkdirSync(root);
   mkdirSync(join(dirs[0],'.git'));
@@ -44,7 +49,7 @@ function fixture(t){
       calls.push({bin,args,options,child});
       return child;
     }};
-  return {dirs,calls,opts};
+  return {dirs,calls,opts,beforeRemove:close=>cleanup.push(close)};
 }
 const job=(project,client='codex')=>({id:randomUUID(),action:'submit',client,kind:'review',project,text:'private task'});
 test('one operation per click, isolated roots run in parallel, same checkout waits',t=>{
@@ -365,11 +370,11 @@ test('preference evidence is bounded and never overrides an explicit request or 
   assert.equal(learn({...profile,paused:true},signal).samples,profile.samples);
 });
 test('learn from two independently corrected and accepted tasks, scoped by directory across restarts',t=>{
-  const {dirs,opts,calls}=fixture(t);
+  const {dirs,opts,calls,beforeRemove}=fixture(t);
   const home=join(dirs[2],'local');
   let ledger=openLedger(home);
   let q=queue(dirs.slice(0,2),{...opts,ledger});
-  t.after(()=>q.close());
+  beforeRemove(()=>q.close());
   const change=(mode,allow=false)=>q.apply({id:randomUUID(),action:'learning',mode,project:0,allow});
   const send=(params={})=>{
     const a={...job(0),...params};q.apply(a);
@@ -415,7 +420,7 @@ test('learn from two independently corrected and accepted tasks, scoped by direc
   assert.deepEqual(ledger.profile(ledger.rows()[0]).samples,[]);
 });
 test('names and priorities persist without storing auto titles, and only last turns can be organized',t=>{
-  const {dirs,opts,calls}=fixture(t);
+  const {dirs,opts,calls,beforeRemove}=fixture(t);
   const home=join(dirs[2],'state');
   const ledger=openLedger(home);
   const q=queue([dirs[0]],{...opts,ledger});
@@ -431,13 +436,13 @@ test('names and priorities persist without storing auto titles, and only last tu
   const follow={...job(0),parent:item.id};q.apply(follow);
   assert.throws(()=>act('accept'));assert.throws(()=>act('pin',{allow:false}));
   calls.at(-1).child.finish();q.close();
-  const next=queue([dirs[0]],{...opts,ledger:openLedger(home)});t.after(()=>next.close());
+  const next=queue([dirs[0]],{...opts,ledger:openLedger(home)});beforeRemove(()=>next.close());
   const [g]=conversations(next.snapshot().jobs);
   assert.equal(g.title,'看报告');assert.equal(g.last.pinned,true);
   assert.doesNotMatch(JSON.stringify(next.snapshot()),/private task/);
 });
 test('directory aliases share one learning scope and cannot restore cleared samples',t=>{
-  const {dirs,opts,calls}=fixture(t);
+  const {dirs,opts,calls,beforeRemove}=fixture(t);
   const home=join(dirs[2],'data');
   const roots=[dirs[0],dirs[0]+'/.',dirs[1]];
   const ledger=openLedger(home);
@@ -453,7 +458,7 @@ test('directory aliases share one learning scope and cannot restore cleared samp
   for(const mode of ['pause','reset'])q.apply({action:'learning',id:randomUUID(),project:0,mode,allow:true});
   const c=job(0);q.apply(c);calls.at(-1).child.finish();q.apply({action:'accept',id:c.id});
   q.close();
-  const restart=queue([dirs[1],dirs[0]],{...opts,ledger:openLedger(home)});t.after(()=>restart.close());
+  const restart=queue([dirs[1],dirs[0]],{...opts,ledger:openLedger(home)});beforeRemove(()=>restart.close());
   assert.deepEqual(restart.snapshot().projects.map(p=>p.learning),[{paused:false,entries:[]},{paused:true,entries:[]}]);
 });
 test('automatic submission uses the destination project even after another project recommended another tool',t=>{
@@ -480,8 +485,8 @@ test('automatic submission uses the destination project even after another proje
   calls.at(-1).child.finish();
 });
 test('a failed preference write rolls back the matching acceptance in the ledger',t=>{
-  const {dirs}=fixture(t);
-  const ledger=openLedger(join(dirs[2],'rollback'));t.after(()=>ledger.close());
+  const {dirs,beforeRemove}=fixture(t);
+  const ledger=openLedger(join(dirs[2],'rollback'));beforeRemove(()=>ledger.close());
   const row={id:randomUUID(),root:dirs[0],device:'1',inode:'2',state:'review'};
   ledger.save(row);
   const invalid={samples:[]};invalid.samples.push(invalid);
@@ -494,7 +499,7 @@ test('a failed preference write rolls back the matching acceptance in the ledger
   assert.deepEqual(ledger.profile(row),profile);
 });
 test('pending review retains only format IDs across restart and clearing invalidates them permanently',t=>{
-  const {dirs,calls,opts}=fixture(t);
+  const {dirs,calls,opts,beforeRemove}=fixture(t);
   const home=join(dirs[2],'pending');
   let ledger,q;
   function restart(){
@@ -502,7 +507,7 @@ test('pending review retains only format IDs across restart and clearing invalid
     ledger=openLedger(home);
     q=queue(dirs.slice(0,2),{...opts,ledger});
   }
-  restart();t.after(()=>q.close());
+  restart();beforeRemove(()=>q.close());
   const pending=[0,1,0].map(project=>{
     const first=job(project);q.apply(first);calls.at(-1).child.finish();
     q.apply({action:'revise',id:first.id});
