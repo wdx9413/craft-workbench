@@ -14,12 +14,12 @@ const warn=message=>el('notice').textContent=message;
 async function request(body){
   if(invoke){
     const r=await invoke('workbench_request',{method:'POST',path:'/api/desk',body:JSON.stringify(body)});
-    if(r.status!==200)throw Error();
+    if(r.status!==200)throw Object.assign(Error(),{status:r.status});
     return JSON.parse(r.body);
   }
   const r=await fetch('/desk',{method:'POST',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},
     body:JSON.stringify(body),signal:AbortSignal.timeout(24000)});
-  if(!r.ok)throw Error();
+  if(!r.ok)throw Object.assign(Error(),{status:r.status});
   return r.json();
 }
 function element(tag,text,style){
@@ -47,12 +47,13 @@ function sync(){
   const project=projects[el('project').value];
   const editing=el('permission').value==='ask';
   const client=el('client').value||suggestion;
+  const missing=health?.some(h=>h.client===client&&h.login==='missing');
   el('project').title=project?.path||'';
   el('route').textContent=!clients.length?'未找到客户端，请检查设置':
     !project?'先用 ＋ 选择工作目录':project.locked?'先展开中断任务，核对是否已停止':
-    stale()?'接续目标已变化，请先保留草稿并重新选择':!client?'请检查登录或手动选择客户端':
+    missing?'请先登录所选客户端':stale()?'接续目标已变化，请先保留草稿并重新选择':!client?'请检查登录或手动选择客户端':
     names[client]+' · '+(editing?'可在项目内操作，部分动作无需逐次确认':'分析模式，按客户端能力限制工具');
-  el('send').disabled=!online||busy||!project||project.locked||stale()||!client||!prompt.value.trim()||!!uncertain;
+  el('send').disabled=!online||busy||!project||project.locked||missing||stale()||!client||!prompt.value.trim()||!!uncertain;
   el('context').hidden=!parent;
   el('target').textContent=parent?'接续 · '+parent.title:'';
   el('project').disabled=el('client').disabled=!!parent;
@@ -101,7 +102,7 @@ function draw(j){
   const when=new Date(j.created).toLocaleString('zh-CN',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'});
   meta.append(element('i',null,'dot'),[labels[j.state],projects[j.project].name,names[j.client],when].join(' · '));
   summary.append(meta);
-  summary.title=projects[j.project].path+' · '+j.task;
+  summary.title=projects[j.project].path+' · '+(j.task||j.id);
   line.append(summary);
   const send=action=>act({action,id:j.id});
   if(live(j)&&j.state!=='stopping')line.append(button('停止',()=>send('stop')));
@@ -194,7 +195,11 @@ async function act(body){
     render(data);warn('');
     if(body.action==='submit')el('jobs').lastElementChild?.scrollIntoView({block:'center'});
     return true;
-  }catch{
+  }catch(error){
+    if(error.status===409){
+      warn('请求未能处理，请核对登录、任务和项目状态。');
+      return false;
+    }
     if(body.action==='submit')uncertain=body;
     warn('操作未确认，请先核对任务。不会自动重发。');
     return false;
@@ -244,7 +249,9 @@ async function diagnose(){
   diagnosing=true;el('refresh').disabled=true;
   try{
     const {hosts,install}=await request({action:'hosts'});
-    health=hosts;suggest();
+    health=hosts;
+    for(const option of el('client').options)option.disabled=hosts.some(h=>h.client===option.value&&h.login==='missing');
+    suggest();
     const installing=install?.state==='busy';
     const rows=hosts.map(({client,plugins,login,error,available})=>{
       const row=element('div');

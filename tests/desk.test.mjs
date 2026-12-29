@@ -91,7 +91,7 @@ test('local HTTP requires both matching origin and secret, no output on polling'
   assert.equal((await send(job(0),undefined,'https://example.invalid')).status,403);
   assert.equal(calls.length,0);
   const a=job(0);assert.equal((await send(a)).status,200);
-  assert.equal((await send(a)).status,400);assert.equal(calls.length,1);
+  assert.equal((await send(a)).status,409);assert.equal(calls.length,1);
   calls[0].child.finish('private output');
   const status=await (await send({action:'status'})).json();
   assert.equal(status.jobs[0].state,'review');assert.ok(!JSON.stringify(status).includes('private output'));
@@ -157,4 +157,22 @@ test('approval replies match one pending request, feedback survives archive',t=>
   q.apply({action:'archive',id:a.id});
   const {stats}=q.snapshot();
   assert.equal(stats.first,1);assert.equal(stats.decisions,1);assert.equal(stats.tasks,1);
+});
+
+test('unbound interrupted subdirectory exposes only its lock and never its session',t=>{
+  const {dirs,opts,calls}=fixture(t);
+  const record={...job(3),root:dirs[3],lock:dirs[0],inode:'removed',device:'removed',
+    session:'secret-session',state:'running',created:Date.now()};
+  const q=queue([dirs[0]],{...opts,ledger:{rows:()=>[record],save(){},close(){}}});
+  t.after(()=>q.close());
+  const summary=q.snapshot();
+  assert.equal(summary.projects[0].locked,true);
+  assert.equal(summary.jobs[0].resumable,false);
+  assert.doesNotMatch(JSON.stringify(summary),/secret-session|private task|part/);
+  assert.throws(()=>q.apply({...job(0),parent:record.id}));
+  q.apply({id:record.id,action:'reconcile',allow:true});
+  assert.equal(q.snapshot().projects[0].locked,false);
+  assert.equal(q.snapshot().jobs.length,0);
+  assert.throws(()=>q.apply({...job(0),parent:record.id}));
+  assert.equal(calls.length,0);
 });

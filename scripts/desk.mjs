@@ -52,9 +52,9 @@ export function queue(dirs,{env=process.env,launch=spawn,find=executable,notify=
     signedOut=new Set(results.filter(h=>h.login==='missing').map(h=>h.client));
     return results;
   }
-  function locked(dir){
-    return [...jobs.values()].some(j=>j.state==='unknown'&&overlaps(j.lock||j.root,dir.lock));
-  }
+  const blocks=(j,dir)=>j.state==='unknown'&&overlaps(j.lock||j.root,dir.lock);
+  const locked=dir=>[...jobs.values()].some(j=>blocks(j,dir));
+  const unbound=j=>!visible(j)&&projects.some(dir=>blocks(j,dir));
   let rev=0,closing=false;
   const changed=()=>notify(++rev);
   function add(dir){
@@ -194,7 +194,7 @@ export function queue(dirs,{env=process.env,launch=spawn,find=executable,notify=
         ...dir,text,title:text.trim().slice(0,96),output:'',state:'queued',requests:[],decisions:0,created:Date.now()};
       save(j);jobs.set(id,j);pump();return;
     }
-    if(!old||!visible(old))throw Error('找不到任务');
+    if(!old||(!visible(old)&&!unbound(old)))throw Error('找不到任务');
     if(old.state==='unknown'){
       if(action!=='reconcile'||allow!==true)throw Error('请核对原生任务');
       old.state='cancelled';save(old);return;
@@ -213,8 +213,10 @@ export function queue(dirs,{env=process.env,launch=spawn,find=executable,notify=
   function snapshot(){
     const parents=new Set([...jobs.values()].map(j=>j.parent));
     return {rev,clients,stats:stats(),projects:projects.map(p=>({name:clean(basename(p.root)),path:clean(p.root),locked:locked(p)})),
-      jobs:[...jobs.values()].filter(visible).sort((a,b)=>a.created-b.created).map(j=>{
+      jobs:[...jobs.values()].filter(j=>visible(j)||unbound(j)).sort((a,b)=>a.created-b.created).map(j=>{
         const {id,title,client,kind,state,reason,clipped,restored,created,task,permission}=j;
+        if(unbound(j))return {id,state,created,client,restored:true,resumable:false,
+          title:'相关工作区存在中断任务 · '+id.slice(0,8),project:projects.findIndex(p=>blocks(j,p))};
         const approval=j.requests?.[0];
         return {id,title,client,kind,state,reason,clipped,restored,created,task,permission,hooks:j.hooks,
           project:projects.findIndex(p=>same(j,p)),resumable:!locked(projects.find(p=>same(j,p)))&&!!j.session&&!parents.has(id)&&!live(j)&&state!=='queued',
@@ -271,7 +273,10 @@ export async function start(dirs,options={}){
         return json(install);
       }
       if(r.action==='add'&&desktop)return json({project:tasks.add(r.path),...tasks.snapshot()});
-      if(r.action!=='status')tasks.apply(r);
+      if(r.action!=='status'){
+        try{tasks.apply(r);}
+        catch{return json({error:'未能处理请求，请核对登录、原会话和项目状态。'},409);}
+      }
       const snapshot=tasks.snapshot();
       return json(r.action==='status'&&r.rev===snapshot.rev?{rev:snapshot.rev}:snapshot);
     }catch{return json({error:'请求未完成，请核对任务状态、客户端和输入。'},400);}
