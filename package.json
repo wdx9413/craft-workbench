@@ -9,6 +9,8 @@
     "node": ">=23"
   },
   "scripts": {
+    "desk": "node scripts/pilot.mjs desk",
+    "test:desk": "node --test tests/desk.test.mjs tests/pilot.test.mjs",
     "build:runtime": "node scripts/run-runtime.mjs check",
     "start": "node scripts/run-runtime.mjs gui",
     "serve": "node scripts/run-runtime.mjs serve",
@@ -19,8 +21,6 @@
     "desktop:dev": "pnpm run build:runtime && pnpm --dir desktop run dev",
     "desktop:build": "pnpm run build:runtime && pnpm --dir desktop run build",
     "desktop:build:pilot": "pnpm run build:runtime && pnpm --dir desktop run build:pilot",
-    "desktop:build:control": "pnpm run build:runtime && pnpm --dir desktop run build:control",
-    "desktop:build:workshop": "pnpm run build:runtime && pnpm --dir desktop run build:workshop",
     "test:fixed-version-manager": "node --test tests/fixed-version-manager.test.mjs",
     "test:coverage:fixed-version-manager": "node --experimental-test-coverage --test-isolation=none --test-coverage-lines=100 --test-coverage-functions=100 --test-coverage-branches=100 --test-coverage-include=desktop/scripts/fixed-version-manager.mjs --test-coverage-include=desktop/scripts/fixed-version-manager-cli.mjs --test tests/fixed-version-manager.test.mjs",
     "test": "node --experimental-strip-types --test tests/*.test.ts && npm run test:coverage:acceptance-criteria && npm run test:coverage:select-options && npm run test:coverage:folder-tree && npm run test:coverage:lookup && npm run test:coverage:context-audit && npm run test:coverage:task-replan && npm run test:coverage:review-risk && npm run test:coverage:frozen-verification",

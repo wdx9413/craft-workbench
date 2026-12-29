@@ -73,7 +73,7 @@ test('the visual layer defines its typography, palette, atmosphere and motion', 
   assert.match(css, /@keyframes cw-rise/u, 'page-load motion');
   assert.match(css, /prefers-reduced-motion|@media \(max-width/u);
   assert.match(css, /\.home-agent \.agent-configuration/u, 'Codex-style compact home');
-  assert.match(css, /\.mode-btn\[aria-selected="true"\] \.mode-btn-copy/u, 'active-only mode label');
+  assert.doesNotMatch(css, /\.mode-btn/u);
   // The instrument palette must exist in both themes, otherwise a dark theme
   // silently falls back to the light literal.
   const dark = css.slice(css.indexOf('html[data-theme="dark"]'));
@@ -89,16 +89,10 @@ test('the visual layer defines its typography, palette, atmosphere and motion', 
 test('app.js imports the extracted deep modules instead of duplicating them', async () => {
   const app = await read('app.js');
   assert.match(app, /from '\.\/ui\.js'/u);
-  // Each mode page is a separate lazy module, so a single-surface build never
-  // downloads the other two projections.
-  assert.match(app, /from '\.\/session-form\.js'/u);
-  for (const file of ['workshop-page.js', 'control-page.js', 'pilot-page.js']) {
-    assert.match(app, new RegExp(`import\\('\\./${file.replace('.', '\\.')}'\\)`, 'u'), `${file} is lazy-loaded`);
-  }
+  assert.match(app, /import\('\.\/pilot-page\.js'\)/u);
   assert.doesNotMatch(app, /from '\.\/mode-pages\.js'/u);
   assert.doesNotMatch(app, /^  var ICONS = \{/mu);
-  // app.js keeps only a one-line adapter; the view body lives in its mode module.
-  assert.match(app, /function viewHome\(\) \{ return loadModePage\('workshop'\)/u);
+  assert.doesNotMatch(app, /viewHome|viewMyTasks|workshop-page|control-page/u);
   assert.doesNotMatch(app, /pilot-shell|task-board\?limit=50/u);
 });
 
@@ -136,9 +130,7 @@ test('tool install and lazy Craft model loading stay wired into the home compose
   const composer = await read('agent-workspace.js');
   // A built-in Craft option plus a catalog Craft entry must not duplicate.
   assert.match(composer, /hasStaticCraft/u);
-  const pages = await read('session-form.js');
-  // The new-session form must fetch configured models when opened cold.
-  assert.match(pages, /loadCraftModels/u);
+  assert.match(await read('pilot-page.js'), /configuredCraftModel/u);
 });
 
 test('every CSS custom property resolves to the design system in both themes', async () => {
@@ -159,12 +151,9 @@ test('first-run model guidance is not disabled on the desktop shell', async () =
   assert.match(app, /onboarding\.completedAt/u);
 });
 
-test('each mode owns its own new-task entry instead of all jumping to the workshop', async () => {
+test('new tasks open the Pilot composer', async () => {
   const app = await read('app.js');
-  assert.match(app, /function openNewTaskForMode\(\)/u);
-  assert.match(app, /state\.mode === 'control'[\s\S]*?newSessionDrawer/u, '控制台 opens its own creation form');
-  assert.match(app, /state\.mode === 'pilot' \? 'pilot' : 'home'/u, '领航员 stays on its composer');
-  assert.doesNotMatch(app, /jump-new-task'\)\.onclick = function \(\) \{ go\('home'\)/u, 'no mode should hard-code the workshop');
+  assert.match(app, /function openPilotComposer\(\) [^{]*\{[^}]*#pilot-input[^}]*go\('pilot'\)/u);
 });
 
 test('Console distinguishes acknowledgement from authorization for each selected item', async () => {
@@ -193,15 +182,6 @@ test('Console distinguishes acknowledgement from authorization for each selected
   assert.doesNotMatch(css, /https?:\/\//u, 'no remote assets');
 });
 
-test('mode switch retains the current mounted page and does not dispatch work', async () => {
-  const app = await read('app.js');
-  const switchBody = app.split('function setMode(mode) {')[1]!.split('// ------------------------------------------------------------------- render')[0]!;
-  assert.match(switchBody, /state\.mode = mode/u);
-  assert.match(switchBody, /paintNav\(\)/u);
-  assert.match(switchBody, /selected\.focus\(\)/u);
-  assert.doesNotMatch(switchBody, /location\.|paint\(|api\(|confirm\(/u);
-  assert.match(app, /aria-label="' \+ esc\(m\.label\)/u);
-});
 
 test('task details show shared handoff snapshots as historical facts', async () => {
   const app = await read('app.js');

@@ -18,11 +18,9 @@ mkdirSync(OUT, { recursive: true });
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-// 三模式 + 每个模式的可路由页面（来自 web/mode-shell.js 的 MODES.nav）
+// 领航员入口
 const MODES = {
   pilot: ['pilot'],
-  control: ['tasks', 'approvals', 'subscriptions', 'objects', 'permissions', 'mods', 'executors', 'evolution', 'blocked', 'mode-confirm', 'settings'],
-  workshop: ['home', 'overview', 'plugins', 'skills', 'connectors', 'models', 'memory', 'knowledge', 'workflows', 'mods', 'notes-locations', 'relations', 'onboard', 'mode-confirm', 'asset-revisions', 'context-usage', 'workflow-designs', 'evaluations', 'settings'],
 };
 
 function buildUrl(token, mode, page) {

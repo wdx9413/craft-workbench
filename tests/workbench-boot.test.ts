@@ -79,14 +79,12 @@ test('the Workbench identifies Mock data without guessing when runtime provenanc
 
 test('a plain launch opens in 领航员 and does not silently restore a saved projection', async () => {
   const app = await readFile(resolve('web/app.js'), 'utf8');
-  // Multi-mode web defaults to 领航员; a single-surface desktop flavor pins its
-  // own mode through window.CRAFT_MODE_ONLY (readModeOnly()).
-  assert.match(app, /mode: readModeOnly\(\) \|\| 'pilot'/u);
+  assert.match(app, /mode: 'pilot'/u);
   assert.doesNotMatch(app, /state\.mode = readMode\(/u);
   assert.match(app, /function execLoad\(\) \{[\s\S]*?Opening the Workbench always lands on 领航员/u);
 });
 
-test('the icon rail has no letter mark and each flavor names its own window', async () => {
+test('the icon rail has no letter mark and the desktop opens Pilot', async () => {
   const html = await readFile(resolve('web/index.html'), 'utf8');
   const app = await readFile(resolve('web/app.js'), 'utf8');
   const shell = await readFile(resolve('desktop/src-tauri/src/lib.rs'), 'utf8');
@@ -94,12 +92,9 @@ test('the icon rail has no letter mark and each flavor names its own window', as
   assert.doesNotMatch(html, /class="rb-text"|id="brand-version"/u);
   assert.doesNotMatch(html, /class="rail-brand"|class="mark"|M11\.4 3\.4a5\.2/u, 'C 字母图标已删除');
   assert.doesNotMatch(app, /brand-version/u);
-  // The window title comes from tauri.<flavor>.json productName, not a literal,
-  // and each single-surface build pins its projection via an inline boot script.
-  assert.match(shell, /app\.config\(\)\.product_name/u);
-  assert.match(shell, /identifier\.ends_with\("\.pilot"\)/u);
-  assert.match(shell, /window\.CRAFT_MODE_ONLY/u);
-  for (const flavor of ['tauri.pilot.json', 'tauri.control.json', 'tauri.workshop.json']) {
+  assert.match(shell, /title\("Craft 领航员"\)/u);
+  assert.doesNotMatch(shell, /CRAFT_MODE_ONLY/u);
+  for (const flavor of ['tauri.pilot.json']) {
     const config = await readFile(resolve(`desktop/src-tauri/${flavor}`), 'utf8');
     // ASCII product name keeps WiX bundling working; the window title stays Chinese.
     assert.match(config, /"productName": "Craft [A-Za-z]+"/u);

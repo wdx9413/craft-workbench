@@ -364,33 +364,6 @@ html {
 .top-menu button:hover { background: var(--bg-hover); }
 
 /* Mode switcher: a product-context selector, not another menu. */
-#mode-switch { min-width: 0; }
-.mode-switch {
-  display: flex; align-items: center; gap: 2px; padding: 2px;
-  border: var(--hair) solid var(--line); border-radius: 16px;
-  background: color-mix(in srgb, var(--bg-inset) 76%, transparent);
-}
-.mode-btn {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  height: 32px;
-  padding: 0 11px;
-  border: none;
-  border-radius: 13px;
-  corner-shape: round;
-  background: transparent;
-  color: var(--text-2);
-  cursor: pointer;
-  transition: background var(--dt-fast) var(--ease), color var(--dt-fast) var(--ease);
-}
-.mode-btn:hover { background: var(--bg-hover); color: var(--text); }
-.mode-btn[aria-selected="true"] { background: var(--bg-active); color: var(--text); }
-.mode-btn .ic { width: 15px; height: 15px; flex: none; }
-.mode-btn-copy { display: flex; align-items: baseline; gap: 6px; min-width: 0; }
-.mode-btn-copy b { font-size: 12.5px; line-height: 16px; font-weight: 650; }
-.mode-btn-copy small { color: var(--text-3); font-size: 11px; line-height: 16px; white-space: nowrap; }
-.mode-btn[aria-selected="true"] .mode-btn-copy small { color: var(--text-2); }
 
 .cmdk {
   display: flex; align-items: center; gap: 8px;
@@ -628,9 +601,6 @@ html {
 /* The mode chip rides alongside the heading instead of sitting above it as a
    kicker: the heading carries its own weight and the chip stays scannable. */
 .ph-heading { display: flex; align-items: center; gap: 10px; min-width: 0; }
-.page-mode { display: inline-flex; align-items: center; flex: 0 0 auto; height: 20px; padding: 0 8px; border-radius: var(--rpill); corner-shape: round; background: var(--bg-accent); color: var(--accent); font-size: 11px; font-weight: 650; }
-.page-mode[data-mode="control"] { color: var(--info); background: color-mix(in srgb, var(--info) 11%, transparent); }
-.page-mode[data-mode="workshop"] { color: var(--ok); background: color-mix(in srgb, var(--ok) 11%, transparent); }
 .ph-text { flex: 1; min-width: 0; }
 .ph-text h1 { font-size: 18px; font-weight: 600; letter-spacing: -.01em; }
 .ph-text p { font-size: 13px; line-height: 20px; color: var(--text-3); margin-top: 3px; }
@@ -1556,7 +1526,6 @@ border-radius: 50%;
   .app-menus, #aside-toggle { display: none; }
   .tb-left { gap: 4px; }
   .tb-center { min-width: 0; }
-  .mode-btn { gap: 3px; padding-inline: 7px; }
   .page-head { min-width: 0; }
   .ph-actions { flex-wrap: wrap; justify-content: flex-end; }
   .inline-form { width: 100%; max-width: 100%; }
@@ -1986,14 +1955,12 @@ border-radius: 50%;
 .pilot-inline select { max-width: 132px; padding: 4px 22px 4px 7px; border: var(--hair) solid var(--line); border-radius: var(--rpill); background: var(--bg-inset); color: var(--text-2); font: inherit; }
 .pilot-send { min-width: 76px; }
 @media (max-width: 780px) {
-  .mode-btn-copy small { display: none; }
-  .mode-btn { padding-inline: 8px; }
   .content:has(.pilot-shell) { padding-inline: 16px; }
   .pilot-stage { min-height: calc(100vh - 132px); }
   .pilot-message-user > div { max-width: 88%; }
 }
 
-/* 消息插件三模式落地：纯工程展示，不打断当前注意力 */
+/* 消息提醒 */
 .message-dock { position: fixed; z-index: 40; }
 /* Pilot reminders are moved into the stage flow directly above the composer:
    fixed positioning forced a guessed gap and left a dead band above the input. */
@@ -2009,44 +1976,16 @@ border-radius: 50%;
 .msg-main { display: grid; gap: 2px; min-width: 0; flex: 1 1 120px; overflow-wrap: anywhere; }
 .msg-title { font-weight: 600; font-size: 13px; }
 .msg-sub { font-size: 12px; color: var(--text-2); }
-.msg-check { display: flex; align-items: center; margin-right: 2px; }
-.msg-check input { width: 14px; height: 14px; margin: 0; accent-color: var(--accent); cursor: pointer; }
-.msg-batch { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; position: sticky; bottom: 0;
-  margin-top: 8px; padding: 8px 10px; border-top: var(--hair) solid var(--line);
-  border-radius: 0 0 12px 12px; background: var(--bg-elevated); color: var(--text-2); font-size: 12px; }
-.msg-batch > span { margin-right: auto; }
 .msg-prio.high { color: var(--danger); margin-left: 6px; font-size: 11px; }
 .msg-actions { display: flex; gap: 6px; align-items: center; flex: 0 0 auto; margin-left: auto; }
 
-/* Console 待我批准：勾选列与批量浮条，样式与消息批量条同一套视觉语言。 */
+/* 批量审批 */
 .approval-check { display: flex; align-items: center; margin-right: 4px; }
 .approval-check input { width: 14px; height: 14px; margin: 0; accent-color: var(--accent); cursor: pointer; }
 .approval-batch { display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
   margin-top: 10px; padding: 8px 10px; border-top: var(--hair) solid var(--line);
   border-radius: 0 0 12px 12px; background: var(--bg-elevated); color: var(--text-2); font-size: 12px; }
 .approval-batch > span { margin-right: auto; }
-/* Control moves its inbox into the right column at runtime; a fixed overlay
-   covered the board's primary action and squeezed into a 240px sliver. */
-.message-dock[data-mode="control"] { position: static; width: auto; max-height: none; overflow: visible; }
-.aside .message-dock { margin: 0 0 12px; }
-.msg-console { display: grid; gap: 8px; padding: 12px; border: var(--hair) solid var(--line); border-radius: 12px; background: var(--bg-surface); }
-.msg-console-head { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; font-size: 13px; border-bottom: var(--hair) solid var(--line-subtle); padding-bottom: 8px; }
-.msg-console-head span { margin-left: auto; color: var(--text-3); font-size: 11px; }
-/* The source poll form sits at the right of the console head; it is a control,
-   not the count label, so it keeps its own layout and is not pushed by margin. */
-.msg-source { display: flex; align-items: center; gap: 6px; flex-basis: 100%; }
-.msg-source input { flex: 1 1 auto; min-width: 0; height: 26px; padding: 0 8px; font-size: 12px; }
-.msg-source .btn { height: 26px; font-size: 12px; }
-.message-dock[data-mode="control"] .msg-card { box-shadow: none; }
-/* Workshop keeps the composer free: the dock sits under the title bar instead
-   of covering the input area at the bottom of the conversation canvas. */
-.message-dock[data-mode="workshop"] { right: 18px; top: 104px; bottom: auto; width: 300px; display: grid; gap: 8px; justify-items: end; }
-.app:not([data-page="home"]) .message-dock[data-mode="workshop"] { display: none; }
-.msg-toast { display: flex; align-items: center; gap: 8px; width: 100%; padding: 10px 12px; border: var(--hair) solid var(--line); border-radius: 10px; background: var(--bg-surface); box-shadow: var(--shadow-sm); font-size: 12px; }
-.msg-toast span { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.msg-side { width: 100%; padding: 8px 10px; border: var(--hair) solid var(--line); border-radius: 10px; background: var(--bg-surface); font-size: 12px; }
-.msg-side summary { cursor: pointer; font-weight: 600; }
-.msg-side .msg-card { margin-top: 8px; box-shadow: none; }
 .section-title { font-size: 12px; font-weight: 600; color: var(--text-2); margin: 10px 0 4px; }
 
 /* Flight Strip：领航员四阶段呼吸感进度条 + 点击下钻 */

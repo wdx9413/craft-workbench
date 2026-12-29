@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>领航员 · Craft</title>
+<link rel="stylesheet" href="/desk.css">
+<header><strong><i>✳</i> Craft</strong><span>领航员</span><small id="health">连接中</small></header>
+<main>
+<section id="intro"><div class="star">✳</div><h1>今天想推进什么？</h1><p>不同项目可同时推进两项，同一项目按顺序处理。</p></section>
+<section id="board" hidden><div class="line"><h1>工作进度</h1><span id="counts" role="status"></span></div><div id="jobs"></div></section>
+<section id="reader" hidden><div class="line"><b id="title"></b><button id="close">收起</button></div><pre id="output"></pre><button id="quote">引用选段追问</button><button id="archive">已核对，清除此项</button></section>
+<form id="composer">
+<textarea rows="3" id="prompt" maxlength="6000" placeholder="输入一个目标，按 ⌘ / Ctrl + Enter 发送" aria-label="工作目标"></textarea>
+<div class="bar"><select id="project" aria-label="工作目录"></select>
+<select id="kind" aria-label="类型"><option value="review">审查</option><option value="research">调研</option><option value="code">代码分析</option><option value="writing">起草</option></select>
+<select id="client" aria-label="客户端"></select><button id="send" disabled>发送 ↑</button></div>
+<div id="path"></div></form>
+<p id="notice" role="alert"></p><p id="route"></p>
+<footer>每次只发给所选客户端，独立执行，可能计费。<details><summary>权限与记录</summary>Codex 使用只读沙箱，Claude 限定读取工具，agy 使用规划模式与沙箱。<br>结果待你核对，工作台关闭服务后清空，客户端可能另留历史。</details></footer>
+</main><script type="module" src="/desk.js"></script>
+</html>

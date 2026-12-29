@@ -41,8 +41,7 @@ test("Craft Workbench serves the explicitly mounted presentation project", async
   assert.match(workbenchScript, /sessionsNav\.onclick/u);
   assert.match(index.body, /id="sessions-nav"/u);
   assert.match(index.body, /工作会话/u);
-  // 三模式投影：标题栏中央必须存在模式切换挂载点，供 app.js 渲染工作台/控制台/领航员。
-  assert.match(index.body, /id="mode-switch"/u);
+  assert.doesNotMatch(index.body, /id="mode-switch"/u);
   const shellScript = app.handle({ method: "GET", path: "/workbench/project-shell.js" }).body;
   for (const page of ["home", "plugins", "models", "memory", "knowledge", "workflows", "settings"]) {
     assert.match(shellScript, new RegExp(`data-page="${page}"`, "u"));

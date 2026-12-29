@@ -12,3 +12,6 @@ desktop/src-tauri/gen/schemas/
 .tmp-*
 # e2e-scan writes per-run screenshots here; they are evidence for a run, not source.
 scripts/e2e-shots/
+
+.scratch/
+.playwright-cli/

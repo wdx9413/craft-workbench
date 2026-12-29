@@ -59,39 +59,27 @@ async function withServer(run) {
   try { return await run(base, api); } finally { await new Promise((done) => server.close(done)); }
 }
 
-test('V4 e2e: message dock renders three modes from the real HTTP service', async () => {
+test('V4 e2e: message dock renders Pilot reminders from the real HTTP service', async () => {
   await withServer(async (base, api) => {
     const dom = dockDom();
     let dock;
     try {
-      let mode = 'pilot';
-      dock = mountMessageDock({ api, modeOf: () => mode, notify: () => {}, fail: (e) => { throw e; }, esc, icon });
+      dock = mountMessageDock({ api, notify: () => {}, fail: (e) => { throw e; }, esc, icon });
       await waitFor(() => dom.host.innerHTML.includes('领航员提醒'), 'pilot dock render');
       assert.match(dom.host.innerHTML, /领航员提醒/u);
-      mode = 'control'; dock.refresh();
-      await waitFor(() => dom.host.innerHTML.includes('外部消息（待办）'), 'control dock render');
-      assert.match(dom.host.innerHTML, /外部消息（待办）/u);
-      assert.match(dom.host.innerHTML, /data-msg-check="msg-1"/u);
-      mode = 'workshop'; dock.refresh();
-      await waitFor(() => dom.host.innerHTML.includes('消息流'), 'workshop dock render');
-      assert.match(dom.host.innerHTML, /消息流/u);
+      assert.doesNotMatch(dom.host.innerHTML,/data-msg-check|data-msg-drag/u);
     } finally { dock?.stop(); dom.restore(); }
   });
 });
 
-test('V4 e2e: 控制台批量已读经 UI 点击真实改变服务端消息状态', async () => {
+test('V4 e2e: 领航员已读经 UI 点击真实改变服务端消息状态', async () => {
   await withServer(async (base, api) => {
     const dom = dockDom();
     let dock;
     try {
-      dock = mountMessageDock({ api, modeOf: () => 'control', notify: () => {}, fail: (e) => { throw e; }, esc, icon });
-      await waitFor(() => dom.host.innerHTML.includes('data-msg-check="msg-1"'), 'message checkbox');
-      const check = dom.controls.get('msg-check:msg-1');
-      assert.ok(check, 'message checkbox is rendered from HTTP list');
-      check.checked = true;
-      check.onchange();
-      assert.match(dom.host.innerHTML, /data-batch="read"/u);
-      const read = dom.controls.get('batch:read');
+      dock = mountMessageDock({ api, notify: () => {}, fail: (e) => { throw e; }, esc, icon });
+      await waitFor(() => dom.host.innerHTML.includes('data-msg-read="msg-1"'), 'read button');
+      const read = dom.controls.get('msg-read:msg-1');
       read.onclick();
       await waitFor(async () => {
         const list = await api('/api/workbench/messages/list?unread_only=true');

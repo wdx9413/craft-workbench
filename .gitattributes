@@ -1,0 +1,2 @@
+# The runtime is installed from npm. Omit obsolete offline snapshots.
+/vendor export-ignore

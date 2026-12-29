@@ -1,7 +1,7 @@
 ---
 version: alpha
 name: Craft
-description: One Craft Runtime projected across three modes — 领航员 (pilot) / 控制台 (control) / 工作台 (workshop) — sharing Task, Approval, Evidence and session state, retaining Craft's warm operational signature.
+description: Craft 领航员 uses one conversation entry with task details, approvals and evidence.
 colors:
   background: "#FFFFFF"
   chrome: "rgb(249, 250, 251)"
@@ -83,9 +83,9 @@ The system sans stack prioritizes native rendering and CJK coverage. Interface t
 
 The shell owns the viewport and uses a 40px title bar, 24px status bar, 232px rail and 280px contextual aside. The title bar contains only rail/navigation controls and File/Edit/View/Help; the browser app host retains actual window controls. Both rail and contextual aside can collapse without changing content semantics. Each scrollable panel owns its overflow; loading and feedback preserve the surrounding geometry.
 
-The preceding geometry describes the advanced Workbench shell (232px rail, 280px aside) used by all three modes. The official entry is the three-mode shell implemented in `web/mode-shell.js` + `web/app.js` (领航员 / 控制台 / 工作台), which shares one Craft Runtime over Task, Approval, Evidence and session state. Switching modes never interrupts a task and never changes execution facts (`NEEDREAD.md` §2). The earlier `web/entry.css` launcher / companion / artifact-workspace proposal (approved 2026-09-28) is **superseded** by the three-mode entry and is no longer a delivery target; `entry.css` is retained only as a historical style artifact and must not be wired into the startup chain. Model, plugin and capability management remain accessible from each mode's own nav.
+The Pilot shell keeps secondary pages accessible through navigation and the command palette.
 
-The three-mode entry supersedes the 2026-09-28 launcher proposal. Visual QA and native platform acceptance are still pending; see `design-qa.md`.
+Native platform acceptance is pending. See design-qa.md for historical evidence.
 
 ## Elevation & Depth
 

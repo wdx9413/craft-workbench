@@ -1,8 +1,10 @@
 /**
  * 领航员页面（面向非技术用户：只说目标）。
  *
- * 独立模块：只依赖窄 ctx，不引用控制台或工作台的任何代码。
+ * 仅通过 ctx 访问运行时。
  */
+// A route remount shares the same app state. Keep the accepted operation in flight once.
+const pendingPilot = new WeakMap();
 export function createPilotPage(ctx) {
   const { state, api, toast, fail, openTask, esc, icon, label, pill, head, settled, writePilotSession, asideBlock } = ctx;
   // 内部失败原因以英文内核句到达界面，这里换成用户能照做的中文。
@@ -31,13 +33,12 @@ export function createPilotPage(ctx) {
         '<div class="pilot-composer-bar">' +
         '<button class="btn pilot-plus" type="button" id="pilot-plus" aria-label="设置" title="设置">＋</button>' +
         '<div class="pilot-settings" id="pilot-settings" hidden>' +
-        '<label class="pilot-inline">执行<select id="pilot-provider"><option value="craft">Craft（固定）</option></select></label>' +
         '<label class="pilot-inline">权限<select id="pilot-permission"><option value="ask">人工审批</option><option value="auto" selected>自动审批</option><option value="full">完整权限</option></select></label></div>' +
         '<span class="grow"></span><button class="btn primary pilot-send" id="pilot-send" type="submit" disabled aria-label="发送" title="发送">' + icon('arrow') + '</button></div>' +
         '</form></section></div>',
       aside: asideBlock('领航员边界', '', '<div class="aside-note">输入没有歧义时全程走确定性程序；只有真正需要识别或作业时才调用模型。</div>' +
-        '<div class="aside-note">每个拆分结果都会落成普通任务，控制台与领航员读取同一份进度和审批记录。</div>' +
-        '<div class="aside-note">切换模式不会停止任务。需要批量处理时去控制台；要按项目直接对话时去工作台。</div>'),
+        '<div class="aside-note">拆分后的任务可分别查看进度和审批记录。</div>' +
+        '<div class="aside-note">当前会话由 Craft 调度。需要直接使用原生客户端时，在本机启动 pilot.mjs desk。</div>'),
       mounts: [function (root) {
         var thread = root.querySelector('#pilot-thread');
         var form = root.querySelector('#pilot-form');
@@ -74,7 +75,9 @@ export function createPilotPage(ctx) {
           var chosen = models.filter(function (item) { return item.configured; })[0];
           return chosen ? String(chosen.id) : '';
         };
-        var syncSend = function () { send.disabled = !String(input.value || '').trim(); };
+        var submitting = false;
+        var disposed = false;
+        var syncSend = function () { send.disabled = disposed || submitting || pendingPilot.has(state) || !String(input.value || '').trim(); };
         // A first-run user has nothing to type yet; a sample fills the composer
         // (without sending) so they can edit a real goal instead of a blank box.
         if (typeof root.querySelectorAll === 'function') {
@@ -103,7 +106,10 @@ export function createPilotPage(ctx) {
           settings.hidden = !settings.hidden;
           plus.setAttribute('aria-expanded', String(!settings.hidden));
         };
+        var previousMarkup = '';
+        var statusRequest = 0;
         var empty = function () {
+          previousMarkup = '';
           thread.innerHTML = '<div class="pilot-empty"><span class="pilot-mark" aria-hidden="true">' + icon('spark') + '</span>' +
             '<b>把目标交给领航员</b><span>你不用决定几个任务、谁来做、先做哪一个。领航员会在内部拆解、排队、分派和复查。</span></div>';
           // 没有会话时进度条没有任何内容可显示，留着只会是一条空白的边框。
@@ -125,11 +131,12 @@ export function createPilotPage(ctx) {
           var counts = (status.progress && status.progress.counts) || {};
           var resultFacts = (status.progress && status.progress.result_facts) || {};
           if (queueState) {
-            var queueSummary = ['并发上限 ' + esc(String(concurrency)), '执行 ' + esc(String(counts.running || 0)), '排队 ' + esc(String(counts.queued || 0)),
-              '已交付 ' + esc(String(resultFacts.passed || 0)), '待验收 ' + esc(String(resultFacts.awaiting_verification || 0))];
-            if (counts.failed) queueSummary.push('失败 ' + esc(String(counts.failed)));
-            if (counts.blocked) queueSummary.push('待核对 ' + esc(String(counts.blocked)));
-            queueState.textContent = queueSummary.join(' · ');
+            var queueSummary = [['待核对', counts.blocked], ['失败', counts.failed],
+              ['待验收', resultFacts.awaiting_verification], ['执行', counts.running], ['排队', counts.queued],
+              ['已交付', resultFacts.passed]].filter(function (row) { return Number(row[1]) > 0; })
+              .map(function (row) { return row[0] + ' ' + Number(row[1]); });
+            queueState.textContent = queueSummary.join(' · ') || '暂无运行中的任务';
+            queueState.title = '并发上限 ' + String(concurrency);
           }
           // Flight Strip：四个工程阶段的呼吸感进度条；点击任一节点下钻该阶段日志。
           var strip = root.querySelector('#flight-strip');
@@ -171,7 +178,7 @@ export function createPilotPage(ctx) {
                 var firstTask = tasks[0] && tasks[0].id;
                 drawer.innerHTML = lines.join('<br>') + (firstTask
                   ? '<div class="flight-actions"><button class="btn sm primary" type="button" data-flight-open="' +
-                    esc(String(firstTask)) + '">在工作台打开任务</button></div>'
+                    esc(String(firstTask)) + '">打开任务详情</button></div>'
                   : '');
                 drawer.hidden = false;
                 var openButton = drawer.querySelector ? drawer.querySelector('[data-flight-open]') : null;
@@ -181,7 +188,7 @@ export function createPilotPage(ctx) {
           }
           schedulePoll(status);
           if (!turns.length) { empty(); return; }
-          thread.innerHTML = turns.map(function (turn) {
+          var markup = turns.map(function (turn) {
             var ids = turn.task_ids || [];
             var review = reviews.filter(function (item) { return item.turn_id === turn.id && item.phase !== 'final'; }).pop() ||
               reviews.filter(function (item) { return item.turn_id === turn.id; }).pop();
@@ -229,7 +236,7 @@ export function createPilotPage(ctx) {
               } else {
                 releaseRows.push('<span>发布门禁：无需发布</span>');
               }
-              return '<article class="pilot-task" data-state="' + esc(queueStateValue) + '">' +
+              return '<article class="pilot-task" data-card-id="' + esc(JSON.stringify([turn.id,taskId])) + '" data-state="' + esc(queueStateValue) + '">' +
                 '<div class="pilot-task-head"><span class="pilot-task-dot"></span><b>' + esc(String(task.title || task.id)) + '</b>' +
                 pill(queueNames[queueStateValue] || queueStateValue, queueStateValue === 'running' ? 'info' : queueStateValue === 'completed' ? 'ok' : 'warn') + '</div>' +
                 (result.headline ? '<div class="pilot-result-line">' + icon(result.verdict === 'passed' ? 'check' : 'shield') +
@@ -272,6 +279,7 @@ export function createPilotPage(ctx) {
               '<p>我已经把这次目标整理成 ' + esc(String(ids.length)) + ' 个任务，并按当前执行器完成排队。</p>' + conflictHtml + reviewHtml + finalReviewHtml + '</div>' +
               '<div class="pilot-task-list">' + cards + '</div></div>';
           }).join('');
+          previousMarkup = updateThread(thread, markup, previousMarkup);
         };
         var schedulePoll = function (status) {
           stopPolling();
@@ -291,8 +299,9 @@ export function createPilotPage(ctx) {
         };
         var loadStatus = function () {
           if (!sessionId) return Promise.resolve();
+          var request = ++statusRequest;
           return api('/api/pilot/sessions/' + encodeURIComponent(sessionId) + '/status').then(function (status) {
-            if (root.isConnected) renderStatus(status);
+            if (!disposed && root.isConnected && request === statusRequest) renderStatus(status);
             return status;
           });
         };
@@ -312,34 +321,48 @@ export function createPilotPage(ctx) {
         };
         var submit = function (workspaceId) {
           var value = String(input.value || '').trim();
-          if (!value || send.disabled) return;
-          send.disabled = true;
-          ensureSession(value).then(function (id) {
+          if (!value || send.disabled || submitting || disposed || pendingPilot.has(state)) return;
+          submitting = true;
+          var submittedInput = input.value;
+          var selectedPermission = permission ? permission.value : 'ask';
+          var selectedProvider = provider && provider.value !== 'auto' ? provider.value : 'craft';
+          var craftModel = configuredCraftModel();
+          syncSend();
+          var operation = ensureSession(value).then(function (id) {
+            if (disposed) return null;
             return api('/api/pilot/sessions/' + encodeURIComponent(id) + '/turns/auto', { method: 'POST', body: {
               input: value,
-              executor: provider && provider.value !== 'auto' ? provider.value : undefined,
+              executor: selectedProvider,
               executors: availableExecutors,
-              permission: permission ? permission.value : 'auto',
+              permission: selectedPermission,
               ...(workspaceId ? { workspace_id: workspaceId } : {}),
             } });
           }).then(function (result) {
+            if (!result) return null;
             if (result.status === 'blocked') {
               // NEEDREAD 意图补全：Coordinator 发现模糊时在对话框上方弹出结构化
               // 组件，用户点选/补充即可，不必自己组织一段新指令。
+              if (input.value !== submittedInput || disposed) {
+                toast('上一项目标需要澄清，新草稿已保留');
+                return null;
+              }
               toast('领航员需要你先澄清问题');
               renderClarify(result.questions || [], value);
             } else {
               clearClarify();
-              input.value = '';
+              if (input.value === submittedInput) input.value = '';
               syncSend();
-              var craftModel = configuredCraftModel();
               return api('/api/workbench/pilot-sessions/' + encodeURIComponent(sessionId) + '/dispatch', {
-                method: 'POST', body: { permission: permission ? permission.value : 'auto',
+                method: 'POST', body: { permission: selectedPermission,
                   ...(craftModel ? { craft_model: craftModel } : {}) },
               });
             }
             return null;
-          }).then(function () { return loadStatus(); }).catch(fail).finally(syncSend);
+          }).then(function () { if (!disposed) return loadStatus(); }).catch(function (error) {
+            fail(error);
+            if (!disposed && sessionId) return loadStatus().catch(fail);
+          }).finally(function () { pendingPilot.delete(state); submitting = false; syncSend(); });
+          pendingPilot.set(state,operation);
         };
         var clarify = function () { return root.querySelector('#pilot-clarify'); };
         var clearClarify = function () {
@@ -425,16 +448,19 @@ export function createPilotPage(ctx) {
             } }).then(function () { toast('已记录这次交付的采纳结论'); loadStatus(); }).catch(fail);
           }
         };
-        settled(api('/api/workbench/agent-sessions/providers'), { providers: [] }).then(function () {
-          // 领航员固定只用 Craft；此处保留读取用于诊断其它模式，
-          // 但绝不把外部 CLI 写回 availableExecutors。
-          availableExecutors = ['craft'];
-        });
-        if (sessionId) settled(loadStatus(), null).then(function () { if (root.isConnected) syncSend(); });
+        if (pendingPilot.has(state)) {
+          settled(pendingPilot.get(state),null).then(function () {
+            if (disposed) return;
+            sessionId = state.pilotSessionId || sessionId;
+            syncSend();
+            if (sessionId) loadStatus().catch(fail);
+          });
+        } else if (sessionId) settled(loadStatus(), null).then(function () { if (root.isConnected) syncSend(); });
         else stopPolling();
         syncSend();
         return {
           destroy: function () {
+            disposed = true;
             stopPolling();
             if (dock && dockHome && typeof dockHome.appendChild === 'function') dockHome.appendChild(dock);
           }
@@ -443,4 +469,25 @@ export function createPilotPage(ctx) {
     });
   }
   return { viewPilot };
+}
+
+// Keep a reader's position and expanded evidence when the runtime refreshes another task.
+export function updateThread(thread, markup, previous) {
+  if (markup === previous) return previous;
+  const top = thread.scrollTop;
+  const cards = () => Array.from(thread.querySelectorAll?.('[data-card-id]') || []);
+  const open = new Map();
+  for (const card of cards()) {
+    const keys = Array.from(card.querySelectorAll('details[open]'), d => d.querySelector('summary')?.textContent);
+    if (keys.length) open.set(card.dataset.cardId, keys);
+  }
+  thread.innerHTML = markup;
+  if (open.size) for (const card of cards()) {
+    const keys = open.get(card.dataset.cardId);
+    if (keys) for (const detail of card.querySelectorAll('details')) {
+      if (keys.includes(detail.querySelector('summary')?.textContent)) detail.open = true;
+    }
+  }
+  if (typeof top === 'number') thread.scrollTop = top;
+  return markup;
 }

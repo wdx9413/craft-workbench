@@ -22,19 +22,18 @@ import { submitTaskAttempt } from './task-submission.js';
 import { mountAgentWorkspace } from './agent-workspace.js';
 import { resizeComposers } from './composer-controls.js';
 import { CONNECTION, connectionRetryDelay, shouldRetryConnection } from './connection-state.js';
-import { splitRail, railNavHtml } from './rail-nav.js';
+import { railNavHtml } from './rail-nav.js';
 import { mountEvaluationPanel } from './evaluation-panel.js';
 import { mountNativeTools } from './native-tools-panel.js';
 import { mountHookDiagnosticsPanel, renderHookDiagnostics } from './hook-diagnostics.js';
 import { startToolInstall, describeJob, installOutputText } from './tool-install.js';
 import { bindRecallAudit, bindWeightTrend } from './recall-audit.js';
 import { applyAssetFocus } from './asset-focus.js';
-import { MODES, MODE_ORDER, isMode, readModeOnly, shouldOfferOnboarding, modeForLocation, restoreModeForLocation, modeForPage, modeNavKeys, modeRailItems, nextPageForMode, writeMode, readPilotSession, writePilotSession, legacyNavEnabled } from './mode-shell.js';
+import { shouldOfferOnboarding, readPilotSession, writePilotSession } from './mode-shell.js';
 import { AUTOMATION_VERSION, navigatePage, snapshotSurface } from './automation.js';
 import { renderOptions } from './select-options.js';
 import { taskRowHtml as renderTaskRow, taskListRows as renderTaskListRows, folderGroupHtml as renderFolderGroup } from './folder-tree.js';
 import { operatorOf as lookupOperator, taskTitleOf as lookupTaskTitle, capNameOf as lookupCapName } from './lookup.js';
-import { createNewSessionDrawer } from './session-form.js';
 import { icon, esc, pill, shortTime, label, fromLabel, statusPill, changeSetStatusLabel, effectPill, settled, receiptName, head, emptyState, statTile, lead, countChip, asideBlock, asideRows, failureText, $, val, checked, lines, ICONS, TONE, STATUS_LABELS, EFFECT_LABELS, HEALTH_LABELS, ASSET_TYPE_LABELS, STAGE_LABELS, TRACE_LABELS, TASK_PERMISSION_LABELS, CONFIDENCE_LABELS, ARTIFACT_KIND_LABELS, RECEIPT_ACTION_LABELS, ESCAPES } from './ui.js';
 
 /* Craft Workbench — desktop shell for the Craft runtime.
@@ -51,7 +50,7 @@ import { icon, esc, pill, shortTime, label, fromLabel, statusPill, changeSetStat
   var RAIL_KEY = 'craft.railDensity';
 
   var state = {
-    page: 'home', token: '', focus: null, pendingFocus: null,
+    page: 'pilot', token: '', focus: null, pendingFocus: null,
     selectedProject: null, selectedProvider: null, selectedTier: 'standard',
     selectedTask: null, selectedTaskTitle: '', collapsedFolders: {}, showAllFolders: {}, folderGroups: null,
     counts: {}, settings: null, runtimeInfo: null, theme: 'light',
@@ -72,12 +71,7 @@ import { icon, esc, pill, shortTime, label, fromLabel, statusPill, changeSetStat
     // The plugin whose detail page is open. View state carried in the hash like a task.
     selectedPlugin: null,
     asideOpen: {}, capabilitySetupOpen: false,
-    // 开发兜底开关：#...&legacyNav=1 恢复旧的完整一级导航，仅用于对齐期，不是第二套界面。
-    legacyNav: false,
-    // 三模式（工作台 / 控制台 / 领航员）是同一 Runtime 的展示投影；切换模式不中断任务，
-    // 也不改变执行事实。首次进入领航员，之后恢复上次使用的模式。单模式桌面应用
-    // （领航员 / 控制台 / 工作台独立发行）在这里被钉死到自己的投影。
-    mode: readModeOnly() || 'pilot', pilotSessionId: readPilotSession(typeof localStorage === 'undefined' ? null : localStorage),
+    mode: 'pilot', pilotSessionId: readPilotSession(typeof localStorage === 'undefined' ? null : localStorage),
     runtimeFailed: false
   };
 
@@ -226,12 +220,6 @@ import { icon, esc, pill, shortTime, label, fromLabel, statusPill, changeSetStat
     fetch: window.fetch.bind(window), token: function () { return state.token; }
   });
 
-  // Each mode page is its own module and is fetched only when that projection
-  // is first painted. A pilot-only build therefore never downloads the control
-  // board, and a workshop build never downloads the pilot conversation.
-  // Runtime facts and navigation arrive through one narrow context object.
-  // Function declarations below are hoisted, so wiring here (before NAV is
-  // built) is safe.
   var pageContext = {
     state: state, api: api, host: window, doc: document,
     toast: toast, fail: fail, go: go, openTask: openTask,
@@ -242,29 +230,7 @@ import { icon, esc, pill, shortTime, label, fromLabel, statusPill, changeSetStat
     settled: settled, icon: icon, esc: esc, label: label, pill: pill, head: head,
     emptyState: emptyState, countChip: countChip, failureText: failureText
   };
-  var newSessionDrawer = createNewSessionDrawer(pageContext);
-  var modePageLoaders = {
-    workshop: function () { return import('./workshop-page.js').then(function (m) { return m.createWorkshopPage(pageContext); }); },
-    control: function () { return import('./control-page.js').then(function (m) { return m.createControlPage(pageContext); }); },
-    pilot: function () { return import('./pilot-page.js').then(function (m) { return m.createPilotPage(pageContext); }); }
-  };
-  var modePageCache = {};
-  function loadModePage(mode) {
-    var loader = modePageLoaders[mode];
-    if (!loader) return Promise.reject(new Error('未知模式：' + mode));
-    if (!modePageCache[mode]) {
-      modePageCache[mode] = loader().catch(function (error) {
-        delete modePageCache[mode];
-        throw error;
-      });
-    }
-    return modePageCache[mode];
-  }
-  // View adapters keep NAV/definition synchronous while the module itself is
-  // fetched on first paint of the owning mode.
-  function viewHome() { return loadModePage('workshop').then(function (page) { return page.viewHome(); }); }
-  function viewMyTasks() { return loadModePage('control').then(function (page) { return page.viewMyTasks(); }); }
-  function viewPilot() { return loadModePage('pilot').then(function (page) { return page.viewPilot(); }); }
+  function viewPilot() { return import('./pilot-page.js').then(function (m) { return m.createPilotPage(pageContext).viewPilot(); }); }
 
   function readUpload(input, accepted, callback) {
     var file = input && input.files && input.files[0];
@@ -341,7 +307,7 @@ import { icon, esc, pill, shortTime, label, fromLabel, statusPill, changeSetStat
   var paletteHits = [];
 
   function paletteCommands() {
-    var commands = [{ label: '任务', kind: '页面', icon: 'tasks', run: function () { go('home'); } }];
+    var commands = [{ label: '任务', kind: '页面', icon: 'tasks', run: function () { go('pilot'); } }];
     commands = commands.concat(FLAT.map(function (item) {
       return { label: item.title, kind: '页面', icon: item.icon, run: function () { go(item.key); } };
     }));
@@ -441,7 +407,7 @@ import { icon, esc, pill, shortTime, label, fromLabel, statusPill, changeSetStat
     ask: function (message) { return window.prompt(message); }
   });
   var contextPages = createContextWorkflowPages({ api: api, esc: esc, fail: fail, operator: operatorOf });
-  // NEEDREAD P0/P1 能力页：Mod、目录描述、一次性引导、切模式确认。
+  // NEEDREAD P0/P1 能力页：Mod、目录描述、一次性引导。
   var modPages = createModPages({
     api: api,
     presentation: { icon: icon, esc: esc, head: head, emptyState: emptyState, asideBlock: asideBlock, pill: pill, shortTime: shortTime, countChip: countChip },
@@ -465,7 +431,6 @@ import { icon, esc, pill, shortTime, label, fromLabel, statusPill, changeSetStat
   // governance/observation pages sit apart. `group` drives a header in paintNav.
   var NAV = [
     { key: 'overview', group: '工作', label: '概要', title: '概要', sub: '现在有没有需要你的事', icon: 'inbox', view: viewOverview },
-    { key: 'tasks', group: '工作', label: '我的任务', title: '我的任务', sub: '排队、运行、待批准、待输入、完成、失败与未知', icon: 'tasks', view: viewMyTasks },
     // 你的注意力 answers 「现在有没有需要我」 first, then the durable authorizations.
     { key: 'approvals', group: '你的注意力', label: '待我批准', title: '待我批准', sub: '需要人工决定才能继续的工作', icon: 'shield', view: viewApprovals },
     { key: 'objects', group: '你的注意力', label: '我的对象', title: '我的对象', sub: '按「需要你」排序的工作对象；中央一次只放一个待裁决项', icon: 'layers', view: viewObjects },
@@ -490,7 +455,6 @@ import { icon, esc, pill, shortTime, label, fromLabel, statusPill, changeSetStat
     { key: 'blocked', group: '任务治理', label: '异常阻塞队列', title: '异常阻塞队列', sub: 'Worker/Reviewer 超过 3 轮被硬中断的任务，核对后解除熔断', icon: 'alert', view: modPages.blocked },
     // 高级 keeps the observation and revision surfaces reachable without crowding.
     { key: 'onboard', group: '高级', label: '首次引导', title: '首次引导', sub: '一次性冷启动引导的完成状态与重新启用入口', icon: 'spark', view: modPages.onboard },
-    { key: 'mode-confirm', group: '高级', label: '切模式确认', title: '切模式确认', sub: '切模式前查看后台运行/排队任务数', icon: 'layers', view: modPages.modeConfirm },
     { key: 'asset-revisions', group: '高级', label: '版本与依据', title: '版本与依据', sub: '查看修订、使用依据和恢复候选', icon: 'layers', view: createAssetRevisionPage({ api: api, esc: esc, fail: fail }) },
     { key: 'context-usage', group: '高级', label: '上下文使用', title: '上下文使用', sub: '按范围查看提供记录与验证依据', icon: 'layers', view: contextPages.usage },
     { key: 'workflow-designs', group: '高级', label: '梳理流程', title: '梳理流程', sub: '从真实样例整理可交接规格', icon: 'refresh', view: contextPages.designs },
@@ -505,21 +469,7 @@ import { icon, esc, pill, shortTime, label, fromLabel, statusPill, changeSetStat
   var FLAT = NAV.concat([SETTINGS_PAGE]);
   var NAV_COUNT = { connectors: 'capability_connector', plugins: 'capability_asset', skills: 'capability_asset', memory: 'memory_item', knowledge: 'knowledge_claim', workflows: 'workflow' };
 
-  // Mode membership, persistence and switch rules live in mode-shell.js; the
-  // shell only resolves those keys back to the page definitions.
-  function modeNavItems(mode) {
-    var byKey = {};
-    FLAT.forEach(function (item) { byKey[item.key] = item; });
-    byKey.home = definition('home');
-    byKey.pilot = definition('pilot');
-    var projection = modeRailItems(mode);
-    var resolve = function (keys) { return keys.map(function (key) { return byKey[key]; }).filter(Boolean); };
-    return { everyday: resolve(projection.primary), advanced: resolve(projection.more) };
-  }
-
-  // Home is where the app already lands, so it needs no nav entry either: it is
-  // the composer and nothing else — the task list lives in the rail.
-  var HOME_PAGE = { key: 'home', label: '任务区', title: '任务区', sub: '说清楚要做什么，选一个文件夹，其余交给 Craft', icon: 'tasks', view: viewHome };
+  var PILOT_PAGE = { key: 'pilot', label: '领航员', title: '领航员', sub: '说出目标，查看进度和验收结果', icon: 'spark', view: viewPilot };
 
   // The folder detail page is reached by clicking a folder name in the rail. It
   // stays out of NAV, but keeps a hash of its own so a reload lands back on it.
@@ -535,23 +485,18 @@ import { icon, esc, pill, shortTime, label, fromLabel, statusPill, changeSetStat
 
   function definition(page) {
     if (page === 'task') return TASK_PAGE;
-    if (page === 'home') return HOME_PAGE;
-    if (page === 'pilot') return { key: 'pilot', label: MODES.pilot.title, title: MODES.pilot.title, sub: MODES.pilot.sub, icon: MODES.pilot.icon, view: viewPilot };
+    if (page === 'pilot') return PILOT_PAGE;
     if (page === 'projects') return FOLDER_PAGE;
     if (page === 'plugin') return PLUGIN_PAGE;
     if (page === 'model-setup') return MODEL_SETUP_PAGE;
-    return FLAT.filter(function (item) { return item.key === page; })[0] || HOME_PAGE;
+    return FLAT.filter(function (item) { return item.key === page; })[0] || PILOT_PAGE;
   }
 
   function knownPage(page) {
-    return page === 'task' || page === 'home' || page === 'pilot' || page === 'projects' || page === 'plugin' ||
+    return page === 'task' || page === 'pilot' || page === 'projects' || page === 'plugin' ||
       page === 'model-setup' || FLAT.some(function (item) { return item.key === page; });
   }
 
-  function pageVisibleInMode(page) {
-    if (page === 'task' || page === 'projects' || page === 'plugin' || page === 'model-setup') return true;
-    return modeNavKeys(state.mode).indexOf(page) >= 0;
-  }
 
   var controlListeners = [];
   var controlPublishQueued = false;
@@ -614,24 +559,7 @@ import { icon, esc, pill, shortTime, label, fromLabel, statusPill, changeSetStat
         };
       },
       navigate: function (page) {
-        // Deep automation may ask for a page that belongs to another projection.
-        // The page wins: the mode follows the page owner, and the page is then
-        // opened through the normal hash navigation so the rail agrees with it.
-        if (!knownPage(page)) return { ok: false, reason: 'unknown_page' };
-        if (!pageVisibleInMode(page)) {
-          const owner = modeForLocation(page, '', state.mode);
-          state.mode = owner;
-          saveMode();
-          const appNode = $('app');
-          appNode.setAttribute('data-mode', owner);
-          paintModeSwitch();
-        }
-        return navigatePage(location, page, knownPage, pageVisibleInMode);
-      },
-      mode: function (mode) {
-        if (!isMode(mode)) return { ok: false, reason: 'unknown_mode' };
-        setMode(mode);
-        return { ok: true, mode: mode, page: MODES[mode].home };
+        return navigatePage(location, page, knownPage, knownPage);
       },
       click: function (selector) {
         if (typeof selector !== 'string' || !selector) return { ok: false, reason: 'invalid_selector' };
@@ -666,7 +594,7 @@ import { icon, esc, pill, shortTime, label, fromLabel, statusPill, changeSetStat
     if (page !== 'task') state.selectedTask = null;
     state.focus = focus || null;
     var next = '#token=' + encodeURIComponent(state.token) + '&page=' + page +
-      (focus ? '&focus=' + encodeURIComponent(focus) : '') + (state.legacyNav ? '&legacyNav=1' : '');
+      (focus ? '&focus=' + encodeURIComponent(focus) : '');
     if (location.hash === next) paint(page); else location.hash = next;
   }
 
@@ -696,20 +624,9 @@ import { icon, esc, pill, shortTime, label, fromLabel, statusPill, changeSetStat
     if (location.hash === next) paint('task'); else location.hash = next;
   }
 
-  /**
-   * "新建任务" is mode-specific: 控制台 opens its task-creation form, 领航员
-   * returns to its composer and 工作台 to the project conversation. Sending
-   * every mode to `home` left the rail showing a page the mode does not own.
-   */
-  function openNewTaskForMode() {
-    if (state.mode === 'control') {
-      inlineForm = { page: 'tasks', options: newSessionDrawer(state.composer.folder || '') };
-      go('tasks');
-      return;
-    }
-    var page = state.mode === 'pilot' ? 'pilot' : 'home';
-    state.pendingFocus = state.mode === 'pilot' ? '#pilot-input' : '.agent-compose [data-field="prompt"]';
-    go(page);
+  function openPilotComposer() {
+    state.pendingFocus = '#pilot-input';
+    go('pilot');
   }
 
   // A plugin is a document too: it is opened from the plugin list, never a nav entry.
@@ -743,10 +660,7 @@ import { icon, esc, pill, shortTime, label, fromLabel, statusPill, changeSetStat
     // Home, a folder and a task all live "under" 任务 in the rail, so none of the
     // remaining nav entries is current for them.
     var current = state.page;
-    // 导航随全局模式切换：工作台 / 控制台 / 领航员 各只暴露自己需要的入口。
-    // The old complete workbench survives only as an explicit dev fallback so a
-    // page that has no mode entry yet stays reachable; it is not a second UI.
-    var rail = state.legacyNav ? splitRail(NAV, ADVANCED_GROUP) : modeNavItems(state.mode);
+    var rail = { everyday: [PILOT_PAGE], advanced: [] };
     // 版本与依据 / 上下文使用 / 梳理流程 are observation surfaces, not everyday
     // work. railNavHtml keeps them routable but behind one disclosure so the
     // working rail stays short; landing on one opens the disclosure for context.
@@ -765,7 +679,6 @@ import { icon, esc, pill, shortTime, label, fromLabel, statusPill, changeSetStat
     };
   }
 
-  // 全局模式切换：领航员 / 控制台 / 工作台。切换只换导航与展示投影，不中断任务、不改权限。
   /**
    * The icon rail hides every text label to stay narrow. Native `title` takes
    * about a second and cannot be styled; this shows the same label immediately
@@ -795,117 +708,8 @@ import { icon, esc, pill, shortTime, label, fromLabel, statusPill, changeSetStat
     window.addEventListener('blur', hide);
   }
 
-  function paintModeSwitch() {
-    var host = $('mode-switch');
-    if (!host) return;
-    var modeLabel = $('page-mode');
-    var current = MODES[state.mode] || MODES.pilot;
-    if (modeLabel) {
-      // In a single-surface build the app itself is the mode, so repeating the
-      // mode name next to every page title is noise. The switcher (multi-mode
-      // build) already shows the active projection.
-      modeLabel.hidden = Boolean(state.modeOnly);
-      modeLabel.textContent = current.label;
-      modeLabel.setAttribute('data-mode', state.mode);
-      modeLabel.setAttribute('data-craft-mode', state.mode);
-      modeLabel.title = current.sub;
-    }
-    // Single-surface desktop builds have exactly one projection: the switcher
-    // would advertise surfaces this app does not contain, so it stays hidden.
-    if (state.modeOnly) { host.hidden = true; host.innerHTML = ''; return; }
-    // Build the three tabs once. A switch must not recreate the buttons: replacing
-    // their DOM drops focus and reads as a page reload even though nothing reloads.
-    if (!host.firstElementChild) {
-      var wrap = document.createElement('div');
-      wrap.className = 'mode-switch';
-      wrap.innerHTML = MODE_ORDER.map(function (key) {
-        var m = MODES[key];
-        return '<button type="button" class="mode-btn" role="tab" aria-label="' + esc(m.label) + '" aria-selected="false" data-mode="' + key + '" data-craft-action="mode:' + key + '" data-craft-mode="' + key + '" title="' + esc(m.sub) + '">' +
-          icon(m.icon) + '<span class="mode-btn-copy"><b>' + esc(m.label) + '</b><small>' + esc(m.tagline) + '</small></span></button>';
-      }).join('');
-      host.appendChild(wrap);
-      host.onclick = function (event) {
-        var btn = event.target.closest('[data-mode]');
-        if (!btn || btn.getAttribute('data-mode') === state.mode) return;
-        setMode(btn.getAttribute('data-mode'));
-      };
-    }
-    Array.prototype.forEach.call(host.querySelectorAll('[data-mode]'), function (btn) {
-      var active = btn.getAttribute('data-mode') === state.mode;
-      btn.setAttribute('aria-selected', String(active));
-      btn.classList.toggle('active', active);
-    });
-    publishControl();
-  }
-
-  var modeSwitchRevision = 0;
   var navigationRevision = 0;
   var messageDock = null;
-  // Set when setMode navigates to the new mode's home, so paint() can skip the
-  // skeleton-and-entrance transition that makes an in-place switch look like a reload.
-  var modeSwitchPending = false;
-  // 模式只改变导航投影，保留当前页面及其草稿和运行状态。
-  function setMode(mode) {
-    if (!isMode(mode)) return;
-    if (state.modeOnly && mode !== state.modeOnly) return;
-    var previous = state.mode;
-    modeSwitchRevision++;
-    state.mode = mode;
-    // A mode switch is a deliberate projection change, not a reload: announce
-    // it so the user perceives which surface they are now on.
-    if (previous !== mode && typeof MODES !== 'undefined' && MODES[mode] && typeof toast === 'function') {
-      var label = MODES[mode].label;
-      var announce = $('mode-announce');
-      if (announce && announce.textContent !== undefined) announce.textContent = '已切换到' + label + '模式';
-      toast('已切换到' + label + '模式');
-    }
-    // Document pages (task/folder/plugin) stay put; a page that this mode does not
-    // show lands on the mode home, so switching never leaves an empty rail.
-    var target = nextPageForMode(mode, state.page);
-    $('app').setAttribute('data-mode', mode);
-    saveMode();
-    // The dock's home column differs per mode (Pilot stage / Control aside /
-    // body), and a mode switch does not poll; re-home it without a model call.
-    if (typeof messageDock !== 'undefined' && messageDock && typeof messageDock.resurface === 'function') messageDock.resurface();
-    if (target !== state.page) {
-      modeSwitchPending = true;
-      // Restore this mode's indicator if the navigation lands on another page
-      // first (a fast double switch can otherwise paint the previous mode's tab).
-      paintModeSwitch();
-      go(target);
-      var selectedHome = $('mode-switch').querySelector('[data-mode="' + mode + '"]');
-      if (selectedHome) selectedHome.focus();
-      return;
-    }
-    paintNav();
-    paintModeSwitch();
-    var selected = $('mode-switch').querySelector('[data-mode="' + mode + '"]');
-    if (selected) selected.focus();
-    publishControl();
-  }
-
-  // ------------------------------------------------------------------- render
-
-  /**
-   * Adopt the projection that owns `page` without firing a second navigation.
-   * Cross-projection entries (overview → approvals/objects, hatch → objects)
-   * otherwise leave a control page mounted under a workshop rail, with the
-   * wrong mode tab selected. Callers follow this with a single go(page).
-   *
-   * Kept below the render banner: the mode-switch tests extract setMode by
-   * slicing up to this marker, so this helper must not sit inside that slice.
-   */
-  function adoptModeFor(page) {
-    var owner = modeForPage(page);
-    if (!owner || owner === state.mode) return false;
-    modeSwitchRevision++;
-    state.mode = owner;
-    $('app').setAttribute('data-mode', owner);
-    saveMode();
-    paintModeSwitch();
-    if (typeof messageDock !== 'undefined' && messageDock && typeof messageDock.resurface === 'function') messageDock.resurface();
-    return true;
-  }
 
   var viewRequests = createLatestRequest();
 
@@ -929,12 +733,7 @@ import { icon, esc, pill, shortTime, label, fromLabel, statusPill, changeSetStat
     var app = $('app');
     if (app) {
       app.setAttribute('data-page', page);
-      // A mode switch swaps pages in place; the skeleton and staggered entrance
-      // read as a reload, so only that single transition opts out.
-      if (modeSwitchPending) app.setAttribute('data-transition', 'none');
-      else app.removeAttribute('data-transition');
     }
-    modeSwitchPending = false;
     // Changing page drops a form that belonged to the old one, so a half-filled
     // 「记一个目标」 can never follow you onto another page.
     if (inlineForm && inlineForm.page !== def.key) inlineForm = null;
@@ -1125,7 +924,7 @@ import { icon, esc, pill, shortTime, label, fromLabel, statusPill, changeSetStat
   // the composer instead of opening a dialog.
   // 文档 14 红线 3：表单不再是常驻的，而是按下时才出现的一张内联卡，用完即收。
   // 「新建任务」 now lands on the conversation surface, which owns the input.
-  function openComposer() { go('home'); }
+  function openComposer() { go('pilot'); }
 
   function submitComposer() {
     var raw = val('composer-text');
@@ -1287,15 +1086,11 @@ import { icon, esc, pill, shortTime, label, fromLabel, statusPill, changeSetStat
   // The workbench home is the conversation surface: the native-session
   // workspace that used to live in the separate entry shell, mounted inside
   // the main shell so the rail, settings and context panel stay visible.
-  // Mode pages live in mode-pages.js; the shell wires them below.
 
   // 领航员：连续对话区 + 底部输入框。首版复用 Agent 工作区作为对话面；意图拆分、并发队列与
   // 路由改派：会话与拆分任务走服务端 /api/pilot 会话与 intake API（模型拆分仍是后续里程碑）。
 
-  // 控制台「新建会话」抽屉：创建成功后停留在控制台，任务插入“我的任务”，
-  // 不跳转到工作台首页，保持任务治理上下文不中断。
 
-  // 我的任务：控制台按计划要求的七种状态分组展示，卡片带「新建会话」入口。
   function viewOverview() {
     return Promise.all([
       loadCapabilities().catch(function () { return caps; }),
@@ -1380,10 +1175,6 @@ import { icon, esc, pill, shortTime, label, fromLabel, statusPill, changeSetStat
           Array.prototype.forEach.call(root.querySelectorAll('[data-home-go]'), function (button) {
             button.onclick = function () {
               var target = button.getAttribute('data-home-go');
-              // Overview lives in the workshop projection, but its targets
-              // (approvals/objects/subscriptions) belong to the control
-              // projection: adopt the owner, then paint once.
-              adoptModeFor(target);
               go(target);
             };
           });
@@ -1408,7 +1199,7 @@ import { icon, esc, pill, shortTime, label, fromLabel, statusPill, changeSetStat
         toast('文件夹「' + name + '」' + (result.idempotent ? '已存在' : '已创建'));
         return renderFolderTree(true);
       }).then(function () {
-        paint(state.page === 'projects' ? 'projects' : 'home');
+        paint(state.page === 'projects' ? 'projects' : 'pilot');
       }).catch(fail);
   }
 
@@ -1465,15 +1256,7 @@ import { icon, esc, pill, shortTime, label, fromLabel, statusPill, changeSetStat
 
   function taskPageActions(task) {
     var actions = [
-      // 返回入口随模式分流：控制台的任务看板应回到「我的任务」，而不是被
-      // 扔到工作台首页——与 openNewTaskForMode 的分流规则保持一致。
-      { label: '回到任务', icon: 'tasks', run: function () { go(state.mode === 'control' ? 'tasks' : (MODES[state.mode].home || 'home')); } },
-      // The composer lives on the workshop home. From a control task detail the
-      // creation form stays on the task board instead of teleporting the user.
-      { label: '新建任务', icon: 'plus', run: function () {
-        if (state.mode === 'control') { adoptModeFor('tasks'); openInlineOn('tasks', newSessionDrawer(state.composer.folder || '')); go('tasks'); return; }
-        openComposer();
-      } }
+      { label: '回到领航员', icon: 'tasks', run: openPilotComposer }
     ];
     return actions;
   }
@@ -3611,11 +3394,8 @@ import { icon, esc, pill, shortTime, label, fromLabel, statusPill, changeSetStat
   // 连续多轮对话会把「孵化对象」退化成「聊天」，而中间区迟早会被对话流占领。
   // 对象一旦生成，这里立即收起并转入该对象的画布。
   function openHatch() {
-    // Hatch lives on the workshop overview but creates a control-plane object;
-    // adopt that projection so the sheet opens over the right rail and tab.
     // The sheet must open after the page paints: writing it before go() would
     // land in the outgoing DOM and disappear.
-    adoptModeFor('objects');
     openSheetAfterPaint('objects', function (panel) {
       var kinds = ['migration', 'refactor', 'investigation', 'delivery', 'incident'];
       panel.innerHTML = '<div class="sheet">' + sheetHead('孵化一个新对象', '只做一件事：把它创建出来') +
@@ -3952,7 +3732,7 @@ import { icon, esc, pill, shortTime, label, fromLabel, statusPill, changeSetStat
       }).join('');
 
       return {
-        actions: [{ label: '返回', icon: 'chev', run: function () { go(MODES[state.mode].home || 'home'); } }],
+        actions: [{ label: '返回', icon: 'chev', run: function () { go('pilot'); } }],
         html: '<div class="settings-shell">' +
           '<nav class="settings-nav" aria-label="设置分区">' + SETTINGS_SECTIONS.map(function (section) {
             return '<button type="button" class="settings-nav-item" role="tab" aria-selected="' + String(section.key === settingsSection) + '" data-settings-section="' + section.key + '">' +
@@ -4180,18 +3960,6 @@ import { icon, esc, pill, shortTime, label, fromLabel, statusPill, changeSetStat
     if (!state.execution || !state.execution.mode) state.execution = { mode: '', provider: null };
   }
 
-  /** Single-surface build marker; '' means the full multi-mode workbench. */
-  function loadModeOnly() {
-    state.modeOnly = readModeOnly();
-    if (state.modeOnly) {
-      state.mode = state.modeOnly;
-      writeMode(typeof localStorage === 'undefined' ? null : localStorage, state.modeOnly);
-    }
-  }
-
-  function saveMode() {
-    writeMode(typeof localStorage === 'undefined' ? null : localStorage, state.mode);
-  }
 
   function execSave() {
     try { localStorage.setItem(EXEC_KEY, JSON.stringify(state.execution)); } catch (_) { /* storage off */ }
@@ -4412,8 +4180,6 @@ import { icon, esc, pill, shortTime, label, fromLabel, statusPill, changeSetStat
         if (firstRunPending) {
           firstRunPending = false;
           // 引导只确认「模型可用」这一件事：工作目录不在冷启动里绑定。
-          // 领航员模式由 Coordinator 按意图自动识别工作目录；工作台/控制台的工作区
-          // 由用户在创建任务时选择，所以这里只写入完成标记，终身不再弹。
           api('/api/settings/onboarding/complete', { method: 'POST', body: {} })
             .then(function () { toast('首次引导已完成，之后不再弹出'); })
             .catch(function () { toast('引导状态写入失败，可在「首次引导」页重试', true); });
@@ -4459,7 +4225,6 @@ import { icon, esc, pill, shortTime, label, fromLabel, statusPill, changeSetStat
     });
     window.addEventListener('resize', () => resizeComposers(document));
     var initialHash = location.hash;
-    var initialModeRevision = modeSwitchRevision;
     var initialNavigationRevision = navigationRevision;
     var params = new URLSearchParams(location.hash.replace(/^#/, ''));
     state.token = params.get('token') || '';
@@ -4468,20 +4233,13 @@ import { icon, esc, pill, shortTime, label, fromLabel, statusPill, changeSetStat
     state.selectedTask = params.get('task') || null;
     state.selectedProject = params.get('project') || null;
     state.selectedPlugin = params.get('plugin') || null;
-    state.legacyNav = params.get('legacyNav') === '1';
     state.focus = params.get('focus') || null;
-    loadModeOnly();
     execLoad();
     revalidatePluginTheme();
-    state.page = params.get('page') || MODES[state.mode].home;
-    if (!knownPage(state.page)) state.page = MODES[state.mode].home;
-    // A deep link is a request for a page, not a request to keep an unrelated
-    // saved projection. The stable mode key remains compatible with old links.
-    state.mode = modeForLocation(state.page, params.get('mode'), state.mode);
-    writeMode(localStorage, state.mode);
+    state.page = params.get('page');
+    if (!knownPage(state.page)) state.page = 'pilot';
     applyTheme();
     renderStatusExecution();
-    // 三模式投影：先恢复上次模式，再渲染切换器并标注到根节点供 CSS 使用。
     try {
       var railDensity = localStorage.getItem(RAIL_KEY);
       if (railDensity === 'open' || railDensity === 'icons' || railDensity === 'collapsed') $('app').setAttribute('data-rail', railDensity);
@@ -4497,7 +4255,6 @@ import { icon, esc, pill, shortTime, label, fromLabel, statusPill, changeSetStat
     $('app').setAttribute('data-mode', state.mode);
     $('app').setAttribute('data-craft-page', state.page);
     $('app').setAttribute('data-craft-mode', state.mode);
-    paintModeSwitch();
     publishControl();
 
     function showRuntimeStartupFailure(message) {
@@ -4556,7 +4313,7 @@ import { icon, esc, pill, shortTime, label, fromLabel, statusPill, changeSetStat
     var runtimeBadge = $('runtime-source-badge');
     if (runtimeBadge) runtimeBadge.onclick = function () { go('settings'); };
 
-    $('jump-new-task').onclick = function () { openNewTaskForMode(); };
+    $('jump-new-task').onclick = function () { openPilotComposer(); };
     $('settings-nav').onclick = function () { go('settings'); };
     installRailTips();
     $('nav-back').onclick = function () { history.back(); };
@@ -4695,22 +4452,19 @@ import { icon, esc, pill, shortTime, label, fromLabel, statusPill, changeSetStat
       state.settings = settings;
       if (settings.theme) { state.theme = settings.theme; applyTheme(); }
       // 新会话默认权限以 ~/.craft_data 配置为准，而不是写死手动审批。领航员/
-      // 工作台共用同一份设置，避免三模式对同一用户给出不同默认行为。
       var configured = settings && settings.workbench && settings.workbench.defaultPermission;
       var permissionMap = { ask: 'human_approval', auto: 'assisted_approval', full: 'full_access' };
       if (permissionMap[configured]) state.composer.permission = permissionMap[configured];
-      // Keep the mode's own entry: in 控制台 "新建任务" must land on the task board
-      // and open its creation form instead of jumping into 工作台.
-      $('jump-new-task').onclick = function () { openNewTaskForMode(); };
+      $('jump-new-task').onclick = function () { openPilotComposer(); };
       var sessionsNav = $('sessions-nav');
-      if (sessionsNav) sessionsNav.onclick = function () { go(MODES[state.mode].home || 'home'); };
+      if (sessionsNav) sessionsNav.onclick = function () { go('pilot'); };
       if (window.__TAURI__ && window.__TAURI__.event) {
-        window.__TAURI__.event.listen('craft-entry-open', function () { go('home'); }).catch(fail);
+        window.__TAURI__.event.listen('craft-entry-open', function () { go('pilot'); }).catch(fail);
       }
     }).catch(function () {
-      $('jump-new-task').onclick = function () { openNewTaskForMode(); };
+      $('jump-new-task').onclick = function () { openPilotComposer(); };
       var sessionsNav = $('sessions-nav');
-      if (sessionsNav) sessionsNav.onclick = function () { go(MODES[state.mode].home || 'home'); };
+      if (sessionsNav) sessionsNav.onclick = function () { go('pilot'); };
     });
 
     // 一次性冷启动引导：只有 onboarding.completedAt 为空且没有模型时才弹；
@@ -4721,13 +4475,11 @@ import { icon, esc, pill, shortTime, label, fromLabel, statusPill, changeSetStat
       var completed = onboarding && onboarding.completedAt;
       // 首登只在应用默认落地页引导：Tauri 启动 fragment 只有 token（无 page），
       // 领航员首屏正是这个形态。显式导航到设置/插件等页面时不打断用户操作。
-      if (modeSwitchRevision === initialModeRevision && navigationRevision === initialNavigationRevision && shouldOfferOnboarding(models.length, completed, initialHash, location.hash, onboarding && onboarding.skippedAt)) openExecutionSetup(true);
+      if (navigationRevision === initialNavigationRevision && shouldOfferOnboarding(models.length, completed, initialHash, location.hash, onboarding && onboarding.skippedAt)) openExecutionSetup(true);
     }).catch(function () { /* ignore, the settings page can be opened manually */ });
 
-    // 消息插件：纯工程 0 Token 展示，按三模式分别落地播报卡片 / 待办 / Toast+侧栏。
     // 智能处理只记录意图，模型推理由 Worker 层按需执行。
-    messageDock = mountMessageDock({ api: api, modeOf: function () { return state.mode; }, notify: toast, fail: fail, esc: esc, icon: icon,
-      composerOf: function () { return document.querySelector('.agent-compose [data-field="prompt"]'); } });
+    messageDock = mountMessageDock({ api: api, notify: toast, fail: fail, esc: esc, icon: icon });
     }
     }
 
@@ -4736,17 +4488,14 @@ import { icon, esc, pill, shortTime, label, fromLabel, statusPill, changeSetStat
     var params = new URLSearchParams(location.hash.replace(/^#/, ''));
     state.token = params.get('token') || state.token;
     state.page = params.get('page') || state.page;
-    if (!knownPage(state.page)) state.page = 'home';
-    state.mode = state.modeOnly || restoreModeForLocation(state.page, params.get('mode'), state.mode, localStorage);
+    if (!knownPage(state.page)) state.page = 'pilot';
     $('app').setAttribute('data-mode', state.mode);
     $('app').setAttribute('data-craft-mode', state.mode);
     state.selectedTask = params.get('task') || null;
     state.selectedProject = params.get('project') || null;
     state.selectedPlugin = params.get('plugin') || null;
-    state.legacyNav = params.get('legacyNav') === '1';
     state.focus = params.get('focus') || null;
     state.selectedTaskTitle = state.selectedTask ? (taskTitleOf(state.selectedTask) || state.selectedTaskTitle) : '';
-    paintModeSwitch();
     paint(state.page);
   });
 

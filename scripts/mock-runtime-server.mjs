@@ -223,7 +223,11 @@ function route(state, pathname, method, body, query) {
     }
     return { ok: true, affected: ids.length, succeeded: ids.length, failed: 0, partial_failures: [] };
   }
-  if (pathname.startsWith('/api/workbench/messages/') && pathname.endsWith('/read')) return { ok: true };
+  if (method === 'POST' && pathname.startsWith('/api/workbench/messages/') && pathname.endsWith('/read')) {
+    const message = state.messages.get(decodeURIComponent(pathname.split('/').at(-2)));
+    if (message) { message.read = true; message.unread = false; }
+    return { ok: Boolean(message) };
+  }
   if (pathname.startsWith('/api/workbench/messages/process-intent')) return { ok: true, dispatched: false };
   if (pathname === '/api/workbench/native-tools') {
     return { tools: [{ name: 'read_file', description: '读取文件', parameters: { properties: { path: { type: 'string' } } } }] };

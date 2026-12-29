@@ -87,39 +87,6 @@ html[data-theme="dark"]  { --accent: var(--cw-ember); --accent-line: rgba(242, 2
    makes that swap read as a reload, so the transition is suppressed once. */
 .app[data-transition="none"] .content > .stack > * { animation: none; }
 
-/* The three modes are recognized by their icon, then only the active one needs
-   a word. This makes the global context visible without turning the title bar
-   into a second navigation product. */
-.mode-btn {
-  width: 34px;
-  height: 28px;
-  justify-content: center;
-  padding: 0;
-  opacity: .68;
-}
-.mode-btn:hover { opacity: 1; }
-.mode-btn[aria-selected="true"] {
-  width: auto;
-  gap: 6px;
-  padding: 0 10px;
-  opacity: 1;
-  background: var(--cw-ember-soft);
-  color: var(--cw-ember);
-  box-shadow: inset 0 -2px 0 color-mix(in srgb, var(--cw-ember) 62%, transparent);
-}
-.mode-btn-copy { display: none; align-items: center; }
-.mode-btn[aria-selected="true"] .mode-btn-copy { display: inline-flex; }
-.mode-btn-copy b { font-size: 12px; font-weight: 650; }
-.mode-btn-copy small { display: none; }
-
-/* The active mode is the one piece of global state, so it carries the signal
-   colour and a hairline underline instead of another filled block. */
-.mode-btn[aria-selected="true"] {
-  color: var(--cw-signal);
-  background: var(--cw-signal-soft);
-  box-shadow: inset 0 -2px 0 var(--cw-signal);
-}
-.mode-btn:focus-visible { outline: 2px solid var(--cw-signal); outline-offset: 2px; }
 
 /* Machine state uses one cool signal; human attention uses one warm signal.
    Both are reinforced by text, never by colour alone. */
@@ -347,7 +314,7 @@ textarea:focus-visible {
 }
 .home-agent [data-action="send-stop"][data-state="stop"] { animation: cw-pulse 2.4s var(--ease) infinite; }
 
-/* Pilot gets the same neutral canvas without the workshop's session controls. */
+/* Pilot canvas. */
 .pilot-shell { max-width: 980px; }
 .pilot-composer {
   border-color: var(--cw-line);

@@ -1,18 +1,11 @@
 # Craft UX Contract
 
-## Three-mode navigation (2026-11-09)
+## Navigation
 
-The three modes (领航员 / 控制台 / 工作台) are projections of one runtime. A page belongs to exactly one projection (`modeForPage` in `web/mode-shell.js`); cross-projection entries must adopt the owning projection before navigating, or the target page renders under the wrong rail.
-
-| Capability | Canonical owner | Contract |
-| --- | --- | --- |
-| Cross-projection navigation | `web/app.js` `adoptModeFor(page)` | Update `state.mode`, `data-mode`, persist via `saveMode()`, repaint the mode switch and re-home the message dock, then a **single** `go(page)`. Never call `setMode()` here: it fires a second navigation to the mode home first |
-| Overview entries | `data-home-go` binding | 待你批准 / 待裁决对象 / 需确认的订阅 target 控制台 pages; adopt control before `go` |
-| Hatch sheet | `openHatch()` | Adopts 控制台 and opens via `openSheetAfterPaint('objects', render)` — never `openSheet()` before `go()`, which writes into the outgoing DOM |
-| Pending sheet | `paint()` pending consumption | `pending.run($('aside-panel'))` passes the panel node; renders that query it themselves simply ignore the argument |
-| Task detail entries | `taskPageActions` | 回到任务 lands on the current projection's home (控制台 → tasks); 新建任务 in 控制台 opens the session drawer on the task board via `adoptModeFor('tasks')` + `openInlineOn`, not the workshop composer |
-
-Test slice boundary: `tests/mode-shell.test.ts` extracts `setMode` by slicing `app.js` up to the `// render` banner. Helpers shared with `setMode` must live **after** that banner so the extracted slice stays self-contained.
+Pilot is the only entry. Ignore stored mode preferences and legacy shell flags.
+Old control and workshop home links open Pilot. Preserve task IDs, approval links
+and settings routes. Navigation must never dispatch a task. Open sheets after the
+destination page paints so they survive navigation.
 
 ## Native CLI queue recovery
 

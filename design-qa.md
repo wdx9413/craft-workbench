@@ -37,7 +37,7 @@ Current native Rust tests (6) and debug executable build passed after installing
 
 Real Ego browser validation completed the new-session display and one isolated software evaluation (1/1 passed) against the installed core package. Captures: `/tmp/craft-ui-validation/01-new-session.png`, `03-evaluation-result.png`, `04-evaluation-aligned.png`, `05-evaluation-narrow.png`. Images were inspected. Evaluation alignment and input styling were corrected; the 780px check reported no document horizontal overflow. These captures cover a browser surface, not a Tauri window, and do not establish all accessibility or interaction requirements.
 
-## Current verification: 2026-11-08/09 (three-mode Workbench, this iteration)
+## Historical verification, 2026-11-08/09 (retired navigation)
 
 Scope: `craft-workbench` mock runtime (`node scripts/mock-runtime-server.mjs`), Playwright-driven browser surface, final tree at commit 640ba96. These runs are browser evidence; they do not establish Tauri-window or real-CLI acceptance.
 

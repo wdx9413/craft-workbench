@@ -1,9 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { createModePages } from '../web/mode-pages.js';
+import { createPilotPage } from '../web/pilot-page.js';
 
-// A narrow context is enough to exercise the three-mode pages in Node: the
-// module must not reach into the app shell for anything else.
 function context(overrides = {}) {
   const calls = [];
   const base = {
@@ -22,298 +20,8 @@ function context(overrides = {}) {
   return { ...base, ...overrides, calls };
 }
 
-test('createModePages exposes exactly the four mode views', () => {
-  const pages = createModePages(context());
-  assert.deepEqual(Object.keys(pages).sort(), ['newSessionDrawer', 'viewHome', 'viewMyTasks', 'viewPilot']);
-});
-
-test('the new-session form lazily loads configured Craft models', async () => {
-  const added: Array<{ text: string; value: string }> = [];
-  const provider = { value: 'craft', onchange: null as null | (() => void) };
-  const model = { value: '', options: [{ value: '' }], add: (option: { text: string; value: string }) => { added.push(option); model.options.push(option as never); } };
-  const card = { querySelector: (selector: string) => selector === '[data-field="provider"]' ? provider : selector === '[data-field="model"]' ? model : null };
-  const calls: string[] = [];
-  const pages = createModePages(context({
-    api: (path: string) => { calls.push(path); return Promise.resolve({ models: [{ id: 'm1', name: 'Model One', configured: true }, { id: 'm2', name: 'Unconfigured', configured: false }] }); },
-  }));
-  const previousOption = globalThis.Option;
-  (globalThis as any).Option = class { text: string; value: string; constructor(text: string, value: string) { this.text = text; this.value = value; } };
-  try {
-    pages.newSessionDrawer('').mount(card as never);
-    await new Promise(setImmediate);
-    assert.deepEqual(calls, ['/api/config/models']);
-    assert.deepEqual(added.map(item => item.value), ['m1']);
-    assert.equal(model.value, 'm1');
-  } finally {
-    (globalThis as any).Option = previousOption;
-  }
-});
-
-test('viewHome mounts the agent workspace inside the shell', async () => {
-  let mounted = 0;
-  const pages = createModePages(context({ mountAgentWorkspace: () => { mounted += 1; } }));
-  const view = await pages.viewHome();
-  assert.match(view.html, /home-agent/u);
-  assert.match(view.aside, /工作会话/u);
-  assert.equal(view.mounts.length, 1);
-  const root = { querySelector: (sel) => sel === '#agent-workspace' ? { isConnected: true } : null };
-  view.mounts[0](root);
-  assert.equal(mounted, 1);
-});
-
-test('viewHome exposes plugin context actions and terminal events for real run data', async () => {
-  const contextButton = { getAttribute: () => '0', onclick: null as null | (() => void) };
-  const contributionHost = { hidden: true, innerHTML: '', querySelectorAll: (selector: string) =>
-    selector === '[data-plugin-context-action]' ? [contextButton] : [] };
-  const toolbar = { innerHTML: '', querySelectorAll: () => [] };
-  const terminal = { textContent: '' };
-  const navigated: string[] = [];
-  const pages = createModePages(context({
-    state: { page: 'home', settings: null, composer: { folder: 'ws-1' }, execution: {}, folderGroups: [] },
-    go: (page: string) => navigated.push(page),
-    api: (path: string) => {
-      if (path.includes('/contributions')) return Promise.resolve({ contributions: [
-        { plugin_id: 'p1', source: 'Release helper', context_actions: [{ title: '打开发布记录', target: 'tasks' }] },
-      ] });
-      if (path.includes('/host-runs/run%2F1')) return Promise.resolve({ events: [{ created_at: 't1', event_type: 'start', payload: { status: 'ok' } }] });
-      if (path.includes('/host-runs')) return Promise.resolve({ runs: [{ id: 'run/1' }, { id: 'run/2' }, { id: 'run/3' }, { id: 'run/4' }] });
-      if (path.includes('/host-runs/run%2F2')) return Promise.resolve({ events: [] });
-      return Promise.resolve({ items: [], bindings: [], mods: [] });
-    },
-  }));
-  const view = await pages.viewHome();
-  view.mounts[0]({ querySelector: (selector: string) =>
-    selector === '#agent-workspace' ? {} : selector === '#session-toolbar' ? toolbar
-      : selector === '#plugin-context-actions' ? contributionHost : selector === '#terminal-out' ? terminal : null } as never);
-  await new Promise<void>((r) => setImmediate(r));
-  assert.equal(contributionHost.hidden, false);
-  assert.match(contributionHost.innerHTML, /打开发布记录/u);
-  contextButton.onclick!();
-  assert.deepEqual(navigated, ['tasks']);
-  await new Promise<void>((r) => setImmediate(r));
-  assert.match(terminal.textContent, /\[t1\] start · ok/u);
-});
-
-test('viewHome mounts trusted Mod UI at its declared insertion point and sends button actions through Runtime', async () => {
-  const children = [];
-  const contributionHost = { hidden: true, innerHTML: '', children, appendChild(node) { children.push(node); }, querySelectorAll: () => [] };
-  const calls = [];
-  const makeNode = (tag) => ({ tag, children: [], attrs: {}, setAttribute(key, value) { this.attrs[key] = value; }, appendChild(node) { this.children.push(node); } });
-  const document = { createElement: makeNode };
-  const pages = createModePages(context({
-    state: { page: 'home', settings: null, composer: { folder: 'ws-1' }, execution: {}, folderGroups: [] },
-    host: { document, crypto: { randomUUID: () => 'request-1' }, setTimeout: () => 0, clearTimeout: () => {} },
-    api: (path, options) => {
-      calls.push({ path, options });
-      if (path.includes('/contributions')) return Promise.resolve({ contributions: [], mod_contributions: [{
-        mod_id: 'trusted-mod', mod_name: 'Context helper', contribution: { id: 'context-actions', insertion_point: 'task_context',
-          layout: [{ type: 'text', id: 'label', label: '辅助操作' }, { type: 'button', id: 'read', label: '查看', action_id: 'info' }] }
-      }] });
-      return Promise.resolve({ items: [], bindings: [], mods: [] });
-    },
-  }));
-  const view = await pages.viewHome();
-  view.mounts[0]({ querySelector: (selector) => selector === '#agent-workspace' ? {} : selector === '#session-toolbar' ? { innerHTML: '' }
-    : selector === '#plugin-context-actions' ? contributionHost : selector === '#terminal-out' ? { textContent: '' } : null });
-  await new Promise(setImmediate);
-  const panel = children.find((item) => item.className === 'mod-ui-contribution');
-  assert.ok(panel);
-  const button = panel.children.find((item) => item.tag === 'button');
-  assert.equal(button.textContent, '查看');
-  button.onclick();
-  await new Promise(setImmediate);
-  const action = calls.find((item) => item.path.includes('/contributions/context-actions/actions/info'));
-  assert.ok(action);
-  assert.equal(action.options.body.request_id, 'request-1');
-  assert.equal(action.options.body.workspace_id, 'ws-1');
-});
-
-test('viewHome terminal reports unavailable host-run detail and unmounts a Mod globally', async () => {
-  const unmountMod = { getAttribute: () => 'm1', onclick: null as null | (() => void) };
-  const toolbar = { innerHTML: '', querySelectorAll: (selector: string) =>
-    selector === '[data-unmount-mod]' ? [unmountMod] : [] };
-  const terminal = { textContent: '' };
-  const calls: Array<{ path: string; options?: Record<string, unknown> }> = [];
-  const navigated: string[] = [];
-  const failures: unknown[] = [];
-  const pages = createModePages(context({
-    state: { page: 'home', settings: null, composer: { folder: 'ws-1' }, execution: {}, folderGroups: [] },
-    go: (page: string) => navigated.push(page),
-    fail: (error: unknown) => failures.push(error),
-    api: (path: string, options?: Record<string, unknown>) => {
-      calls.push({ path, options });
-      if (path.includes('/host-runs/run%2F1')) return Promise.reject(new Error('detail offline'));
-      if (path.startsWith('/api/host-runs')) return Promise.resolve({ runs: [{ id: 'run/1' }] });
-      return Promise.resolve({});
-    },
-  }));
-  const view = await pages.viewHome();
-  view.mounts[0]({ querySelector: (selector: string) =>
-    selector === '#agent-workspace' ? {} : selector === '#session-toolbar' ? toolbar
-      : selector === '#terminal-out' ? terminal : null } as never);
-  await new Promise<void>((r) => setImmediate(r));
-  assert.equal(terminal.textContent, '终端流暂不可用');
-  unmountMod.onclick!();
-  await new Promise<void>((r) => setImmediate(r));
-  const disable = calls.find((call) => call.path.includes('/mods/m1/disable'));
-  assert.ok(disable);
-  assert.equal((disable?.options as { method?: string } | undefined)?.method, 'POST');
-  assert.deepEqual(navigated, ['home']);
-  await new Promise<void>((r) => setImmediate(r));
-  assert.equal(failures.length, 0);
-});
-
-test('viewHome shows a hot-plug Mod/Plugin toolbar and a collapsible raw terminal', async () => {
-  const unmountPlugin = { getAttribute: () => 'p1', onclick: null as null | (() => void) };
-  const toolbar = { innerHTML: '', querySelectorAll: (s: string) => (s === '[data-unmount-plugin]' ? [unmountPlugin] : []) };
-  const terminal = { textContent: '加载中…' };
-  const agentRoot = { isConnected: true };
-  const root = { querySelector: (s: string) => s === '#agent-workspace' ? agentRoot : s === '#session-toolbar' ? toolbar : s === '#terminal-out' ? terminal : null };
-  const calls: string[] = [];
-  let mounted = 0;
-  const pages = createModePages(context({
-    state: { page: 'home', settings: null, composer: { folder: 'ws-1', models: [] }, execution: {}, folderGroups: [] },
-    mountAgentWorkspace: () => { mounted += 1; },
-    api: (path: string) => {
-      calls.push(path);
-      if (path.includes('/mods/list')) return Promise.resolve({ items: [{ id: 'm1', name: 'no-hardcode', status: 'active', enabled: true, version: 2 }, { id: 'm2', name: 'disabled-mod', status: 'active', enabled: false, version: 1 }, { id: 'm3', name: 'legacy-mod', status: 'active', enabled: true }] });
-      if (path.includes('/workspaces/ws-1/plugins')) return Promise.resolve({ bindings: [{ plugin_id: 'p1', status: 'enabled' }, { plugin_id: 'p3', status: 'enabled' }, { plugin_id: 'p4', status: 'enabled' }] });
-      if (path.includes('/plugins')) return Promise.resolve({ items: [{ id: 'p1', name: 'codex-plugin', package_version: '1.2.3' }, { id: 'p2', name: 'idle-plugin' }, { id: 'p3', name: 'guarded-plugin', runtime_status: 'unsupported', unsupported_reason: 'Hook 未接入' }, { id: 'p4', name: 'unavailable-plugin', runtime_status: 'unsupported' }] });
-      if (path.includes('/host-runs')) return Promise.resolve({ runs: [] });
-      return Promise.resolve({});
-    },
-  }));
-  const view = await pages.viewHome();
-  assert.match(view.html, /id="session-toolbar"/u);
-  assert.match(view.html, /id="dual-terminal"/u);
-  view.mounts[0](root as never);
-  await new Promise<void>((r) => setImmediate(r));
-  assert.equal(mounted, 1);
-  assert.match(toolbar.innerHTML, /Mod: no-hardcode/u);
-  assert.match(toolbar.innerHTML, /v2/u);
-  assert.match(toolbar.innerHTML, /Mod: legacy-mod/u);
-  assert.doesNotMatch(toolbar.innerHTML, /disabled-mod/u);
-  // Only a plugin enabled for this workspace counts as mounted.
-  assert.match(toolbar.innerHTML, /Plugin: codex-plugin/u);
-  assert.match(toolbar.innerHTML, /codex-plugin · v1\.2\.3/u);
-  assert.match(toolbar.innerHTML, /guarded-plugin · 不可用：Hook 未接入/u);
-  assert.match(toolbar.innerHTML, /unavailable-plugin · 不可用：请查看插件详情/u);
-  assert.match(toolbar.innerHTML, /不代表本会话已生效/u);
-  assert.match(toolbar.innerHTML, /配置工作区：ws-1/u);
-  assert.match(toolbar.innerHTML, /可能与当前会话的目录不同/u);
-  assert.match(toolbar.innerHTML, /在配置工作区 ws-1 停用/u);
-  assert.doesNotMatch(toolbar.innerHTML, /idle-plugin/u);
-  unmountPlugin.onclick!();
-  await new Promise<void>((r) => setImmediate(r));
-  assert.ok(calls.some((c) => c === '/api/workspaces/ws-1/plugins/p1/disable'));
-  assert.equal(terminal.textContent, '暂无命令执行事件');
-});
-
-test('plugin advanced tools call through the plugin-bound workspace route', async () => {
-  const requestButton = { getAttribute: () => '0', disabled: false, onclick: null as null | (() => void) };
-  const resultSlot = { innerHTML: '', textContent: '' };
-  const advancedHost = { hidden: true, innerHTML: '', querySelectorAll: (selector: string) => selector === '[data-plugin-tool]' ? [requestButton] : [],
-    querySelector: (selector: string) => selector === '.plugin-tool-result' ? resultSlot : null };
-  const toolbar = { innerHTML: '', querySelectorAll: () => [] };
-  const calls: Array<{ path: string; options?: Record<string, unknown> }> = [];
-  const pages = createModePages(context({
-    state: { page: 'home', settings: null, composer: { folder: 'ws-1' }, execution: {}, folderGroups: [] },
-    host: { prompt: () => 'release checklist', setTimeout: () => 0, clearTimeout: () => {} },
-    api: (path: string, options?: Record<string, unknown>) => {
-      calls.push({ path, options });
-      if (path.includes('/contributions')) return Promise.resolve({ contributions: [{ plugin_id: 'plugin-1', source: 'Memory helper', advanced_tools: [{ id: 'search-memory', title: '搜索记忆', tool: 'craft_memory_search', supported: true }] }] });
-      if (options?.method === 'POST') return Promise.resolve({ result: { items: [] } });
-      if (path.includes('/workspaces/ws-1/plugins')) return Promise.resolve({ bindings: [{ plugin_id: 'plugin-1', status: 'enabled' }] });
-      return Promise.resolve({ items: [] });
-    },
-  }));
-  const view = await pages.viewHome();
-  view.mounts[0]({ querySelector: (selector: string) => selector === '#agent-workspace' ? {} : selector === '#session-toolbar' ? toolbar
-    : selector === '#plugin-advanced-tools' ? advancedHost : selector === '#terminal-out' ? { textContent: '' } : null } as never);
-  await new Promise<void>(resolve => setImmediate(resolve));
-  requestButton.onclick!();
-  await new Promise<void>(resolve => setImmediate(resolve));
-  const request = calls.find(call => call.options?.method === 'POST');
-  assert.equal(request?.path, '/api/workbench/plugins/plugin-1/tools/search-memory/call');
-  assert.deepEqual(request?.options?.body, { workspace_id: 'ws-1', args: { query: 'release checklist', scope: 'workspace:ws-1', max_items: 5 } });
-});
-
-test('the extension toolbar does not hide enabled plugins after unrelated catalog entries', async () => {
-  const toolbar = { innerHTML: '', querySelectorAll: () => [] };
-  const pages = createModePages(context({
-    state: { page: 'home', settings: null, composer: { folder: 'ws-1' }, execution: {}, folderGroups: [] },
-    api: (path: string) => path.includes('/mods/list') ? Promise.resolve({ items: [] })
-      : path.includes('/workspaces/ws-1/plugins') ? Promise.resolve({ bindings: [{ plugin_id: 'p7', status: 'enabled' }] })
-      : path.includes('/plugins') ? Promise.resolve({ items: Array.from({ length: 7 }, (_, i) => ({ id: `p${i + 1}`, name: `plugin-${i + 1}` })) })
-      : Promise.resolve({ runs: [] }),
-  }));
-  const view = await pages.viewHome();
-  view.mounts[0]({ querySelector: (s: string) => s === '#agent-workspace' ? {} : s === '#session-toolbar' ? toolbar : null } as never);
-  await new Promise<void>(r => setImmediate(r));
-  assert.match(toolbar.innerHTML, /Plugin: plugin-7/u);
-  assert.doesNotMatch(toolbar.innerHTML, /本会话挂载/u);
-});
-
-test('the extension toolbar reports unavailable bindings rather than claiming none are enabled', async () => {
-  const toolbar = { innerHTML: '', querySelectorAll: () => [] };
-  const pages = createModePages(context({
-    state: { page: 'home', settings: null, composer: { folder: 'ws-1' }, execution: {}, folderGroups: [] },
-    api: (path: string) => path.includes('/workspaces/ws-1/plugins') ? Promise.reject(new Error('offline')) : Promise.resolve({ items: [], runs: [] }),
-  }));
-  const view = await pages.viewHome();
-  view.mounts[0]({ querySelector: (s: string) => s === '#agent-workspace' ? {} : s === '#session-toolbar' ? toolbar : null } as never);
-  await new Promise<void>(r => setImmediate(r));
-  assert.match(toolbar.innerHTML, /信息暂不可用/u);
-  assert.doesNotMatch(toolbar.innerHTML, /未启用插件/u);
-});
-
-test('enabled plugin bindings absent from the catalog remain visible', async () => {
-  const toolbar = { innerHTML: '', querySelectorAll: () => [] };
-  const pages = createModePages(context({
-    state: { page: 'home', settings: null, composer: { folder: 'ws-1' }, execution: {}, folderGroups: [] },
-    api: (path: string) => Promise.resolve(path.includes('/workspaces/ws-1/plugins')
-      ? { bindings: [{ plugin_id: 'missing-plugin', status: 'enabled' }, { plugin_id: 'unnamed-plugin', status: 'enabled' }] }
-      : path.includes('/mods/list') ? { items: [{ id: 'unnamed-mod', enabled: true }] }
-      : path.includes('/plugins') ? { items: [{ id: 'unnamed-plugin' }] } : { runs: [] }),
-  }));
-  const view = await pages.viewHome();
-  view.mounts[0]({ querySelector: (s: string) => s === '#agent-workspace' ? {} : s === '#session-toolbar' ? toolbar : null } as never);
-  await new Promise<void>(r => setImmediate(r));
-  assert.match(toolbar.innerHTML, /missing-plugin/u);
-  assert.match(toolbar.innerHTML, /详情不可用/u);
-  assert.match(toolbar.innerHTML, /unnamed-plugin/u);
-  assert.match(toolbar.innerHTML, /unnamed-mod/u);
-  assert.doesNotMatch(toolbar.innerHTML, /未启用插件/u);
-});
-
-test('the extension toolbar distinguishes an empty workspace from no selection', async () => {
-  for (const folder of ['', 'ws-1']) {
-    const toolbar = { innerHTML: '', querySelectorAll: () => [] };
-    const pages = createModePages(context({
-      state: { page: 'home', settings: null, composer: { folder }, execution: {}, folderGroups: [] },
-      api: () => Promise.resolve({ items: [], bindings: [], runs: [] }),
-    }));
-    const view = await pages.viewHome();
-    view.mounts[0]({ querySelector: (s: string) => s === '#agent-workspace' ? {} : s === '#session-toolbar' ? toolbar : null } as never);
-    await new Promise<void>(r => setImmediate(r));
-    assert.match(toolbar.innerHTML, folder ? /本工作区未启用插件/u : /未选择工作区/u);
-  }
-});
-
-test('viewMyTasks renders the seven-state board and wires a console-local drawer', async () => {
-  const ctx = context();
-  const pages = createModePages(ctx);
-  const view = await pages.viewMyTasks();
-  assert.ok(view.html);
-  assert.ok(Array.isArray(view.mounts));
-  // With no tasks the board still renders an empty state, never a blank page.
-  assert.match(view.html, /还没有任务/u);
-  assert.doesNotMatch(view.html, /undefined/u);
-  assert.equal(view.actions[0].label, '新建任务');
-});
-
 test('viewPilot is a minimal superagent surface with internal roles hidden in details', async () => {
-  const pages = createModePages(context());
+  const pages = createPilotPage(context());
   const view = await pages.viewPilot();
   assert.match(view.html, /pilot-shell/u);
   assert.match(view.html, /自动编排/u);
@@ -342,7 +50,7 @@ test('viewPilot samples fill the composer and clarify options stay selectable', 
   }));
   const submit = { onclick: null as null | (() => void) };
   const bodies: any[] = [];
-  const pages = createModePages(context({
+  const pages = createPilotPage(context({
     state: { page: 'pilot', settings: null, composer: { folder: '', models: [] }, execution: {}, folderGroups: [], pilotSessionId: '' },
     host: { setTimeout: () => 0, clearTimeout: () => {} },
     api: (path: string, options?: any) => {
@@ -381,7 +89,7 @@ test('viewPilot destroy stops polling and restores the message dock', async () =
   const formParent = { insertBefore: () => {} };
   root.querySelector('#pilot-form').parentNode = formParent;
   const dock = { parentNode: formParent, appendChild: () => {} };
-  const pages = createModePages(context({
+  const pages = createPilotPage(context({
     state: { page: 'pilot', settings: null, composer: { folder: '', models: [] }, execution: {}, folderGroups: [], pilotSessionId: 'destroy-session' },
     host: { setTimeout: () => 1, clearTimeout: () => { cleared += 1; } },
     api: () => Promise.resolve({ turns: [], tasks: [], routes: [], reviews: [], results: [], progress: { counts: { running: 1 } } }),
@@ -423,7 +131,7 @@ test('viewPilot flight strip renders four stages and drills into a stage log', a
     routes: [{ task_id: 'task-1', queue_state: 'running' }], reviews: [],
     results: [], progress: { counts: { running: 1, queued: 0 }, result_facts: {} },
   };
-  const pages = createModePages(context({
+  const pages = createPilotPage(context({
     state: { page: 'pilot', settings: null, composer: { folder: '', models: [] }, execution: {}, folderGroups: [], pilotSessionId: 's1' },
     host: { setTimeout: () => 0, clearTimeout: () => {} },
     api: (path: string) => Promise.resolve(path.endsWith('/status') ? status : { order: [], labels: {}, buckets: {}, tasks: [] }),
@@ -442,7 +150,8 @@ test('viewPilot flight strip renders four stages and drills into a stage log', a
   worker.onclick!();
   assert.equal(nodes['#flight-drawer'].hidden, false);
   assert.match(nodes['#flight-drawer'].innerHTML, /运行 1/u);
-  assert.match(nodes['#flight-drawer'].innerHTML, /在工作台打开任务/u);
+  assert.match(nodes['#flight-drawer'].innerHTML, /打开任务详情/u);
+  assert.doesNotMatch(nodes['#flight-drawer'].innerHTML, /在工作台打开任务/u);
 });
 
 test('flight drawer drills into the task in the workbench', async () => {
@@ -466,7 +175,7 @@ test('flight drawer drills into the task in the workbench', async () => {
     routes: [{ task_id: 'task-drill', queue_state: 'running' }], reviews: [], results: [],
     progress: { counts: { running: 1, queued: 0 }, result_facts: {} },
   };
-  const pages = createModePages(context({
+  const pages = createPilotPage(context({
     state: { page: 'pilot', settings: null, composer: { folder: '', models: [] }, execution: {}, folderGroups: [], pilotSessionId: 's1' },
     host: { setTimeout: () => 0, clearTimeout: () => {} }, openTask: (id: string) => opened.push(id),
     api: (path: string) => Promise.resolve(path.endsWith('/status') ? status : { order: [], labels: {}, buckets: {}, tasks: [] }),
@@ -499,7 +208,7 @@ test('viewPilot shows where the working directory came from and flags duplicate 
     routes: [{ task_id: 'task-1', queue_state: 'queued' }], reviews: [],
     results: [], progress: { counts: { running: 0, queued: 1 }, result_facts: {} },
   };
-  const pages = createModePages(context({
+  const pages = createPilotPage(context({
     state: { page: 'pilot', settings: null, composer: { folder: '', models: [] }, execution: {}, folderGroups: [], pilotSessionId: 's1' },
     host: { setTimeout: () => 0, clearTimeout: () => {} },
     api: (path: string) => Promise.resolve(path.endsWith('/status') ? status : { order: [], labels: {}, buckets: {}, tasks: [] }),
@@ -525,7 +234,7 @@ test('viewPilot renders structured clarification cards when the Coordinator need
     '#pilot-clarify': { innerHTML: '', hidden: true, querySelectorAll: () => [], querySelector: () => null },
   };
   const root = { isConnected: true, querySelector: (s: string) => nodes[s] ?? null };
-  const pages = createModePages(context({
+  const pages = createPilotPage(context({
     state: { page: 'pilot', settings: null, composer: { folder: '', models: [] }, execution: {}, folderGroups: [], pilotSessionId: 's-clarify' },
     host: { setTimeout: () => 0, clearTimeout: () => {} },
     api: (path: string) => {
@@ -554,7 +263,7 @@ test('directory clarification resubmits original input with the selected workspa
   const clarify: any = { innerHTML: '', hidden: true, querySelectorAll: (s: string) => s === '[data-clarify-workspace]' ? [option] : [], querySelector: (s: string) => s === '#clarify-submit' ? confirm : s === '#clarify-skip' ? skip : null };
   const input = '工作目录：/unknown，修复 /api/foo'; const bodies: any[] = [];
   const nodes: Record<string, any> = { '#pilot-thread': { innerHTML: '' }, '#pilot-form': {}, '#pilot-input': { value: input }, '#pilot-send': { disabled: false }, '#pilot-queue-state': {}, '#pilot-provider': { value: 'auto' }, '#pilot-permission': { value: 'auto' }, '#pilot-settings': {}, '#pilot-plus': { setAttribute() {} }, '#pilot-clarify': clarify };
-  const pages = createModePages(context({ state: { page: 'pilot', settings: null, composer: { folder: '', models: [] }, execution: {}, folderGroups: [], pilotSessionId: 's' },
+  const pages = createPilotPage(context({ state: { page: 'pilot', settings: null, composer: { folder: '', models: [] }, execution: {}, folderGroups: [], pilotSessionId: 's' },
     api: (path: string, opts: any) => { if (path.endsWith('/turns/auto')) { bodies.push(opts.body); return Promise.resolve({ status: 'blocked', questions: [{ title: '选择目录', questions: ['请选择'], workspace_options: [{ workspace_id: 'ws-1', root_path: '/known' }] }] }); } return Promise.resolve({ turns: [], tasks: [], routes: [], reviews: [], results: [], progress: { counts: {}, result_facts: {} } }); } }));
   const view = await pages.viewPilot(); view.mounts[0]({ isConnected: true, querySelector: (s: string) => nodes[s] ?? null } as never);
   nodes['#pilot-form'].onsubmit({ preventDefault() {} }); await new Promise<void>(r => setImmediate(r)); await new Promise<void>(r => setImmediate(r));
@@ -583,7 +292,7 @@ test('viewPilot reconciles running Worker state instead of trusting a frozen ren
     '#pilot-plus': { setAttribute() {} },
   };
   const root = { isConnected: true, querySelector: (selector: string) => nodes[selector] ?? null };
-  const pages = createModePages(context({
+  const pages = createPilotPage(context({
     state: {
       page: 'pilot', settings: { workbench: { pilotConcurrency: 2 } }, composer: { folder: '', models: [{ id: 'm', configured: true }] },
       execution: {}, folderGroups: [], pilotSessionId: 'session-1',
@@ -651,7 +360,7 @@ test('viewPilot retries after a reconcile failure', async () => {
     '#pilot-plus': { setAttribute() {} },
   };
   const root = { isConnected: true, querySelector: (selector: string) => nodes[selector] ?? null };
-  const pages = createModePages(context({
+  const pages = createPilotPage(context({
     state: { page: 'pilot', settings: { workbench: { pilotConcurrency: 2 } }, composer: { folder: '', models: [] },
       execution: {}, folderGroups: [], pilotSessionId: 'session-1' },
     host: { setTimeout: (fn: () => void) => { pending = fn; return 1; }, clearTimeout: () => { pending = null; } },
@@ -697,7 +406,7 @@ test('viewPilot creates a blocked Pilot session, exposes local controls and open
   const notices: string[] = [];
   const state = { page: 'pilot', settings: null, composer: { folder: 'project', models: [] },
     execution: {}, folderGroups: [], pilotSessionId: '' };
-  const pages = createModePages(context({
+  const pages = createPilotPage(context({
     state, openTask: (id: string) => opened.push(id), toast: (message: string) => notices.push(message),
     api: (path: string, options?: any) => {
       calls.push({ path, body: options?.body });
@@ -740,7 +449,7 @@ test('viewPilot submits the selected Worker and the configured Craft model', asy
   const state = { page: 'pilot', settings: { workbench: { pilotConcurrency: 1 } },
     composer: { folder: 'project', models: [{ id: 'model-1', configured: true }] },
     execution: {}, folderGroups: [], pilotSessionId: '' };
-  const pages = createModePages(context({
+  const pages = createPilotPage(context({
     state,
     writePilotSession: (_storage: unknown, sessionId: string) => savedSessions.push(sessionId),
     api: (path: string, options?: any) => {
@@ -774,169 +483,9 @@ test('viewPilot submits the selected Worker and the configured Craft model', asy
   assert.deepEqual(savedSessions, ['session-new']);
 });
 
-test('newSessionDrawer validates the workspace and task goal for every provider', () => {
-  const notices = [];
-  const fields = { workspace: '', provider: 'claude', model: '', permission: 'ask', prompt: '' };
-  const doc = {
-    querySelector: () => ({
-      querySelector: (sel) => {
-        const key = /data-field="([^"]+)"/u.exec(sel)?.[1];
-        return key ? { get value() { return fields[key] ?? ''; } } : null;
-      }
-    })
-  };
-  const pages = createModePages(context({ doc, toast: (m, bad) => notices.push({ m, bad }) }));
-  const drawer = pages.newSessionDrawer('/project');
-  assert.match(drawer.html, /data-field="provider"/u);
-  const create = drawer.actions.find((a) => a.label === '新建');
-  assert.ok(create);
-  create.run();
-  assert.match(notices[0].m, /工作区路径/u);
-  fields.workspace = '/project';
-  create.run();
-  assert.match(notices[1].m, /任务目标/u);
-});
-
-function drawerHarness(fields: Record<string, string>, overrides: any = {}) {
-  const notices: string[] = [];
-  const opened: string[] = [];
-  const calls: { path: string; body?: any }[] = [];
-  const doc = {
-    querySelector: () => ({
-      querySelector: (selector: string) => {
-        const key = /data-field="([^"]+)"/u.exec(selector)?.[1];
-        return key ? { value: fields[key] ?? '' } : null;
-      },
-      querySelectorAll: () => [],
-    }),
-  };
-  const state = { page: 'tasks', settings: null, composer: { folder: '', models: [{ id: 'model', configured: true }] },
-    execution: {}, folderGroups: [{ key: 'known' }], ...overrides.state };
-  const pages = createModePages(context({
-    state, doc, host: { crypto: { randomUUID: () => 'operation-1' } },
-    toast: (message: string) => notices.push(message),
-    openTask: (id: string) => opened.push(id),
-    openInlineOn: () => {}, dismissInline: () => notices.push('dismissed'),
-    renderFolderTree: () => notices.push('tree'),
-    api: (path: string, options?: any) => {
-      calls.push({ path, body: options?.body });
-      if (overrides.reject && path.includes(overrides.reject)) return Promise.reject(new Error('api failed'));
-      if (path === '/api/tasks') return Promise.resolve({ task: { id: 'task-1' } });
-      if (path.includes('/agent-sessions') && !path.endsWith('/turns')) return Promise.resolve({ link: { id: 'link-1' } });
-      return Promise.resolve({ ok: true });
-    },
-    ...overrides,
-  }));
-  return { notices, opened, calls, pages };
-}
-
-test('newSessionDrawer cancels and creates each supported tool', async () => {
-  const cancel = drawerHarness({});
-  const cancelDrawer = cancel.pages.newSessionDrawer('/project');
-  cancelDrawer.actions[0].run();
-  assert.ok(cancel.notices.includes('dismissed'));
-  assert.match(cancelDrawer.html, /<option value="model" selected>/u);
-
-  const cases: { provider: string; prompt: string; expected: string[] }[] = [
-    { provider: 'codex', prompt: '先做这个', expected: ['/api/tasks', '/api/workbench/agent-sessions', '/api/workbench/agent-sessions/link-1/turns'] },
-    { provider: 'craft', prompt: '先做这个', expected: ['/api/tasks', '/api/tasks/task-1/messages'] },
-    { provider: 'claude', prompt: '先做这个', expected: ['/api/tasks', '/api/workbench/claude-runs'] },
-    { provider: 'dsh', prompt: '先做这个', expected: ['/api/tasks', '/api/workbench/dsh-runs'] },
-  ];
-  for (const testCase of cases) {
-    const harness = drawerHarness({ workspace: '/project', provider: testCase.provider, model: '', permission: 'full', prompt: testCase.prompt });
-    const drawer = harness.pages.newSessionDrawer('/project');
-    drawer.actions[1].run();
-    await flush();
-    assert.deepEqual(harness.calls.map((call) => call.path), testCase.expected);
-    assert.deepEqual(harness.opened, ['task-1']);
-  }
-
-  const missingGoal = drawerHarness({ workspace: '/project', provider: 'codex', model: '', permission: 'ask', prompt: '' });
-  missingGoal.pages.newSessionDrawer('/project').actions[1].run();
-  assert.deepEqual(missingGoal.calls, []);
-  assert.ok(missingGoal.notices.some((message) => message.includes('任务目标')));
-});
-
-test('newSessionDrawer blocks missing models and reports API failure', async () => {
-  const missing = drawerHarness({ workspace: '/project', provider: 'craft', model: '', permission: 'ask', prompt: '先做这个' },
-    { state: { composer: { folder: '', models: [] } } });
-  missing.pages.newSessionDrawer('/project').actions[1].run();
-  assert.ok(missing.notices.some((message) => message.includes('Craft 模型')));
-
-  const failureNotices: string[] = [];
-  const failed = drawerHarness({ workspace: '/project', provider: 'craft', model: 'model', permission: 'auto', prompt: '先做这个' },
-    { reject: '/messages', fail: (error: Error) => failureNotices.push(error.message) });
-  failed.pages.newSessionDrawer('/project').actions[1].run();
-  await flush();
-  assert.ok(failureNotices.includes('api failed'), JSON.stringify({ failureNotices, paths: failed.calls.map((x) => x.path) }));
-});
-
-test('newSessionDrawer falls back to generated ids without crypto.randomUUID', async () => {
-  const fallbackCalls: { path: string; body?: any }[] = [];
-  const doc = {
-    querySelector: () => ({
-      querySelector: (selector: string) => {
-        const key = /data-field="([^"]+)"/u.exec(selector)?.[1];
-        return key ? { value: { workspace: '/project', provider: 'codex', model: '', permission: 'ask', prompt: '先生成 id' }[key] ?? '' } : null;
-      },
-      querySelectorAll: () => [{ disabled: false }],
-    }),
-  };
-  const pages = createModePages(context({
-    doc,
-    host: {},
-    openTask: () => {},
-    dismissInline: () => {},
-    renderFolderTree: () => {},
-    api: (path: string, options?: any) => { fallbackCalls.push({ path, body: options?.body }); return Promise.resolve({ task: { id: 'task-1' } }); },
-  }));
-  pages.newSessionDrawer('/project').actions[1].run();
-  await flush();
-  const task = fallbackCalls.find((call) => call.path === '/api/tasks');
-  assert.match(task?.body?.task_id ?? '', /^task_/u);
-  const session = fallbackCalls.find((call) => call.path === '/api/workbench/agent-sessions');
-  assert.match(session?.body?.operation_id ?? '', /^\d+/u);
-});
-
-test('viewMyTasks wires task rows and console-local drawer', async () => {
-  const opened: string[] = [];
-  const drawers: string[] = [];
-  const state = { page: 'tasks', settings: null, composer: { folder: '' }, execution: {}, folderGroups: [{ key: 'known' }] };
-  const pages = createModePages(context({
-    state, openTask: (id: string) => opened.push(id), openInlineOn: (_page, drawer: any) => drawers.push(drawer.title),
-    api: () => Promise.resolve({
-      order: ['running', 'unknown', 'completed', 'failed', 'awaiting_approval', 'queued'],
-      labels: { running: '执行中' },
-      buckets: {
-        running: [{ id: 'task-1', title: '任务', reason: '执行中', state: 'running', workspace_id: 'known' }],
-        unknown: [{ id: 'task-2', state: 'unknown' }],
-        completed: [{ id: 'task-3', state: 'completed' }],
-        failed: [{ id: 'task-4', state: 'failed' }],
-        awaiting_approval: [{ id: 'task-5', state: 'awaiting_approval' }],
-        queued: [{ id: 'task-6', state: 'queued' }],
-      },
-    }),
-  }));
-  const view = await pages.viewMyTasks();
-  const buttons: Record<string, any[]> = {
-    '[data-board-open]': [{ getAttribute: () => 'task-1' }],
-    '[data-board-new-session]': [{ getAttribute: () => 'known' }, { getAttribute: () => 'missing' }],
-  };
-  const root = { querySelectorAll: (selector: string) => buttons[selector] ?? [] };
-  view.mounts[0](root);
-  buttons['[data-board-open]'][0].onclick();
-  buttons['[data-board-new-session]'][0].onclick();
-  buttons['[data-board-new-session]'][1].onclick();
-  view.actions[0].run();
-  assert.deepEqual(opened, ['task-1']);
-  assert.equal(drawers.length, 3);
-  assert.equal(state.composer.folder, '');
-});
-
 test('viewPilot renders result cards with evidence, acceptance and final review', async () => {
   const adoptionCalls: Array<{ path: string; body?: unknown }> = [];
-  const pages = createModePages(context({
+  const pages = createPilotPage(context({
     state: { page: 'pilot', settings: null, composer: { folder: '' }, execution: {}, folderGroups: [], pilotSessionId: 'session-edge' },
     esc: (value: unknown) => String(value ?? '').replace(/&/gu, '&amp;').replace(/</gu, '&lt;').replace(/>/gu, '&gt;').replace(/"/gu, '&quot;').replace(/'/gu, '&#39;'),
     api: (path: string, init?: unknown) => {
@@ -1014,7 +563,7 @@ test('viewPilot renders result cards with evidence, acceptance and final review'
 test('viewPilot submit handles missing controls and stops polling after detach', async () => {
   const calls: string[] = [];
   let pending: (() => void) | null = null;
-  const pages = createModePages(context({
+  const pages = createPilotPage(context({
     state: { page: 'pilot', settings: null, composer: { folder: '' }, execution: {}, folderGroups: [], pilotSessionId: '' },
     api: (path: string) => { calls.push(path); return Promise.resolve({ session: { id: 'no-controls' }, turns: [],
       tasks: [], routes: [], reviews: [], progress: { counts: {} } }); },
@@ -1032,7 +581,7 @@ test('viewPilot submit handles missing controls and stops polling after detach',
   assert.equal(Boolean(auto), true);
   assert.equal(calls.some((path) => path.endsWith('/dispatch')), true);
 
-  const timerPages = createModePages(context({
+  const timerPages = createPilotPage(context({
     state: { page: 'pilot', settings: null, composer: { folder: '' }, execution: {}, folderGroups: [],
       pilotSessionId: 'detached-session' },
     host: { setTimeout: (fn: () => void) => { pending = fn; return 1; }, clearTimeout: () => { pending = null; } },
@@ -1049,7 +598,7 @@ test('viewPilot submit handles missing controls and stops polling after detach',
   await flush();
 });
 test('viewPilot shows the release gate chain when a delivered task has evaluation, signoff and canary records', async () => {
-  const pages = createModePages(context({
+  const pages = createPilotPage(context({
     state: { page: 'pilot', settings: null, composer: { folder: '' }, execution: {}, folderGroups: [], pilotSessionId: 'session-release' },
     api: (path: string) => {
       if (path.endsWith('/providers')) return Promise.resolve({});
@@ -1081,122 +630,58 @@ test('viewPilot shows the release gate chain when a delivered task has evaluatio
   assert.match(nodes['#pilot-thread'].innerHTML, /灰度：canary-1/u);
   assert.match(nodes['#pilot-thread'].innerHTML, /是否可发布：否/u);
 });
-test('viewMyTasks shows a release-gate pill for a delivered task and omits it otherwise', async () => {
-  const pages = createModePages(context({
-    api: (path) => {
-      if (path.indexOf('/api/workbench/task-board') === 0) {
-        return Promise.resolve({
-          order: ['completed', 'awaiting_input'],
-          labels: { completed: '完成', awaiting_input: '待输入' },
-          buckets: {
-            completed: [{ id: 'task-released', title: '已发布交付', state: 'completed', reason: '任务已完成', release: { status: 'released' } }],
-            awaiting_input: [{ id: 'task-plain', title: '普通任务', state: 'awaiting_input', reason: '等待下一步输入' }],
-          },
-          tasks: [],
-        });
-      }
-      return Promise.resolve({});
-    },
+test('in-flight Pilot submission preserves next draft, uses original permissions and never double dispatches',async()=>{
+  let finish!: (value: unknown)=>void;
+  const promise = new Promise(resolve=>{finish=resolve;});
+  const calls: any[]=[];
+  const pages=createPilotPage(context({
+    state:{page:'pilot',settings:null,composer:{folder:'',models:[]},execution:{},folderGroups:[],pilotSessionId:'s'},
+    api:(path:string,opts:any)=>{
+      calls.push({path,body:opts?.body});
+      if(path.endsWith('/turns/auto'))return promise;
+      return Promise.resolve({turns:[],tasks:[],routes:[],reviews:[],progress:{counts:{}}});
+    }
   }));
-  const view = await pages.viewMyTasks();
-  assert.match(view.html, /发布·已发布/u);
-  assert.doesNotMatch(view.html, /发布·待评估/u);
+  const view=await pages.viewPilot();
+  const root=pilotNodes();
+  const input=root.querySelector('#pilot-input'),form=root.querySelector('#pilot-form');
+  const permission=root.querySelector('#pilot-permission');
+  input.value='first';permission.value='ask';
+  view.mounts[0](root);
+  form.onsubmit({preventDefault(){}});
+  permission.value='full';input.value='second';input.oninput();
+  form.onsubmit({preventDefault(){}});
+  await flush();
+  assert.equal(calls.filter(c=>c.path.endsWith('/turns/auto')).length,1);
+  finish({status:'created'});await flush();
+  assert.equal(input.value,'second');
+  assert.deepEqual(calls.filter(c=>c.path.endsWith('/dispatch')).map(c=>c.body.permission),['ask']);
+  assert.equal(root.querySelector('#pilot-send').disabled,false);
 });
 
-test('viewMyTasks expands the release gate chain on a delivered task card', async () => {
-  const pages = createModePages(context({
-    api: (path) => {
-      if (path.indexOf('/api/workbench/task-board') === 0) {
-        return Promise.resolve({
-          order: ['completed'],
-          labels: { completed: '完成' },
-          buckets: { completed: [{ id: 'task-gate', title: '已交付任务', state: 'completed', reason: '任务已完成',
-            release: { status: 'signoff_ready', reason: '评估通过，等待确定性 Signoff', evaluation_run_id: 'run-9' } }] },
-          tasks: [],
-        });
-      }
-      return Promise.resolve({});
-    },
-  }));
-  const view = await pages.viewMyTasks();
-  assert.match(view.html, /发布·待签署/u);
-  assert.match(view.html, /发布门禁明细/u);
-  assert.match(view.html, /状态：待签署 · 评估通过，等待确定性 Signoff/u);
-  assert.match(view.html, /评估：run-9/u);
-  assert.match(view.html, /是否可发布：否/u);
-  assert.doesNotMatch(view.html, /签署：/u);
-});
-test('viewMyTasks lazily shows the context assets a task pulled with recall weights', async () => {
-  const calls: string[] = [];
-  const navigated: Array<[string, unknown]> = [];
-  const pages = createModePages(context({
-    go: (page: string, focus: unknown) => { navigated.push([page, focus]); },
-    api: (path: string) => {
-      calls.push(path);
-      if (path.indexOf('/api/workbench/task-board') === 0) {
-        return Promise.resolve({ order: ['completed'], labels: { completed: '完成' },
-          buckets: { completed: [{ id: 'task-ctx', title: '上下文任务', state: 'completed', reason: '任务已完成' }] }, tasks: [] });
-      }
-      if (path.indexOf('/api/workbench/task-context-usage') === 0) {
-        return Promise.resolve({ task_id: 'task-ctx', working_sets: [{ id: 'ws-1', created_at: 't', source_receipt_id: null }],
-          assets: [
-            { member: 'experience', id: 'proc-1', version: 1, recall_weight: 1.2, helpful_signals: 1, pending_corrections: 0 },
-            { member: 'knowledge', id: 'claim-1', version: 1, recall_weight: 1, helpful_signals: 0, pending_corrections: 0 },
-          ], counts: { working_sets: 1, assets: 2 } });
-      }
-      return Promise.resolve({});
-    },
-  }));
-  const view = await pages.viewMyTasks();
-  assert.match(view.html, /上下文使用/u);
-  const link = { onclick: null as null | (() => void), getAttribute: (n: string) => n === 'data-usage-page' ? 'workflows' : n === 'data-usage-focus' ? 'experience:proc-1' : '' };
-  const list = { hidden: true, textContent: '', innerHTML: '', querySelectorAll: () => [link] };
-  const button: { onclick?: () => void; dataset: Record<string, string>; getAttribute: (n: string) => string; parentElement: unknown } = {
-    dataset: {}, getAttribute: (n: string) => n === 'data-context-usage' ? 'task-ctx' : '',
-    parentElement: { querySelector: (selector: string) => selector === '[data-context-usage-list]' ? list : null },
-  };
-  const rows = [button];
-  view.mounts[0]({ querySelector: () => null, querySelectorAll: (selector: string) => selector === '[data-context-usage]' ? rows : [], });
-  button.onclick!();
-  await flush();
-  assert.ok(calls.some((path) => path.indexOf('/api/workbench/task-context-usage') === 0));
-  assert.match(list.innerHTML, /经验 proc-1 · 权重 1\.20 · 有用 1 \/ 待复核 0/u);
-  assert.match(list.innerHTML, /知识 claim-1 · 权重 1\.00/u);
-  assert.match(list.innerHTML, /本次使用 2 项资产 · 权重 1\.00–1\.20 · 最高：经验 proc-1/u);
-  assert.match(list.innerHTML, /data-usage-page="workflows"/u);
-  assert.match(list.innerHTML, /data-usage-focus="experience:proc-1"/u);
-  // The second control deep-links straight onto the weight trend.
-  assert.match(list.innerHTML, /data-usage-focus="experience:proc-1#trend"/u);
-  assert.match(list.innerHTML, /#trend">权重趋势</u);
-  link.onclick!();
-  assert.deepEqual(navigated, [['workflows', 'experience:proc-1']]);
-  // Toggling collapses without refetching.
-  calls.length = 0;
-  button.onclick!();
-  assert.equal(list.hidden, true);
-  assert.equal(calls.filter((path) => path.indexOf('/api/workbench/task-context-usage') === 0).length, 0);
-});
-test('context usage falls back to plain text when the host has no queryable element', async () => {
-  const pages = createModePages(context({
-    api: (path: string) => {
-      if (path.indexOf('/api/workbench/task-board') === 0) {
-        return Promise.resolve({ order: ['completed'], labels: { completed: '完成' },
-          buckets: { completed: [{ id: 'task-min', title: '极简宿主', state: 'completed', reason: '任务已完成' }] }, tasks: [] });
-      }
-      if (path.indexOf('/api/workbench/task-context-usage') === 0) {
-        return Promise.resolve({ assets: [{ member: 'memory', id: 'mem-1', recall_weight: 1, helpful_signals: 0, pending_corrections: 0 }] });
-      }
-      return Promise.resolve({});
-    },
-  }));
-  const view = await pages.viewMyTasks();
-  const list = { hidden: true, textContent: '' };
-  const button: { onclick?: () => void; dataset: Record<string, string>; getAttribute: (n: string) => string; parentElement: unknown } = {
-    dataset: {}, getAttribute: (n: string) => n === 'data-context-usage' ? 'task-min' : '',
-    parentElement: { querySelector: (selector: string) => selector === '[data-context-usage-list]' ? list : null },
-  };
-  view.mounts[0]({ querySelector: () => null, querySelectorAll: (selector: string) => selector === '[data-context-usage]' ? [button] : [] });
-  button.onclick!();
-  await flush();
-  assert.match(list.textContent, /记忆 mem-1 · 权重 1\.00/u);
+test('remount does not reissue a pending turn or change its accepted dispatch',async()=>{
+  let finish!: (value:unknown)=>void;
+  const pending=new Promise(resolve=>{finish=resolve;});
+  const calls:string[]=[];
+  const state={page:'pilot',settings:null,composer:{folder:'',models:[]},execution:{},folderGroups:[],pilotSessionId:'s'};
+  const pages=createPilotPage(context({state,api:(path:string)=>{
+    calls.push(path);
+    if(path.endsWith('/turns/auto'))return pending;
+    return Promise.resolve({turns:[],tasks:[],routes:[],reviews:[],progress:{counts:{}}});
+  }}));
+  const first=pilotNodes();
+  first.querySelector('#pilot-input').value='one';
+  const mount=(await pages.viewPilot()).mounts[0](first);
+  first.querySelector('#pilot-form').onsubmit({preventDefault(){}});
+  await flush();mount.destroy();
+  const second=pilotNodes();
+  second.querySelector('#pilot-input').value='two';
+  (await pages.viewPilot()).mounts[0](second);
+  second.querySelector('#pilot-form').onsubmit({preventDefault(){}});
+  assert.equal(second.querySelector('#pilot-send').disabled,true);
+  finish({status:'created'});await flush();await flush();
+  assert.equal(calls.filter(p=>p.endsWith('/turns/auto')).length,1);
+  assert.equal(calls.filter(p=>p.endsWith('/dispatch')).length,1);
+  assert.equal(second.querySelector('#pilot-send').disabled,false);
+  assert.equal(second.querySelector('#pilot-input').value,'two');
 });

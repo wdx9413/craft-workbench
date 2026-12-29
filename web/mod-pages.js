@@ -351,7 +351,7 @@ export function createModPages({ api, presentation, notify, fail, ask, operator,
       var body = '<div class="card-body"><div class="row"><span class="row-title">状态</span><span class="row-sub">' +
         (completedAt ? '已完成于 ' + esc(shortTime(completedAt)) : '尚未完成') + '</span></div>' +
         '<div class="row"><span class="row-title">作用</span><span class="row-sub">可引导你添加模型；完成后不再自动打开，也可随时重新设置。</span></div>' +
-        '<div class="row"><span class="row-title">工作目录</span><span class="row-sub">不在引导里绑定：领航员模式按意图自动识别，工作台/控制台在创建任务时选择。</span></div></div>';
+        '<div class="row"><span class="row-title">工作目录</span><span class="row-sub">领航员根据任务自动识别工作目录。</span></div></div>';
       return {
         html: '<div class="stack"><div class="card">' + head('模型设置引导', '按页面提示选择服务商、模型，并配置密钥。', right) + body + '</div></div>',
         mounts: [function (root) {
@@ -364,18 +364,7 @@ export function createModPages({ api, presentation, notify, fail, ask, operator,
     });
   }
 
-  function viewModeConfirm() {
-    return api('/api/workbench/task-active-count').then(function (result) {
-      var running = result && result.running ? Number(result.running) : 0;
-      var queued = result && result.queued ? Number(result.queued) : 0;
-      var body = '<div class="card-body"><div class="row"><span class="row-title">运行中</span><span class="row-sub">' + running + ' 个</span></div>' +
-        '<div class="row"><span class="row-title">排队中</span><span class="row-sub">' + queued + ' 个</span></div>' +
-        '<p class="doc-p">切换到领航员 / 控制台 / 工作台 只改变导航与展示，不会停止或改动任何任务。</p></div>';
-      return { html: '<div class="stack"><div class="card">' + head('切换模式确认', '后台任务不会被切换中断；若有运行中/排队任务，可在此确认后继续。', '') + body + '</div></div>', mounts: [] };
-    });
-  }
-
-  /** 控制台「自进化观察室」：Agent 最近自己总结了什么，可批准或废弃。 */
+  /** 「自进化观察室」：Agent 最近自己总结了什么，可批准或废弃。 */
   function viewEvolution() {
     var projectRootValue = String(projectRootOf() || '');
     var inboxPromise = projectRootValue
@@ -526,7 +515,7 @@ export function createModPages({ api, presentation, notify, fail, ask, operator,
     });
   }
 
-  /** 控制台「异常阻塞队列」：Worker/Reviewer 超过 3 轮被硬中断的任务。 */
+  /** 「异常阻塞队列」：Worker/Reviewer 超过 3 轮被硬中断的任务。 */
   function viewBlockedQueue() {
     return api('/api/workbench/pilot/blocked-queue').then(function (result) {
       var items = (result && result.items) || [];
@@ -574,7 +563,7 @@ export function createModPages({ api, presentation, notify, fail, ask, operator,
       if (!relationsWorkspace) {
         return {
           html: '<div class="stack"><div class="card">' + head('代码关系健康', '索引完成情况与关系解析缺口', '') +
-            '<div class="card-body">' + emptyState('还没有工作区', '先在工作台或控制台里打开一个项目，索引建好后这里会显示关系健康。', 'folder') + '</div></div></div>',
+            '<div class="card-body">' + emptyState('还没有工作区', '先打开一个项目，索引建好后这里会显示关系健康。', 'folder') + '</div></div></div>',
           aside: asideBlock('这里看什么', '', '<div class="aside-note">外部引用（标准库/依赖包）和内部关系缺口分开统计；只有内部缺口才值得修。</div>'),
           mounts: []
         };
@@ -654,6 +643,6 @@ export function createModPages({ api, presentation, notify, fail, ask, operator,
     });
   }
 
-  return { mods: viewMods, 'notes-locations': viewCraftNotesLocation, notes: viewCraftNotes, onboard: viewOnboarding, modeConfirm: viewModeConfirm,
+  return { mods: viewMods, 'notes-locations': viewCraftNotesLocation, notes: viewCraftNotes, onboard: viewOnboarding,
     evolution: viewEvolution, blocked: viewBlockedQueue, relations: viewRelations };
 }

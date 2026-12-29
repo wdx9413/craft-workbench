@@ -167,7 +167,7 @@ test('Craft Notes locations offers attributed relocation and withdrawal, and mar
     { id: 'd1', revoked_by: 'user:alex', reason: 'project moved' });
 });
 
-test('onboarding page shows completion state and reset; mode-confirm shows counts', async () => {
+test('onboarding page shows completion state and reset', async () => {
   let settings: Record<string, unknown> = { workbench: { onboarding: { completedAt: null } } };
   const pages = createModPages({
     api: async (path: string) => path === '/api/settings' ? settings : { running: 2, queued: 1, active: 3 },
@@ -179,9 +179,7 @@ test('onboarding page shows completion state and reset; mode-confirm shows count
   settings = { workbench: { onboarding: { completedAt: '2026-10-01T00:00:00.000Z' } } };
   const done = await pages.onboard();
   assert.ok(done.html.includes('已完成'));
-  const confirm = await pages.modeConfirm();
-  assert.ok(confirm.html.includes('2 个'));
-  assert.ok(confirm.html.includes('1 个'));
+  assert.equal('modeConfirm' in pages,false);
 });
 
 test('onboarding can be opened and reopened immediately without resetting completion', async () => {
