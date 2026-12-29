@@ -224,3 +224,8 @@ main:has(#thread.summary){background:var(--canvas)}
 .summary .actions button:not(#useSuggestion){color:var(--muted)}
 .statusRow.result.review.unverified .signal{color:var(--muted);border-radius:6px}
 .statusRow.result.review.unverified .signal:before{content:"···";font-size:10px}
+.checks{margin:12px 0;padding:11px 13px;border-radius:10px;background:var(--side);overflow-wrap:anywhere;font-size:13px;line-height:1.65}
+.checks button,#usage button{display:inline-flex;color:var(--blue);padding:4px 0 0;font-size:12px;margin-right:14px}
+#usage summary{cursor:pointer;color:var(--muted);margin-top:10px;font-size:13px}
+#insight{margin-bottom:8px}
+.summary .actions #saveDecision{color:var(--blue)}

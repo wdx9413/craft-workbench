@@ -1,5 +1,5 @@
 import {references} from './links.js';
-import {active,attention,needsReply,statusKey,conversations,destinations,destination,recallDraft,draftConflict,category,related,localQuestion,homeStatus,nextActions,planDraft} from './work.js';
+import {projectHint,decisionDraft,suggestedReply,readingMeter,active,attention,needsReply,statusKey,conversations,destinations,destination,recallDraft,draftConflict,category,related,localQuestion,homeStatus,nextActions,planDraft} from './work.js';
 const el=id=>document.getElementById(id);
 const invoke=window.__TAURI__?.core?.invoke;
 const token=invoke?'':location.hash.slice(1)||sessionStorage.getItem('desk');
@@ -41,6 +41,19 @@ function confirmAction(title,detail){
 }
 const drafts=new Map(),uncertain=new Map();
 let groups=[],choice='',summary=false,focus=false,folded=true,drawer=false;
+let storage;
+try{storage=window.localStorage;}catch{ /* Session only. */ }
+const meter=readingMeter(storage);
+const reading=()=>selected&&!document.hidden&&document.hasFocus()&&!modal();
+function trackReading(){
+  if(reading())meter.pulse();
+  else if(selected)meter.stop();
+}
+for(const event of ['pointerdown','keydown','wheel','focus','visibilitychange']){
+  window.addEventListener(event,trackReading,{passive:true});
+}
+for(const event of ['blur','pagehide'])window.addEventListener(event,meter.stop);
+document.addEventListener('scroll',trackReading,true);
 const small=matchMedia('(max-width: 760px)');
 const current=()=>groups.find(g=>g.id===selected);
 const target=()=>destination(current(),prompt.value,choice);
@@ -101,7 +114,11 @@ function sync(){
   el('context').hidden=(!current()||summary&&!!prev)&&!conflict();
   el('context').disabled=busy||scoped();
   const suggest=el('useSuggestion');
+  const note=el('saveDecision');
+  if(note)note.hidden=busy||!prev||prev.outcome!=='choice'||!!conflict()||!project||project.inbox||
+    !decisionDraft(project.card.decisions,prompt.value);
   if(suggest)suggest.hidden=busy||!!prompt.value||scoped()||!!conflict()||
+    prev?.outcome==='choice'&&!el('thread').querySelector('.answer h2')||
     !prev||!prev.resumable||uncertain.has(selected)||el('permission').value!=='read';
   el('context').textContent=conflict()?'保留草稿，改为新工作':prev?'继续当前对话  ·  另开一件':'作为新工作发送  ·  改为追问';
   prompt.placeholder=prev&&needsReply(prev)?'直接回复这件事…':prev?'继续问，或告诉我哪里需要调整…':'说说你的想法…';
@@ -140,6 +157,7 @@ function openWork(key,autofocus=true,preview=false){
   remember();
   selected=key;
   summary=preview;
+  meter.view(reading()?(preview?'brief':'full'):null);
   const draft=recallDraft(drafts,key,current()?.last.project??homeProject??el('project').value);
   autoScope=!!draft.autoScope;chosen=!!draft.chosen;ambiguous=draft.ambiguous||[];
   choice=draft.choice;anchor=draft.anchor;refs=draft.refs||[];planning=!!draft.planning;
@@ -192,10 +210,12 @@ function drawList(){
   }
   list.scrollTop=scroll;
 }
-function resultLinks(job,area,text,limit=16){
+function resultLinks(job,area,text,limit=16,brief){
   if(!area||!['review','accepted','revise'].includes(job.state))return;
   area.replaceChildren();
-  for(const {type,target} of references(text).slice(0,limit)){
+  const files=(brief?.checks||[]).filter(c=>c.status==='present').map(c=>({type:'file',target:c.path}));
+  const links=references(text).filter(link=>!files.some(f=>f.target===link.target));
+  for(const {type,target} of [...files,...links].slice(0,limit)){
     const url=type==='url';
     const action=button(url?new URL(target).host:target.split(/[\\/]/).filter(Boolean).at(-1),async()=>{
       if(!invoke&&url){window.open(target,'_blank','noopener,noreferrer');return;}
@@ -222,35 +242,38 @@ function resultLinks(job,area,text,limit=16){
 }
 function renderBrief(node,j,text,brief){
   node.replaceChildren();
-  if(j.reason)node.append(element('p',j.reason));
+  if(j.reason&&!brief?.checks)node.append(element('p',j.reason));
   if(!brief){
     const cut=text.length>320||j.clipped;
     node.append(element('div',text.slice(0,320)+(cut?'…':''),'excerpt'));
     if(cut)node.append(element('small',j.clipped?'回答已截断，请在原工具查看。':'仅显示开头，可展开对话。'));
     return;
   }
-  node.append(element('h2',brief.headline));
+  node.append(element('h2',j.outcome==='unchecked'?'交付文件待核对':brief.headline));
+  if(j.reason&&j.outcome!=='unchecked')node.append(element('p',j.reason));
   for(const [label,body] of [['建议',brief.suggestion],['影响',brief.impact],['下一步',brief.next],['工具自述的核验情况',brief.evidence]]){
     if(!body)continue;
     const line=element('div',null,'detail');
     line.append(element('small',label),element('span',body));node.append(line);
   }
-  if(brief.type==='choice'){
-    const draft=button('按建议起草回复',()=>{
-      if(busy||modal()||prompt.value||scoped()||conflict()||uncertain.has(selected)||
-        parent()?.id!==j.id||!parent().resumable||el('permission').value!=='read')return;
-      // Never paste model output or send on the user's behalf.
-      prompt.value='按你建议的方向继续，先给我看草稿。';
-      prompt.oninput();prompt.focus();prompt.select();
-    });
-    draft.id='useSuggestion';
-    node.parentElement.querySelector('.actions').prepend(draft);
-    sync();
+}
+function showChecks(j,article,brief){
+  if(!brief?.checks)return;
+  const states={missing:'没找到',empty:'空文件',unavailable:'无法读取',unsupported:'范围外或不支持'};
+  const area=element('div',null,'checks');
+  area.append(element('small',j.inspection?'已重新核对 · 未检查内容':'本机核对 · 未检查内容'));
+  for(const c of brief.checks){
+    area.append(element('div',c.path+' · '+(states[c.status]||'文件存在，'+c.size+' 字节')));
   }
+  if(!j.superseded&&j.state==='review'){
+    area.append(button('重新核对文件',()=>act({action:'recheck',id:j.id})));
+  }
+  article.querySelector('.deliverables').before(area);
 }
 function updateOutput(j,node){
   if(j.restored){
-    node.textContent='上次对话的正文未保存在工作台。'+(needsReply(j)&&j.resumable?'可追问「请重述需要我处理的事」，或在原工具中查看。':'');
+    node.textContent=j.hasFiles&&needsReply(j)?'重启后不保留文件清单。请让原工具重新核对并列出交付文件。':
+      '上次对话的正文未保存在工作台。'+(needsReply(j)&&j.resumable?'可追问「请重述需要我处理的事」，或在原工具中查看。':'');
     return;
   }
   const version=String(rev);
@@ -258,9 +281,10 @@ function updateOutput(j,node){
   request({action:'output',id:j.id}).then(({text,brief})=>{
     if(!node.isConnected||node.dataset.version!==version)return;
     const value=[j.reason,text,j.clipped?'内容已截断，请在原工具中查看全文。':''].filter(Boolean).join('\n');
-    if(summary&&!active(j))renderBrief(node,j,text,brief);
+    if(summary&&!active(j)){renderBrief(node,j,text,brief);sync();}
     else if(value&&node.textContent!==value)node.textContent=value;
-    if(!active(j)&&!['choice','blocked','unchecked'].includes(j.outcome)&&text)resultLinks(j,node.parentElement.querySelector('.deliverables'),text);
+    showChecks(j,node.parentElement,brief);
+    if(!active(j)&&!['choice','blocked','unchecked'].includes(j.outcome)&&text)resultLinks(j,node.parentElement.querySelector('.deliverables'),text,16,brief);
   }).catch(()=>{if(node.dataset.version===version)node.textContent='读取失败，请重新打开这件工作。';});
 }
 function jobScope(job){
@@ -282,7 +306,7 @@ function drawThread(reset=false){
     let row=rows.get(j.id);
     rows.delete(j.id);
     const last=group.last===j&&!j.superseded;
-    const signature=JSON.stringify([j.state,j.approval?.key,last,j.resumable,j.filed,summary]);
+    const signature=JSON.stringify([j.state,j.approval?.key,last,j.resumable,j.filed,summary,j.outcome,j.inspection]);
     if(row?.dataset.signature!==signature){
       const next=element('article');
       next.dataset.id=j.id;next.dataset.signature=signature;
@@ -290,14 +314,13 @@ function drawThread(reset=false){
       const meta=element('div',null,'meta');
       const time=new Date(j.created).toLocaleString('zh-CN',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'});
       meta.append(element('i',null,'dot '+statusKey(j)),element('span',labels[statusKey(j)]+' · '+time));
-      if(j.outcome==='unchecked'&&j.restored)meta.append(element('small','未自动转交验收'));
       if(j.renewed)meta.append(element('small',j.state==='queued'?'等待接续':'已带上交接摘要，新会话继续'));
       if(j.checkOf)meta.append(element('small','独立验收'));
       if(j.applied?.length)meta.append(element('small',j.applied.join(' · ')));
       const send=action=>act({action,id:j.id});
       if(active(j)&&j.state!=='stopping')meta.append(button('停止',()=>send('stop')));
       if(summary){
-        meta.append(button('查看完整对话',()=>{summary=false;drawThread(true);}));
+        meta.append(button('查看完整对话',()=>{summary=false;meter.view('full');drawThread(true);sync();}));
         next.append(meta);
       }else next.append(element('div',j.title,'question'),meta);
       if(j.approval){
@@ -311,6 +334,29 @@ function drawThread(reset=false){
       if(summary&&j.approval)answer.hidden=true;
       next.append(answer,element('div',null,'deliverables'));
       const actions=element('div',null,'actions');
+      if(last&&summary&&needsReply(j)&&(j.outcome==='unchecked'||j.outcome==='choice'&&!j.restored)){
+        const choice=j.outcome==='choice';
+        const draft=button(choice?'按建议起草回复':'起草复核请求',()=>{
+          if(busy||modal()||prompt.value||scoped()||conflict()||uncertain.has(selected)||
+            parent()?.id!==j.id||!parent().resumable||el('permission').value!=='read')return;
+          // Fixed text only. Review and send are separate user actions.
+          prompt.value=choice?suggestedReply:'请只读核对上次的交付，列出实际存在的项目文件，说明哪些仍未完成。不要修改或外发。';
+          prompt.oninput();prompt.focus();prompt.select();
+        });
+        draft.id='useSuggestion';draft.hidden=true;actions.append(draft);
+      }
+      if(last&&j.outcome==='choice'&&!j.restored&&!projects[j.project].inbox){
+        const note=button('记到项目档案…',()=>{
+          const value=decisionDraft(projects[j.project].card.decisions,prompt.value);
+          if(!value||parent()?.id!==j.id||busy||modal()||conflict()||uncertain.has(selected))return;
+          el('records').click();
+          el('decisions').value=value;
+          el('bookStatus').textContent='已加入你的草稿，检查后保存才会生效。';
+          el('decisions').focus();
+          el('decisions').setSelectionRange(value.length,value.length);
+        });
+        note.id='saveDecision';note.hidden=true;actions.append(note);
+      }
       if(last&&['review','revise','failed'].includes(j.state)){
         const file=button(j.filed?'恢复到待看':'移到历史',async()=>{
           if(await act({action:'file',id:j.id,allow:!j.filed})&&summary)openWork('');
@@ -371,6 +417,8 @@ function render(data){
   const s=data.stats;
   const accepted=s.accepted?s.first+'/'+s.accepted+' 首次通过':'尚无人工验收';
   el('stats').textContent=s.tasks+' 件工作 · '+s.choices+' 次取舍 · '+s.blocks+' 次受阻 · '+s.decisions+' 次审批请求 · '+s.corrections+' 件调整 · '+accepted;
+  el('insight').textContent=s.repeatChoices?s.repeatChoices+' 件工作多次请你决定。若反复遇到同一个问题，可把答案记入项目档案。':'';
+  el('insight').hidden=!s.repeatChoices;
   drawList();drawThread();sync();
   if(el('prefs').open)showLearning();
 }
@@ -572,7 +620,19 @@ el('saveProject').onclick=async()=>{
   const ok=await act({action:'project',id:crypto.randomUUID(),project,value,allow});
   el('bookStatus').textContent=ok?'项目档案已保存。':'未能确认保存。';
 };
-el('settings').onclick=()=>{if(!settings||busy)return;editRoles();showLearning();el('prefs').showModal();diagnose();};
+function showMeter(){
+  const {ms,brief,full,paused}=meter.totals();
+  const duration=ms<60000?Math.round(ms/1000)+' 秒':Math.round(ms/6000)/10+' 分钟';
+  el('spent').textContent=(meter.sessionOnly()?'存储不可用，仅本窗口有效 · ':'')+(paused?'已暂停 · ':'')+'查看约 '+duration+' · 摘要 '+brief+' 次 · 完整对话 '+full+' 次';
+  el('pauseMeter').textContent=paused?'恢复统计':'暂停统计';
+}
+el('pauseMeter').onclick=()=>{meter.pause(!meter.totals().paused);showMeter();};
+el('clearMeter').onclick=async()=>{
+  if(await confirmAction('清除本机查看统计？','工作记录、档案和验收反馈都会保留。')){
+    meter.clear();showMeter();
+  }
+};
+el('settings').onclick=()=>{if(!settings||busy)return;meter.stop();showMeter();editRoles();showLearning();el('prefs').showModal();diagnose();};
 el('close').onclick=()=>el('prefs').close();
 el('refresh').onclick=()=>diagnose();
 function todo({group,reason}){
@@ -641,8 +701,8 @@ function showAgenda(){
     const job=rows[0].items[0].last;
     const links=element('div',null,'deliverables');
     pane.append(links);
-    request({action:'output',id:job.id}).then(({text})=>{
-      if(links.isConnected)resultLinks(job,links,text,2);
+    request({action:'output',id:job.id}).then(({text,brief})=>{
+      if(links.isConnected)resultLinks(job,links,text,2,brief);
     }).catch(()=>{ /* The full result remains accessible from the status row. */ });
   }
 }
@@ -750,6 +810,14 @@ function showSuggestions(){
   matches.dataset.signature=signature;
   matches.replaceChildren();
   if(busy||ambiguous.length||scoped()||choice||focus||uncertain.has(selected)||conflict())return;
+  if(!selected&&!chosen&&projects[projectIndex()]?.inbox&&!local()){
+    const i=projectHint(projects,prompt.value);
+    if(i>=0){
+      const pick=button('使用「'+projects[i].name+'」的档案',()=>useProject(i));
+      pick.title='目标或决定中有相似内容，点击后切换到 '+projects[i].path;
+      matches.append(pick);return;
+    }
+  }
   const options=related(groups,projectIndex(),prompt.value,selected);
   for(const g of options){
     if(drafts.has(g.id)||uncertain.has(g.id))continue;

@@ -143,3 +143,98 @@ export function destinations(projects,text){
     })?[i]:[];
   });
 }
+
+// Local hints never choose the working directory. Require a shared phrase
+// or a whole technical term and abstain when two projects match.
+export function projectHint(projects,text){
+  function phrases(value){
+    const chunks=value.normalize('NFKC').toLowerCase().match(/[a-z0-9_.-]+|[\p{Script=Han}]+/gu)||[];
+    const result=new Set();
+    for(const chunk of chunks){
+      if(/^[a-z0-9_.-]/.test(chunk)){
+        if(chunk.length>=5&&/[a-z]/.test(chunk))result.add(chunk);
+      }else for(let i=0;i+4<=chunk.length;i++)result.add(chunk.slice(i,i+4));
+    }
+    return result;
+  }
+  const query=phrases(text);
+  if(!query.size)return -1;
+  const matches=projects.flatMap(({inbox,card},i)=>{
+    if(inbox||!card)return [];
+    const terms=phrases([card.goal,card.decisions].join(' '));
+    return [...terms].some(t=>query.has(t))?[i]:[];
+  });
+  return matches.length===1?matches[0]:-1;
+}
+
+export const suggestedReply='按你建议的方向继续，先给我看草稿。';
+export function decisionDraft(existing,reply){
+  const note=reply.trim().replace(/\s+/gu,' ');
+  if(!note||note===suggestedReply||('；'+existing+'；').includes('；'+note+'；'))return '';
+  const draft=existing?existing+'；'+note:note;
+  return draft.length<=1200?draft:'';
+}
+
+// Only daily totals live on this device. No conversation, task or input events.
+export function readingMeter(storage,now=Date.now){
+  const key='craft.reading';
+  let days={},paused=false,last,previous,session=false;
+  function refresh(){
+    if(session)return;
+    try{
+      const raw=storage.getItem(key);
+      if(raw===previous)return;
+      previous=raw;last=undefined;
+      const saved=JSON.parse(raw||'{}');
+      paused=saved.paused===true;
+      days=saved.days&&typeof saved.days==='object'?saved.days:{};
+    }catch{session=true;}
+  }
+  refresh();
+  function day(time){
+    const d=new Date(time);
+    return Date.UTC(d.getFullYear(),d.getMonth(),d.getDate())/86400000;
+  }
+  function prune(time){
+    const today=day(time);
+    for(const k of Object.keys(days)){
+      const r=days[k];
+      if(!(k>today-7&&k<=today)||!r||![r.brief,r.full,r.ms].every(Number.isSafeInteger))delete days[k];
+    }
+  }
+  function save(){
+    prune(now());
+    if(session)return;
+    previous=JSON.stringify({paused,days});
+    try{storage.setItem(key,previous);}catch{session=true;}
+  }
+  const row=time=>days[day(time)]??={brief:0,full:0,ms:0};
+  function pulse(){
+    if(paused)return;
+    const time=now();
+    if(last!==undefined)row(last).ms+=Math.min(15000,Math.max(0,time-last));
+    last=time;
+  }
+  function stop(){
+    refresh();
+    if(last===undefined)return;
+    pulse();last=undefined;save();
+  }
+  return {pulse,stop,sessionOnly:()=>session,
+    view(mode){
+      stop();
+      if(!paused&&mode){pulse();row(last)[mode]++;save();}
+    },
+    pause(value){stop();paused=value;save();},
+    clear(){refresh();days={};last=undefined;save();},
+    totals(){
+      refresh();
+      prune(now());
+      const totals={brief:0,full:0,ms:0,paused};
+      for(const r of Object.values(days)){
+        totals.brief+=r.brief;totals.full+=r.full;totals.ms+=r.ms;
+      }
+      return totals;
+    }
+  };
+}

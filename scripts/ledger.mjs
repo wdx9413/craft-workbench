@@ -48,8 +48,8 @@ export function openLedger(root) {
           writeProfile.run(scope(dir),JSON.stringify(value));
         });
       },
-      save({id,root,client,kind,session,state,parent,task,created,decisions,feedback,archived,ended,device,inode,lock,nickname,pinned,deferUntil,signals,load,renewed,checkOf,outcome,filed},profile) {
-        const row={id,root,client,kind,session,state,parent,task,created,decisions,feedback,archived,ended,device,inode,lock,nickname,pinned,deferUntil,load,renewed,checkOf,outcome,filed};
+      save({id,root,client,kind,session,state,parent,task,created,decisions,feedback,archived,ended,device,inode,lock,nickname,pinned,deferUntil,signals,load,renewed,checkOf,outcome,filed,hasFiles},profile) {
+        const row={id,root,client,kind,session,state,parent,task,created,decisions,feedback,archived,ended,device,inode,lock,nickname,pinned,deferUntil,load,renewed,checkOf,outcome,filed,hasFiles};
         if(state==='review'&&!archived&&signals?.length){
           row.signals=formats.map(([key])=>key).filter(key=>signals.includes(key));
         }
@@ -70,14 +70,17 @@ export function openLedger(root) {
 
 export function outcomes(rows, now=Date.now()) {
   const routing={}, tasks=new Map();
-  let choices=0,blocks=0;
+  let choices=0,blocks=0,repeatChoices=0;
   for(const row of rows) {
     if(!row.created || now-row.created>7*86400000 || row.created>now)continue;
-    if(row.outcome==='choice')choices++;
     if(row.outcome==='blocked')blocks++;
     const key=row.task||row.id;
     let item=tasks.get(key);
-    if(!item)tasks.set(key,item={...row,decisions:0});
+    if(!item)tasks.set(key,item={...row,decisions:0,asked:0});
+    if(row.outcome==='choice'){
+      choices++;
+      if(++item.asked===2)repeatChoices++;
+    }
     item.decisions+=row.decisions||0;
     if(row.feedback==='revise')item.revised=true;
     if(row.feedback==='accept')item.accepted=true;
@@ -92,7 +95,7 @@ export function outcomes(rows, now=Date.now()) {
     accepted++;score.accepted++;
     if(!item.revised){first++;score.first++;}
   }
-  return {routing,accepted,first,decisions,choices,blocks,corrections,tasks:tasks.size};
+  return {routing,accepted,first,decisions,choices,repeatChoices,blocks,corrections,tasks:tasks.size};
 }
 
 // Learn presentation, never instructions from chat, tool permissions or arbitrary text.

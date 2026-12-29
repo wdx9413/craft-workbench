@@ -1,7 +1,7 @@
 import {createServer} from 'node:http';
 import {randomBytes,randomUUID} from 'node:crypto';
 import {spawn,execFile} from 'node:child_process';
-import {readFileSync,realpathSync,statSync,existsSync,mkdirSync} from 'node:fs';
+import {readFileSync,realpathSync,statSync,lstatSync,existsSync,mkdirSync} from 'node:fs';
 import {basename,dirname,join,sep,isAbsolute} from 'node:path';
 import {homedir} from 'node:os';
 import {executable,brief,decide} from './pilot.mjs';
@@ -61,7 +61,8 @@ function projectNotes(value){
 }
 // Model text is presentation only. Permission requests use a separate channel.
 const briefInstruction='按用户目标办事。在已有权限内自行处理可逆细节，验证实际结果，先做完不依赖决定的部分。不可扩大授权。只有缺少关键取舍才询问，合并相关问题。回答后空一行，下列三种结尾只选一种，每项单独一行，每行不超过 160 字，不要代码围栏。用户指定格式时省略结尾。\n'+
-  '【请你决定】具体问题和选项\n【建议】推荐选择和理由\n【影响】主要代价\n或\n【受阻】未完成的具体原因\n【下一步】解除阻碍的最小动作\n或\n【结果】一句话结论\n【核验】依据或未核实的部分\n\n';
+  '【请你决定】具体问题和选项\n【建议】推荐选择和理由\n【影响】主要代价\n或\n【受阻】未完成的具体原因\n【下一步】解除阻碍的最小动作\n或\n【结果】一句话结论\n【核验】依据或未核实的部分\n'+
+  '交付项目内的文件时，先检查文件已写入且有内容，能在授权内修正的问题先修正再复查。确实交付文件才在核验之后逐行追加【文件】项目内相对路径，每行一个，最多三个，不用引号。不要列举参考资料。无法完成时用受阻结尾。\n\n';
 const strictReply=/只(?:能)?(?:输出|返回|回复|回答|给|提供|要)|仅(?:输出|返回|回复|回答|给|提供)|严格按|原样|逐字|不要(?:附|加|解释)|固定格式|按.{0,12}格式|(?:输出|回复|返回|回答|只用|格式为)\s*(?:纯|有效的?)?\s*(?:json|xml|csv|yaml)|^\/|^\x60{3}/i;
 export function readBrief(text){
   const lines=text.trimEnd().split(/\r?\n/u);
@@ -78,13 +79,45 @@ export function readBrief(text){
   }
   if(fence||start<0||start>0&&lines[start-1].trim())return;
   const block=lines.slice(start);
-  const fields=block.map(line=>/^【([^】]+)】[ \t]*([^\x00-\x1f\u202a-\u202e\u2066-\u2069]{1,160})$/u.exec(line));
+  const fields=block.map(line=>/^【(请你决定|建议|影响|受阻|下一步|结果|核验|文件)】[ \t]*([^\x00-\x1f\u202a-\u202e\u2066-\u2069]{1,160})$/u.exec(line));
   if(fields.some(f=>!f||!f[2].trim()))return;
   const keys=fields.map(f=>f[1]).join('/');
   const [headline,detail,impact]=fields.map(f=>f[2].trim());
   if(keys==='请你决定/建议/影响')return {type:'choice',headline,suggestion:detail,impact};
   if(keys==='受阻/下一步')return {type:'blocked',headline,next:detail};
   if(keys==='结果/核验')return {type:'result',headline,evidence:detail};
+  if(/^结果\/核验(?:\/文件){1,3}$/u.test(keys)){
+    return {type:'result',headline,evidence:detail,files:fields.slice(2).map(f=>f[2].trim())};
+  }
+}
+// No file contents, URLs or arbitrary UI paths. Check each component without
+// following links. Opening a file still goes through the native path policy.
+function inspectFile(root,path){
+  const parts=path.replace(/^\.[\\/]/u,'').split(/[\\/]/u);
+  if(parts.length>12||parts.some(s=>!s||/^[.~ ]|[:*?"<>|]|[. ]$|^(?:con|prn|aux|nul|com\d|lpt\d)(?:\.|$)/iu.test(s)))
+    return {path,status:'unsupported'};
+  let file=root;
+  try{
+    let stat;
+    for(const part of parts){
+      file=join(file,part);
+      stat=lstatSync(file);
+      if(stat.isSymbolicLink())return {path,status:'unsupported'};
+    }
+    if(!stat.isFile())return {path,status:'unsupported'};
+    return stat.size?{path,status:'present',size:stat.size}:{path,status:'empty'};
+  }catch(error){return {path,status:error.code==='ENOENT'?'missing':'unavailable'};}
+}
+
+function checkFiles(j){
+  if(!j.brief?.files)return !j.hasFiles;
+  let bound=false;
+  try{bound=same(j,workspace(j.root));}catch{ /* Folder moved. */ }
+  j.brief.checks=j.brief.files.map(path=>bound?inspectFile(j.root,path):{path,status:'unavailable'});
+  const ok=j.brief.checks.length>0&&j.brief.checks.every(file=>file.status==='present');
+  j.outcome=ok?'result':'unchecked';
+  j.reason=ok?'':'交付文件需要核对，暂不验收。';
+  return ok;
 }
 const needsInput=j=>j?.outcome==='choice'||j?.outcome==='blocked'||j?.outcome==='unchecked';
 
@@ -155,6 +188,8 @@ export function queue(dirs,{env=process.env,launch=spawn,find=executable,notify=
       ledger.save(row);
     }
     const job={...row,project:-1,restored:true,title:'历史任务 · '+row.id.slice(0,8),output:''};
+    // Paths stay in memory. Never turn a missing manifest into a passed check.
+    if(job.state==='review'&&job.hasFiles)job.outcome='unchecked';
     jobs.set(job.id,job);
     if(desktop&&!row.archived){
       try{if(same(row,workspace(row.root)))add(row.root);}catch{ /* missing directories stay unbound */ }
@@ -176,11 +211,23 @@ export function queue(dirs,{env=process.env,launch=spawn,find=executable,notify=
       plan.reason=panes.length?'优先空闲客户端':'同类验收样本不足，按可用顺序选择';
     return plan;
   }
+  function requireFiles(job){
+    if(!job.hasFiles)return;
+    // Never undo a human's previous assessment, even if the artifact has moved.
+    const current={...job,brief:{...job.brief}};
+    if(!checkFiles(current)){
+      if(job.state==='review'){
+        job.reason=current.reason;job.outcome='unchecked';job.brief=current.brief;save(job);
+      }
+      throw Error('交付文件需重新核对');
+    }
+  }
   // References are explicit snapshots. Check them again at submission and dequeue.
   function reference(id,project){
     const source=jobs.get(id),dir=projects[project];
     if(!Number.isInteger(project)||!dir||!source||!same(source,dir)||!visible(source)||
        needsInput(source)||!['accepted','review'].includes(source.state)||!source.output)throw Error('引用已失效');
+    requireFiles(source);
     return {id,text:source.output.slice(0,1600),clipped:!!source.clipped||source.output.length>1600};
   }
   function material(refs,project){
@@ -249,6 +296,12 @@ export function queue(dirs,{env=process.env,launch=spawn,find=executable,notify=
       if(j.state==='review'&&j.briefing&&!j.clipped){
         j.brief=readBrief(j.output);
         j.outcome=j.brief?.type;
+        j.hasFiles=!!j.brief?.files;
+        checkFiles(j);
+      }
+      if(j.state==='review'&&j.briefing&&!j.outcome&&/^\s*【[^】\n]*文件[^】\n]*】/mu.test(j.output)){
+        j.outcome='unchecked';
+        j.reason='文件清单不完整，请原工具重新列出交付文件。';
       }
       // A transport success or an incomplete answer is not a deliverable.
       if(j.state==='review'&&j.reviewer&&!j.outcome&&(j.expectBrief||j.clipped)){
@@ -398,6 +451,14 @@ export function queue(dirs,{env=process.env,launch=spawn,find=executable,notify=
       }
       save(old);return;
     }
+    if(action==='recheck'){
+      if(old.state!=='review'||!old.brief?.files||[...jobs.values()].some(j=>j.parent===id))
+        throw Error('请核对最新交付');
+      checkFiles(old);
+      old.inspection=(old.inspection||0)+1;
+      if(old.reviewer&&old.outcome==='result')old.reason='本次只检查文件，未重新发起独立验收。';
+      save(old);return;
+    }
     if(action==='stop')stop(old,'已请求停止，请核对实际进度');
     else if(action==='decide'&&old.state==='approval'&&old.requests[0].key===key&&typeof allow==='boolean'){
       const request=old.requests.shift();
@@ -405,6 +466,7 @@ export function queue(dirs,{env=process.env,launch=spawn,find=executable,notify=
       request.answer(allow);changed();
     }else if(['accept','revise'].includes(action)&&old.state==='review'&&!old.feedback&&!needsInput(old)){
       if([...jobs.values()].some(j=>j.parent===id))throw Error('请评价最新结果');
+      if(action==='accept')requireFiles(old);
       const dir=projects.find(p=>same(old,p));
       const updated=action==='accept'&&old.signals?.length?learn(profile(dir),old):undefined;
       const result={filed:false,feedback:action,state:action==='accept'?'accepted':'revise'};
@@ -429,7 +491,7 @@ export function queue(dirs,{env=process.env,launch=spawn,find=executable,notify=
           title:'相关工作区存在中断任务 · '+id.slice(0,8),project:projects.findIndex(p=>blocks(j,p))};
         const approval=j.requests?.[0];
         return {id,title,client,kind,state,reason,clipped,restored,created,task,permission,
-          ended:j.ended,outcome:j.outcome,superseded:parents.has(id),filed:j.filed,renewed:j.renewed,checkOf:j.checkOf,planning:j.planning,nickname:j.nickname,pinned:j.pinned,deferUntil:j.deferUntil,applied:j.applied,
+          ended:j.ended,outcome:j.outcome,hasFiles:j.hasFiles,inspection:j.inspection,superseded:parents.has(id),filed:j.filed,renewed:j.renewed,checkOf:j.checkOf,planning:j.planning,nickname:j.nickname,pinned:j.pinned,deferUntil:j.deferUntil,applied:j.applied,
           project:projects.findIndex(p=>same(j,p)),resumable:!locked(projects.find(p=>same(j,p)))&&!!j.session&&!parents.has(id)&&!live(j)&&state!=='queued',
           approval:approval&&{key:approval.key,label:approval.label}};
       })};
@@ -438,6 +500,7 @@ export function queue(dirs,{env=process.env,launch=spawn,find=executable,notify=
     const job=jobs.get(id);
     if(!job||!visible(job)||needsInput(job)||!job.output||!['review','accepted','revise'].includes(job.state)||
        !same(job,workspace(job.root)))throw Error('项目已变化，请核对结果');
+    requireFiles(job);
     return {root:job.root};
   }
   return {apply,snapshot,suggest,add,manager,diagnose,reference,resultRoot,brief:id=>jobs.get(id)?.brief,output:id=>jobs.get(id)?.output||'',close(){

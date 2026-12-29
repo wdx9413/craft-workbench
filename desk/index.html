@@ -93,7 +93,7 @@
     <small id="bookPath"></small>
     <label class="entry">怎么称呼它<input id="aliases" maxlength="160" placeholder="多个别名用逗号分隔"></label>
     <label class="entry">项目目标和当前进度<input id="goal" maxlength="800"></label>
-    <label class="entry">已确认的决定和约束<input id="decisions" maxlength="1200"></label>
+    <label class="entry">已确认的决定和约束<input id="decisions" maxlength="1200" placeholder="例如，周报默认仅在组内使用"></label>
     <label class="bar">开发完成后独立验收<select id="reviewer"><option value="">关闭</option></select></label>
     <p>只对这个项目中新建、确认执行的开发任务生效。选定工具会收到任务标题和最多 1600 字结果，额外执行一次只读验收，可能消耗额度。</p>
     <button class="primary" id="saveProject">保存项目档案</button>
@@ -115,6 +115,11 @@
   <div class="bar"><button id="refresh">重新检查</button><small>清单无法证明 Hook 实际生效</small></div>
   <section id="learning"></section>
   <h3>近七天</h3><div id="stats"></div>
+  <p id="insight"></p>
+  <details id="usage"><summary id="spent"></summary>
+    <p>仅在本机按天汇总摘要和完整对话的查看次数与估算用时，不记录按键、内容或任务名。离开窗口或连续 15 秒没有操作就停止计时。</p>
+    <button id="pauseMeter"></button><button id="clearMeter">清除查看统计</button>
+  </details>
   <p>只统计工作台内的操作。默认按文件夹分别统计，参与自动选择的客户端同类验收均满三项后，自动选择会优先参考首次通过率。</p>
   <p>本机保留任务编号、目录、会话关联、状态、你填写的工作名称、优先级和反馈记录。退出后正文不保留，客户端可能另存原生历史。</p>
 </dialog>

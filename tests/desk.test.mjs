@@ -934,3 +934,158 @@ test('cancelling an unsent answer returns its question to the queue even after r
   q.apply({...queued,id:randomUUID()});calls[2].child.finish();
   assert.equal(conversations(q.snapshot().jobs).find(g=>g.id===first.id).section,'current');
 });
+
+test('a distinctive profile phrase suggests one project without silently switching folders',async()=>{
+  const {projectHint}=await import('../desk/work.js');
+  const ps=[{inbox:true,card:{goal:'营销转化'}},{name:'一组',card:{goal:'减少门店重复核账',decisions:'核算销售差额'}},{name:'二组',card:{goal:'搭建营销转化报表'}}];
+  assert.equal(projectHint(ps,'帮我排查重复核账'),1);
+  assert.equal(projectHint(ps,'再查一下销售差额'),1);
+  assert.equal(projectHint(ps,'优化营销转化'),2);
+  assert.equal(projectHint(ps,'看看核账'),-1);
+  assert.equal(projectHint(ps,'解释重复核账和营销转化的关系'),-1);
+  assert.equal(projectHint(ps,'整理一下'),-1);
+  assert.equal(projectHint([{card:{goal:'Build AppStore metrics'}}],'check appstore again'),0);
+  assert.equal(projectHint([{card:{goal:'Build AppStore metrics'}}],'rebuild appstore2'),-1);
+});
+test('a project decision is editable and never silently truncated or duplicated',async()=>{
+  const {decisionDraft}=await import('../desk/work.js');
+  assert.equal(decisionDraft('保留原稿',' 本周仅组内使用\n按天汇总 '),'保留原稿；本周仅组内使用 按天汇总');
+  assert.equal(decisionDraft('本周仅组内使用；保留原稿','保留原稿'),'');
+  assert.equal(decisionDraft('x'.repeat(1199),'abc'),'');
+  assert.equal(decisionDraft('',' 按你建议的方向继续，先给我看草稿。'),'');
+  assert.equal(decisionDraft('归档；本月对内；下月再看','本月对内；下月再看'),'');
+  assert.equal(decisionDraft('','先写简报'),'先写简报');
+  assert.equal(decisionDraft('','  '),'');
+});
+test('foreground reading estimates group by day, exclude idle gaps and survive pause and expiration',async()=>{
+  const {readingMeter}=await import('../desk/work.js');
+  let time=new Date(2026,6,8,10).getTime(),raw;
+  const store={getItem:()=>raw,setItem:(k,data)=>{raw=data;}};
+  const get=()=>readingMeter(store,()=>time);
+  let m=get();
+  m.view('brief');time+=2000;m.pulse();time+=3000;m.view('full');time+=60000;m.stop();
+  assert.deepEqual(m.totals(),{brief:1,full:1,ms:20000,paused:false});
+  time+=3600000;m.pulse();time+=1000;m.stop();
+  m=get();assert.equal(m.totals().ms,21000);
+  m.pause(true);m.view('full');time+=5000;m.stop();
+  assert.deepEqual(get().totals(),{brief:1,full:1,ms:21000,paused:true});
+  time+=7*86400000;m.pause(false);
+  assert.deepEqual(m.totals(),{brief:0,full:0,ms:0,paused:false});
+  m.view('full');time+=1000;m.clear();assert.equal(get().totals().full,0);
+  raw='broken';assert.equal(get().totals().ms,0);
+  const disabled=readingMeter({getItem(){throw Error()},setItem(){throw Error()}},()=>time);
+  disabled.view('brief');disabled.stop();assert.equal(disabled.totals().brief,1);
+});
+test('repeat decisions count distinct tasks within the last week and exclude unrelated blocks',async()=>{
+  const {outcomes}=await import('../scripts/ledger.mjs');
+  const now=Date.now();
+  const rows=['choice','blocked','choice','choice'].map(outcome=>({task:'one',created:now,outcome}));
+  rows.push({task:'two',created:now,outcome:'choice'},{task:'two',created:now-9*86400000,outcome:'choice'});
+  assert.equal(outcomes(rows,now).repeatChoices,1);
+});
+const withFile=path=>delivered+'\n【文件】'+path;
+test('verify only declared project artifacts, require a nonempty file, recheck before accepting or referencing',async t=>{
+  const {writeFileSync}=await import('node:fs');
+  const {dirs,opts,calls,beforeRemove}=fixture(t);
+  const ledger=openLedger(join(dirs[2],'check-files'));
+  const q=queue([dirs[0]],{...opts,ledger});beforeRemove(()=>q.close());
+  const item={...job(0),briefing:true},path=join(dirs[0],'周报 初稿.md');
+  const state=()=>q.snapshot().jobs[0];
+  q.apply(item);calls[0].child.finish(withFile('周报 初稿.md'));
+  assert.equal(state().outcome,'unchecked');assert.equal(q.brief(item.id).checks[0].status,'missing');
+  const recheck=()=>q.apply({action:'recheck',id:item.id});
+  assert.throws(()=>q.apply({action:'accept',id:item.id}));assert.throws(()=>q.reference(item.id,0));
+  writeFileSync(path,'');recheck();assert.equal(q.brief(item.id).checks[0].status,'empty');
+  writeFileSync(path,'abc');recheck();
+  assert.deepEqual(q.brief(item.id).checks,[{path:'周报 初稿.md',status:'present',size:3}]);
+  assert.equal(state().outcome,'result');assert.equal(q.reference(item.id,0).id,item.id);
+  assert.doesNotMatch(JSON.stringify([q.snapshot(),ledger.rows()]),/周报 初稿/);
+  unlinkSync(path);
+  assert.throws(()=>q.reference(item.id,0));assert.throws(()=>q.apply({action:'accept',id:item.id}));
+  assert.equal(state().outcome,'unchecked');assert.equal(q.snapshot().stats.accepted,0);
+  writeFileSync(path,'abc');recheck();q.apply({action:'accept',id:item.id});
+  assert.throws(recheck);assert.equal(q.snapshot().stats.accepted,1);
+  unlinkSync(path);
+  assert.throws(()=>q.resultRoot(item.id));
+  assert.equal(state().state,'accepted');assert.equal(q.snapshot().stats.accepted,1);
+  assert.equal(calls.length,1);
+});
+test('unsafe paths, folders and links stay unverified, without invoking an independent tool',async t=>{
+  const {writeFileSync}=await import('node:fs');
+  const {dirs,opts,calls}=fixture(t);const q=queue(dirs,opts);t.after(()=>q.close());
+  configure(q,'project',{reviewer:'claude'},0,true);
+  const reviewRevision=q.snapshot().projects[0].card.revision;
+  const submit=()=>q.apply({...job(0),kind:'code',permission:'ask',briefing:true,reviewRevision});
+  writeFileSync(join(dirs[1],'note.md'),'private');writeFileSync(join(dirs[0],'ok.md'),'123');
+  symlinkSync(dirs[1],join(dirs[0],'redirect'),process.platform==='win32'?'junction':'dir');
+  for(const path of ['../b/note.md',join(dirs[1],'note.md'),'https://example.org/file','~/.ssh/key','//host/file','C:\\share\\name','a:stream','CON.txt','.git/config','part','redirect/note.md','missing.md','ok.md\n【文件】missing.md']){
+    submit();const n=calls.length;calls.at(-1).child.finish(withFile(path));
+    assert.equal(calls.length,n,path);assert.equal(q.snapshot().jobs.at(-1).outcome,'unchecked',path);
+  }
+  submit();const n=calls.length;calls.at(-1).child.finish(withFile('ok.md'));
+  assert.equal(calls.length,n+1);assert.equal(calls.at(-1).bin,'claude');calls.at(-1).child.finish(delivered);
+});
+
+test('a restart retains the verification requirement without retaining private filenames',async t=>{
+  const {dirs,opts,calls,beforeRemove}=fixture(t);
+  const home=join(dirs[2],'check-restart');
+  const {writeFileSync}=await import('node:fs');
+  const path=join(dirs[0],'private-report.md');
+  writeFileSync(path,'data');
+  let ledger=openLedger(home),q=queue([dirs[0]],{...opts,ledger});
+  beforeRemove(()=>q.close());
+  const a={...job(0),briefing:true};q.apply(a);
+  calls[0].child.finish(withFile('private-report.md'));
+  assert.equal(q.snapshot().jobs[0].outcome,'result');
+  q.close();unlinkSync(path);
+  ledger=openLedger(home);q=queue([dirs[0]],{...opts,ledger});
+  const restored=q.snapshot().jobs[0];
+  assert.doesNotMatch(JSON.stringify(ledger.rows()),/private-report/);
+  assert.equal(restored.outcome,'unchecked');assert.ok(restored.resumable);
+  for(const action of ['accept','recheck'])assert.throws(()=>q.apply({action,id:a.id}));
+  assert.equal(q.snapshot().stats.accepted,0);
+});
+test('paused or cleared time cannot be restored by another stale window',async()=>{
+  const {readingMeter}=await import('../desk/work.js');
+  let raw,now=100;
+  const store={getItem:()=>raw,setItem:(k,data)=>{raw=data;}};
+  const a=readingMeter(store,()=>now),b=readingMeter(store,()=>now);
+  b.view('full');now+=3000;a.pause(true);a.clear();b.stop();b.view('brief');
+  assert.deepEqual(a.totals(),{brief:0,full:0,ms:0,paused:true});
+  assert.deepEqual(readingMeter(store).totals(),a.totals());
+  a.pause(false);b.view('full');a.clear();now+=5000;b.stop();
+  assert.deepEqual(a.totals(),{brief:0,full:0,ms:0,paused:false});
+  const broken=readingMeter({getItem:()=>raw,setItem(){throw Error()}});
+  broken.pause(true);assert.equal(broken.sessionOnly(),true);
+  assert.equal(broken.totals().paused,true);
+});
+test('malformed file declarations cannot masquerade as completed work',async t=>{
+  const {dirs,calls,opts}=fixture(t);const q=queue(dirs,opts);t.after(()=>q.close());
+  const {readBrief}=await import('../scripts/desk.mjs');
+  for(const reply of ['【结果】已导出\n【核验/文件】缺失.pdf',withFile('a'.repeat(161)),
+    withFile(''),withFile('a\n【文件】b\n【文件】c\n【文件】d')]){
+    assert.equal(readBrief(reply),undefined);
+    const a={...job(0),briefing:true};q.apply(a);calls.at(-1).child.finish(reply);
+    assert.equal(q.snapshot().jobs.at(-1).outcome,'unchecked');
+    assert.throws(()=>q.apply({action:'accept',id:a.id}));assert.throws(()=>q.reference(a.id,0));
+  }
+  configure(q,'project',{reviewer:'claude'},0,true);
+  const reviewRevision=q.snapshot().projects[0].card.revision;
+  q.apply({...job(0),kind:'code',permission:'ask',briefing:true,reviewRevision});
+  const count=calls.length;
+  calls.at(-1).child.finish('【结果】已导出\n【核验/文件】缺失.pdf');
+  assert.equal(calls.length,count);
+});
+test('detect a changed folder and a file removed between presentation and acceptance',async t=>{
+  const {dirs,opts,calls}=fixture(t);const q=queue(dirs,opts);t.after(()=>q.close());
+  const {writeFileSync}=await import('node:fs');
+  const a={...job(0),briefing:true};
+  const file=join(dirs[0],'report.txt');
+  writeFileSync(file,'artifact');q.apply(a);calls[0].child.finish(withFile('./report.txt'));
+  assert.equal(q.resultRoot(a.id).root,dirs[0]);unlinkSync(file);
+  assert.throws(()=>q.apply({action:'accept',id:a.id}));
+  assert.equal(q.snapshot().jobs[0].outcome,'unchecked');
+  renameSync(dirs[0],dirs[0]+'-old');mkdirSync(dirs[0]);writeFileSync(file,'other');
+  q.apply({action:'recheck',id:a.id});assert.equal(q.brief(a.id).checks[0].status,'unavailable');
+  assert.equal(q.snapshot().stats.accepted,0);
+});
