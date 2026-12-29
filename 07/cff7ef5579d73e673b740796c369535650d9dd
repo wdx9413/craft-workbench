@@ -1,0 +1,23 @@
+README.md
+  s_3d9d8c0811abd1::t_907744afc8bb69 19,23-34,83
+tests/mode-pages.test.ts
+  s_3d9d8c0811abd1::t_9a7e72c7b103dd 153-154
+web/index.html
+  s_3d9d8c0811abd1::t_a1f3e294d3994b 2
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.10",
+  "base_commit_sha": "07cff7ef5579d73e673b740796c369535650d9dd",
+  "prompts": {},
+  "sessions": {
+    "s_3d9d8c0811abd1": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2bfb4-0e67-7352-8f1f-406a456adf08",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "weidongxuan <weidongxuan@didiglobal.com>"
+    }
+  }
+}
