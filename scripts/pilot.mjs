@@ -3,6 +3,7 @@
 import { spawnSync } from 'node:child_process';
 import { accessSync, constants, realpathSync, statSync, openSync, closeSync, fstatSync, readFileSync } from 'node:fs';
 import path from 'node:path';
+import { homedir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 
 const clients = ['codex', 'claude', 'agy'];
@@ -13,14 +14,28 @@ const clean = s => s.replace(/[\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/gu,
 function directory(s) {
   try { return path.isAbsolute(s) && realpathSync(s); } catch { return false; }
 }
-export function executable(name, env) {
-  for (const dir of (env.PATH || '').split(path.delimiter)) {
-    if (!path.isAbsolute(dir)) continue;
-    const file = path.join(dir,name);
+export function executable(name, env, platform=process.platform) {
+  const win=platform==='win32';
+  const home=env.HOME || env.USERPROFILE || homedir();
+  const dirs=[...(env.PATH||env.Path||'').split(path.delimiter),path.join(home,'.local','bin'),
+    ...(win?[path.join(home,'AppData','Roaming','npm'),path.join(home,'.antigravity','bin')]:
+      ['/opt/homebrew/bin','/usr/local/bin',path.join(home,'.antigravity','bin')])];
+  const candidates=[env['CRAFT_'+name.toUpperCase()+'_EXECUTABLE']];
+  for(const dir of dirs) {
+    if(!path.isAbsolute(dir))continue;
+    candidates.push(path.join(dir,win?name+'.exe':name));
+    if(win && name==='codex'){
+      const vendor='vendor/'+(process.arch==='arm64'?'aarch64':'x86_64')+'-pc-windows-msvc/bin/codex.exe';
+      const base=path.join(dir,'node_modules','@openai','codex');
+      candidates.push(path.join(base,vendor),path.join(base,'node_modules','@openai','codex-win32-'+process.arch,vendor));
+    }
+  }
+  for(const file of candidates){
+    if(!file || !path.isAbsolute(file) || (win && !/\.exe$/i.test(file)))continue;
     try {
       accessSync(file,constants.X_OK);
-      if (statSync(file).isFile()) return file;
-    } catch { /* unavailable */ }
+      if(statSync(file).isFile())return file;
+    } catch { /* try next trusted install location */ }
   }
 }
 
@@ -201,7 +216,7 @@ if (process.argv[1] && realpathSync(process.argv[1])===fileURLToPath(import.meta
   try {
     if (process.argv[2]==='desk') {
       const {start}=await import('./desk.mjs');
-      await start(process.argv.slice(3));
+      await start(process.argv.slice(3),{persistent:true});
     } else process.exitCode=run(process.argv.slice(2));
   }
   catch (error) { console.error(error.message); process.exitCode=1; }

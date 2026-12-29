@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import test from "node:test";
-import { createRequire } from "node:module";
+
 
 const root = path.resolve(import.meta.dirname, "..");
 
@@ -54,8 +54,9 @@ test("Tauri desktop keeps the Workbench sidecar and untrusted embedded pages in 
   assert.match(rust, /Craft API: /);
   assert.match(rust, /dist\/runtime\/app/);
   assert.doesNotMatch(rust, /\.\.\/\.\.\/\.\.\/craft/);
-  const artifact = JSON.parse(await readFile(createRequire(import.meta.url).resolve("craft/runtime-artifacts.json"), "utf8"));
-  for (const target of ["dist/core", "dist/capability", "dist/bin"]) {
-    assert.ok(artifact.runtime_copies.some((entry: { target: string }) => entry.target === target));
-  }
+  assert.equal(config.build.frontendDist, "../../desk");
+  assert.match(rust, /scripts\/desktop\.mjs/u);
+  assert.match(rust, /path != "\/api\/desk"/u);
+  assert.match(sidecar, /'native','ledger','hosts'/u);
+  assert.doesNotMatch(sidecar, /require\('craft|runtime-package/);
 });

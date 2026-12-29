@@ -127,6 +127,7 @@ test('local brief combines decisions with blocked panes and selects by reviewed 
   assert.match(plan().reason,/目录/);
   assert.throws(()=>f.invoke('status','--brief',file),/过期/);
   chmodSync(file,0o644);
-  assert.throws(()=>f.invoke('status','--brief',file),/私有/);
+  if(process.getuid)assert.throws(()=>f.invoke('status','--brief',file),/私有/);
+  else assert.doesNotThrow(()=>f.invoke('status','--brief',file));
   assert.deepEqual(f.calls,[]);
 });

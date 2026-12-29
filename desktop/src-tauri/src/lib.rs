@@ -96,6 +96,7 @@ mod window_identity_tests {
 #[tauri::command]
 async fn workbench_request(window: tauri::WebviewWindow, state: tauri::State<'_, RuntimeState>, method: String, path: String, body: String) -> Result<WorkbenchResponse, String> {
     require_main(&window)?;
+    if method != "POST" || path != "/api/desk" { return Err("Unsupported Pilot action".into()); }
     let (port, token) = {
         let backend = state.backend.lock().map_err(|_| "Runtime lock unavailable")?;
         let backend = backend.as_ref().ok_or("Runtime unavailable")?;
@@ -131,7 +132,7 @@ fn runtime_paths(app: &AppHandle) -> Result<(PathBuf, PathBuf, bool), String> {
         } else {
             "node"
         }),
-        root.join("dist/core/cli.js"),
+        root.join("scripts/desktop.mjs"),
         false,
     ))
 }
@@ -150,7 +151,7 @@ fn start_workbench(app: &AppHandle) -> Result<(Child, Url), String> {
     // The Node runtime resolves an explicit environment, settings, then ~/.craft_data.
     if typescript { command.arg("--experimental-strip-types"); }
     let cli_argument = cli.to_string_lossy().replace('\\', "/");
-    let mut child = command.arg(cli_argument).args(["serve", "--port", "0", "--parent-stdin"])
+    let mut child = command.env_remove("NODE_OPTIONS").env_remove("NODE_PATH").arg(cli_argument)
         .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()
         .map_err(|error| format!("无法启动 Craft 本地运行时：{error}"))?;
     let stdout = child.stdout.take().ok_or("Craft 本地运行时未提供启动输出")?;
@@ -391,8 +392,8 @@ pub fn run() {
             // Opt-in CDP for automated acceptance. A release launch opens no
             // debugging port; only CRAFT_WORKBENCH_DEVTOOLS=1 exposes one on
             // loopback so Playwright/agent-desktop can drive the shipped build.
-            let debug_args = if std::env::var("CRAFT_WORKBENCH_DEVTOOLS").as_deref() == Ok("1") {
-                "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --remote-debugging-port=9333 --remote-debugging-address=127.0.0.1"
+            let debug_args = if cfg!(debug_assertions) && std::env::var("CRAFT_WORKBENCH_DEVTOOLS").as_deref() == Ok("1") {
+                "--remote-debugging-port=9333 --remote-debugging-address=127.0.0.1"
             } else {
                 ""
             };

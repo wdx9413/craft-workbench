@@ -4,15 +4,15 @@
   "version": "0.18.5",
   "identifier": "dev.craft.workbench",
   "build": {
-    "beforeBuildCommand": "pnpm run prepare-sidecar",
-    "beforeDevCommand": "pnpm run prepare-sidecar",
-    "frontendDist": "../../web"
+    "beforeBuildCommand": "node scripts/prepare-sidecar.mjs",
+    "beforeDevCommand": "node scripts/prepare-sidecar.mjs",
+    "frontendDist": "../../desk"
   },
   "app": {
     "withGlobalTauri": true,
     "windows": [],
     "security": {
-      "csp": "default-src 'self' http://127.0.0.1:*; connect-src 'self' ipc: http://ipc.localhost http://127.0.0.1:*; img-src 'self' data: http://127.0.0.1:*; style-src 'self' 'unsafe-inline' http://127.0.0.1:*; script-src 'self' http://127.0.0.1:*"
+      "csp": "default-src 'self'; connect-src 'self' ipc: http://ipc.localhost; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self'"
     }
   },
   "bundle": {

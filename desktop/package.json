@@ -6,9 +6,9 @@
   "scripts": {
     "prepare-sidecar": "node scripts/prepare-sidecar.mjs",
     "version-manager": "node scripts/fixed-version-manager-cli.mjs",
-    "dev": "pnpm run prepare-sidecar && tauri dev",
-    "build": "pnpm run prepare-sidecar && tauri build",
-    "build:pilot": "pnpm run prepare-sidecar && tauri build --config src-tauri/tauri.pilot.json"
+    "dev": "tauri dev",
+    "build": "tauri build",
+    "build:pilot": "tauri build --config src-tauri/tauri.pilot.json"
   },
   "devDependencies": {
     "@tauri-apps/cli": "^2.0.0"

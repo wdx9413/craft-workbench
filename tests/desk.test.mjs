@@ -20,7 +20,28 @@ function fixture(t){
       const child=new EventEmitter();
       child.stdout=new PassThrough();child.stdin=new PassThrough();
       child.kill=()=>{child.stopped=true;};
-      child.finish=(text='complete',code=0)=>{child.stdout.write(text);child.emit('close',code);};
+      child.lines=[];
+      child.stdin.on('data',s=>child.lines.push(JSON.parse(s)));
+      child.receive=m=>child.stdout.write(JSON.stringify(m)+'\n');
+      child.begin=()=>{
+        child.receive({id:1,result:{}});
+        child.receive({id:2,result:{thread:{id:'thread',ephemeral:false},cwd:options.cwd,sandbox:{type:'readOnly'},approvalPolicy:'never'}});
+        child.receive({id:3,result:{turn:{id:'turn'}}});
+      };
+      child.finish=(text='complete',code=0)=>{
+        if(!code&&!child.stopped){
+          if(bin==='codex'){
+            child.begin();
+            child.receive({method:'item/agentMessage/delta',params:{threadId:'thread',turnId:'turn',delta:text}});
+            child.receive({method:'turn/completed',params:{threadId:'thread',turn:{id:'turn',status:'completed'}}});
+          }else if(bin==='claude'){
+            child.receive({type:'control_response',response:{request_id:child.lines[0].request_id,subtype:'success'}});
+            child.receive({type:'system',subtype:'init',session_id:'session',cwd:options.cwd,permissionMode:'dontAsk'});
+            child.receive({type:'result',subtype:'success',result:text,session_id:'session'});
+          }
+        }
+        child.emit('close',code);
+      };
       calls.push({bin,args,options,child});
       return child;
     }};
@@ -33,11 +54,12 @@ test('one operation per click, isolated roots run in parallel, same checkout wai
   const a=job(3),b=job(4,'claude'),c=job(1,'agy'),d=job(2);
   q.apply(a);assert.throws(()=>q.apply(a));q.apply(b);q.apply(c);q.apply(d);
   assert.deepEqual(calls.map(c=>c.bin),['codex','agy']);
-  assert.ok(calls[0].args.includes('read-only'));assert.ok(calls[1].args.includes('plan'));
-  assert.equal(calls[0].options.env.SC_TASK_ID,undefined);
+  calls[0].child.begin();
+  assert.equal(calls[0].child.lines.find(x=>x.method==='thread/start').params.sandbox,'read-only');assert.ok(calls[1].args.includes('--sandbox'));
+  assert.equal(calls[0].options.env.SC_TASK_ID,a.id);
   assert.equal(calls[0].options.env.CODEX_THREAD_ID,undefined);
-  assert.deepEqual(calls[0].options.env,{PWD:dirs[3]});
-  assert.equal(calls[0].child.stdin.read().toString(),a.text+'\n');
+  assert.deepEqual(calls[0].options.env,{PWD:dirs[3],SC_TASK_ID:a.id});
+  assert.equal(calls[0].child.lines.at(-1).params.input[0].text,a.text);
   assert.equal(calls[0].args.includes(a.text),false);
   assert.equal(calls[0].options.shell,false);
   q.apply({...d,action:'stop'});q.apply({...a,action:'stop'});
@@ -56,7 +78,7 @@ test('reject bad input, exhausted clients and replaced directories',t=>{
   const q=queue(dirs,opts);t.after(()=>q.close());
   for(const item of [job(90),job(0,'agy'),job(0,'other'),{...job(0),text:'x'.repeat(6001)}])
     assert.throws(()=>q.apply(item));
-  rmSync(dirs[2],{recursive:true});symlinkSync(dirs[1],dirs[2]);
+  rmSync(dirs[2],{recursive:true});symlinkSync(dirs[1],dirs[2],process.platform==='win32'?'junction':'dir');
   q.apply(job(2));assert.equal(calls.length,0);assert.equal(q.snapshot().jobs[0].state,'failed');
 });
 test('local HTTP requires both matching origin and secret, no output on polling',async t=>{

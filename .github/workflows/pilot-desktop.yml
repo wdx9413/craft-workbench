@@ -1,0 +1,42 @@
+name: Pilot desktop
+on:
+  workflow_dispatch:
+  push:
+    branches: ['feat/csc-*-native-pilot']
+permissions:
+  contents: read
+jobs:
+  package:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            platform: windows
+            format: nsis
+            artifact: 'desktop/src-tauri/target/release/bundle/nsis/*-setup.exe'
+          - os: macos-latest
+            platform: macos
+            format: dmg
+            artifact: 'desktop/src-tauri/target/release/bundle/dmg/*.dmg'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: npm --prefix desktop install --no-save --no-package-lock --ignore-scripts --registry=https://registry.npmjs.org @tauri-apps/cli@2.11.5
+      - run: npm run test:desk
+      - run: node --test tests/tauri-desktop-contract.test.ts
+      - run: node desktop/scripts/prepare-sidecar.mjs
+      - run: cargo test --locked --release --manifest-path desktop/src-tauri/Cargo.toml
+      - run: npm --prefix desktop run build -- --bundles ${{ matrix.format }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Craft-Workbench-${{ matrix.platform }}
+          path: ${{ matrix.artifact }}
+          if-no-files-found: error
+          retention-days: 7

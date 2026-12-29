@@ -1,101 +1,158 @@
-// Explicit, local CLI surface. Never route a Craft task through a different executor.
 import {createServer} from 'node:http';
-import {randomBytes} from 'node:crypto';
-import {spawn} from 'node:child_process';
+import {randomBytes,randomUUID} from 'node:crypto';
+import {spawn,execFile} from 'node:child_process';
 import {readFileSync,realpathSync,statSync,existsSync} from 'node:fs';
-import {basename,dirname,join,sep} from 'node:path';
+import {basename,dirname,join,sep,isAbsolute} from 'node:path';
+import {homedir} from 'node:os';
 import {executable,brief,decide} from './pilot.mjs';
+import {childEnvironment,hostManager,hosts} from './hosts.mjs';
+import {argumentsFor,conversation,validSession} from './native.mjs';
+import {openLedger,outcomes} from './ledger.mjs';
 
-const commands={
-  codex:['exec','--sandbox','read-only','--ephemeral','-'],
-  claude:['-p','--permission-mode','dontAsk','--tools','Read,Grep,Glob','--disallowedTools','mcp__*','--no-session-persistence','--max-turns','10'],
-  agy:['--mode','plan','--sandbox','--disable-slash-commands','--print']
-};
-const live=j=>['running','stopping'].includes(j.state);
+const live=j=>['running','approval','stopping'].includes(j.state);
 const clean=s=>s.replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/gu,'');
 function workspace(dir){
   const root=realpathSync(dir);
-  if(!statSync(root).isDirectory() || root===dirname(root)) throw Error('请指定项目目录');
-  let cursor=root;
-  while(cursor!==dirname(cursor)){
-    if(existsSync(join(cursor,'.git'))) return {root,lock:cursor};
-    cursor=dirname(cursor);
+  const stat=statSync(root,{bigint:true});
+  if(!stat.isDirectory() || root===dirname(root))throw Error('请指定项目目录');
+  let lock=root;
+  for(let p=root;p!==dirname(p);p=dirname(p)){
+    if(existsSync(join(p,'.git'))){lock=p;break;}
   }
-  return {root,lock:root};
+  return {root,lock,device:String(stat.dev),inode:String(stat.ino)};
+}
+function same(a,b){
+  return a.root===b.root && a.inode===b.inode && a.device===b.device;
 }
 function overlaps(a,b){
   const x=a.toLowerCase()+sep,y=b.toLowerCase()+sep;
   return x.startsWith(y)||y.startsWith(x);
 }
+function terminate(child,force){
+  try{
+    if(process.platform==='win32' && child.pid){
+      execFile(join(process.env.SystemRoot,'System32','taskkill.exe'),
+        ['/PID',String(child.pid),'/T','/F'],{windowsHide:true},err=>{if(err)child.kill();});
+    }else if(child.pid)process.kill(-child.pid,force?'SIGKILL':'SIGTERM');
+    else child.kill();
+  }catch{ /* wait for close, never release a running workspace */ }
+}
 
-export function queue(dirs,{env=process.env,launch=spawn,find=executable,notify=()=>{},timeout=900000}={}){
-  if(!dirs.length || dirs.length>12) throw Error('可指定 1 至 12 个工作区');
+export function queue(dirs,{env=process.env,launch=spawn,find=executable,notify=()=>{},timeout=900000,ledger,desktop=false}={}){
+  if(dirs.length>12 || (!desktop&&!dirs.length))throw Error('可指定 1 至 12 个工作区');
   const projects=dirs.map(workspace);
-  const bins=Object.fromEntries(Object.keys(commands).map(c=>[c,find(c,env)]));
-  const excluded=(env.CRAFT_PILOT_EXHAUSTED||'').split(',').map(s=>s.trim()).filter(Boolean);
-  const clients=Object.keys(bins).filter(c=>bins[c]&&!excluded.includes(c));
-  if(!clients.length) throw Error('没有可用客户端');
+  const bins=Object.fromEntries(hosts.map(c=>[c,find(c,env)]));
+  const excluded=(env.CRAFT_PILOT_EXHAUSTED||'').split(',').map(s=>s.trim());
+  const clients=hosts.filter(c=>bins[c]&&!excluded.includes(c));
   const jobs=new Map();
-  let rev=0;
-  function changed(){notify(++rev);}
+  let rev=0,closing=false;
+  const changed=()=>notify(++rev);
+  function add(dir){
+    if(typeof dir!=='string'||!isAbsolute(dir))throw Error('需要项目绝对路径');
+    const entry=workspace(dir);
+    const index=projects.findIndex(p=>same(p,entry));
+    if(index!==-1)return index;
+    if(projects.length>=12)throw Error('本次工作区数量已达上限');
+    projects.push(entry);changed();return projects.length-1;
+  }
+  for(const row of ledger?.rows()||[]){
+    const interrupted=live(row)||row.state==='queued';
+    if(interrupted){row.state='unknown';ledger.save(row);}
+    const job={...row,project:-1,restored:true,title:'历史任务 · '+row.id.slice(0,8),output:''};
+    jobs.set(job.id,job);
+    if(desktop&&!row.archived){
+      try{if(same(row,workspace(row.root)))add(row.root);}catch{ /* missing directories stay unbound */ }
+    }
+  }
+  function visible(j){return !j.archived&&projects.some(p=>same(j,p));}
+  const stats=()=>outcomes([...jobs.values()].filter(j=>projects.some(p=>same(j,p))));
   function suggest(kind,agent){
-    if(!['code','review','research','writing'].includes(kind)) throw Error('任务类型无效');
-    let routing;
-    try {routing=brief(env.CRAFT_PILOT_BRIEF).routing;} catch { /* no usable history */ }
+    if(!['code','review','research','writing'].includes(kind))throw Error('任务类型无效');
+    let routing=stats().routing;
+    try{routing=brief(env.CRAFT_PILOT_BRIEF).routing||routing;}catch{ /* optional private brief */ }
     const panes=[...jobs.values()].filter(live).map(j=>({client:j.client,status:'working'}));
     const plan=decide({command:'new',kind,routing,agent},panes,clients,env.CRAFT_PILOT_AGENT);
     if(!agent&&!env.CRAFT_PILOT_AGENT&&plan.reason.startsWith('目录'))
-      plan.reason=panes.length?'优先使用当前工作台中较空闲的客户端':'暂无足够的同类验收样本，按可用顺序选择';
+      plan.reason=panes.length?'优先空闲客户端':'同类验收样本不足，按可用顺序选择';
     return plan;
   }
-  function stop(job,reason){
-    if(job.state==='queued'){job.state='cancelled';job.text='';changed();return;}
-    if(job.state!=='running')return;
-    job.state='stopping';job.reason=reason;changed();
-    const signal=name=>{
-      try {
-        if(process.platform!=='win32' && job.child.pid) process.kill(-job.child.pid,name);
-        else job.child.kill(name);
-      } catch { /* wait for close before releasing the project */ }
-    };
-    signal('SIGTERM');
-    job.force=setTimeout(()=>signal('SIGKILL'),3000);
+  const save=j=>{ledger?.save(j);changed();};
+  function stop(j,reason){
+    if(j.state==='queued'){j.state='cancelled';j.text='';save(j);return;}
+    if(!live(j)||j.state==='stopping')return;
+    j.state='stopping';j.reason=reason;j.requests=[];changed();
+    terminate(j.child,false);
+    j.force=setTimeout(()=>terminate(j.child,true),1500);
   }
   function execute(j){
-    j.state='running';
-    const childEnv={...env};
-    // Never inherit another repository's Git location, task, session or handoff lease.
-    for(const key of Object.keys(childEnv)){
-      if(/^(?:GIT_(?:DIR|WORK_TREE|INDEX_FILE|COMMON_DIR|OBJECT_DIRECTORY|ALTERNATE_OBJECT_DIRECTORIES|PREFIX|CEILING_DIRECTORIES|CONFIG(?:_.*)?)|SC_(?:TASK_ID|SESSION_ID|HANDOFF_FILE|WORKTREE|PROJECT_ROOT)|CODEX_THREAD_ID|CLAUDE_CODE_SESSION_ID|CRAFT_CTX_PROJECT_BINDING|CRAFT_PILOT_BRIEF)$/i.test(key)) delete childEnv[key];
-    }
-    childEnv.PWD=projects[j.project].root;
     const dir=projects[j.project];
     let child;
-    try {
-      const current=workspace(dir.root);
-      if(current.root!==dir.root||current.lock!==dir.lock)throw Error();
-      child=j.child=launch(bins[j.client],commands[j.client],{cwd:dir.root,env:childEnv,
-        detached:process.platform!=='win32',shell:false,stdio:['pipe','pipe','ignore']});
-    } catch {j.state='failed';j.reason='启动失败，请检查工作区和客户端';j.text='';return;}
-    j.timer=setTimeout(()=>stop(j,'已超时，请核对客户端状态'),timeout);
+    try{
+      const now=workspace(dir.root);
+      if(!same(dir,now)||dir.lock!==now.lock)throw Error();
+      j.state='running';save(j);
+      const envChild=childEnvironment(env,dir.root);
+      envChild.SC_TASK_ID=j.task;
+      child=j.child=launch(bins[j.client],argumentsFor(j),{cwd:dir.root,env:envChild,
+        detached:process.platform!=='win32',windowsHide:true,shell:false,stdio:['pipe','pipe','ignore']});
+    }catch{
+      j.state='failed';j.reason='启动失败，请检查工作区和客户端';j.text='';save(j);return;
+    }
+    let complete=false,buffer='';
+    const abort=reason=>{if(!complete&&j.state!=='stopping'){j.error=true;stop(j,reason);}};
+    j.timer=setTimeout(()=>stop(j,'已超时，请核对原生会话'),timeout);
+    child.on('error',()=>abort('客户端启动或连接失败'));
+    child.stdin.on('error',()=>abort('未确认接收，请核对原生会话'));
     child.stdout.setEncoding('utf8');
-    child.stdout.on('data',part=>{
-      if(j.output.length<32000)j.output+=clean(part).slice(0,32000-j.output.length);
-      if(j.output.length>=32000) j.clipped=true;
-    });
-    child.on('error',()=>{j.reason='无法确认客户端运行状态';});
-    child.stdin.on('error',()=>{j.reason='客户端未确认接收，请勿直接重试';});
-    child.on('close',code=>{
+    child.stdout.on('error',()=>abort('客户端输出中断'));
+    child.on('close',()=>{
       clearTimeout(j.timer);clearTimeout(j.force);
-      j.state=j.state==='stopping'?'cancelled':code===0&&j.output.trim()&&!j.reason?'review':'failed';
-      if(j.state==='failed')j.reason ||= '未收到完整结果，请在原客户端核对';
-      delete j.child;delete j.timer;delete j.force;
-      pump();
+      if(j.state==='stopping')j.state=j.error?'failed':'cancelled';
+      else if(complete&&j.output.trim())j.state='review';
+      else {j.state='failed';j.reason='未收到完整结果，请核对登录状态、权限和原生会话';}
+      j.ended=Date.now();
+      delete j.child;delete j.timer;delete j.force;j.requests=[];
+      save(j);pump();
+      if(closing&&![...jobs.values()].some(live))ledger?.close();
     });
-    child.stdin.end(j.text+'\n');
+    const receive=conversation({...j,cwd:dir.root},{
+      write:m=>child.stdin.write(JSON.stringify(m)+'\n'),
+      session:id=>{j.session=id;save(j);},
+      hooks:report=>{j.hooks=report;changed();},
+      text:s=>{
+        const part=clean(s);
+        if(j.output.length+part.length>32000)j.clipped=true;
+        j.output+=part.slice(0,32000-j.output.length);changed();
+      },
+      ask:(label,answer)=>{
+        if(j.requests.length>=10)throw Error();
+        j.requests.push({key:randomUUID(),label:clean(label),answer});
+        j.state='approval';j.decisions++;save(j);
+      },
+      done:()=>{
+        if(j.requests.length)throw Error();
+        complete=true;clearTimeout(j.timer);
+        child.stdin.end();
+        j.force=setTimeout(()=>terminate(child,true),1500);
+      }
+    });
     j.text='';
+    child.stdout.on('data',part=>{
+      if(complete||j.state==='stopping')return;
+      try{
+        buffer+=part;
+        let n;
+        while((n=buffer.indexOf('\n'))!==-1){
+          const line=buffer.slice(0,n);buffer=buffer.slice(n+1);
+          if(line.trim())receive(JSON.parse(line));
+          if(complete)return;
+        }
+        if(buffer.length>8*1024*1024)throw Error();
+      }catch{abort('原生客户端拒绝请求或返回异常，请检查权限和会话');}
+    });
   }
   function pump(){
+    if(closing)return;
     const active=[...jobs.values()].filter(live);
     for(const j of jobs.values()){
       if(active.length>=2)break;
@@ -105,70 +162,110 @@ export function queue(dirs,{env=process.env,launch=spawn,find=executable,notify=
     }
     changed();
   }
-  function apply({action,id,project,client,kind,text}){
-    if(typeof id!=='string'||!/^[a-f0-9-]{36}$/.test(id))throw Error('请求编号无效');
+  function apply({action,id,project,client,kind,text,parent,permission='read',key,allow}){
+    if(closing || typeof id!=='string'||!/^[a-f0-9-]{36}$/.test(id))throw Error('请求编号无效');
     const old=jobs.get(id);
+    if(parent!=null&&(typeof parent!=='string'||!parent))throw Error('请确认原任务');
     if(action==='submit'){
       if(old)throw Error('已接收过此编号，请核对任务');
-      if(jobs.size>=100)throw Error('已达本次工作台上限，请核对结果后重开');
-      if(!Number.isInteger(project)||!projects[project]||!clients.includes(client)||
-         typeof text!=='string'||!text.trim()||text.length>6000||clean(text)!==text)throw Error('请检查项目、客户端和输入');
-      suggest(kind,client);
-      jobs.set(id,{id,project,client,kind,text,title:text.trim().slice(0,96),output:'',state:'queued'});
-      pump();
-    }else if(old&&action==='stop')stop(old,'已请求停止，请核对实际进度');
-    else if(old&&action==='archive'&&!live(old)&&old.state!=='queued'){
-      jobs.set(id,{id,state:'archived'});changed();
+      if([...jobs.values()].filter(visible).length>=100)throw Error('请先归档已结束的任务');
+      const dir=projects[project];
+      if(!Number.isInteger(project)||!dir||!['read','ask'].includes(permission)||
+         typeof text!=='string'||!text.trim()||text.length>6000||clean(text)!==text)throw Error('请检查项目、权限和输入');
+      const prev=parent?jobs.get(parent):null;
+      if(parent && (!prev || !visible(prev)||!same(prev,dir)||!validSession(prev.session)||client!==prev.client||
+        !['review','accepted','revise','failed','unknown','cancelled'].includes(prev.state)||
+        [...jobs.values()].some(x=>x.parent===parent)))throw Error('请从原会话的最新结果接续');
+      if(client!==undefined && !clients.includes(client))throw Error('指定的客户端不可用');
+      const plan=suggest(kind,client);
+      const j={id,parent,task:prev?.task||id,session:prev?.session,project,client:plan.client,kind,permission,
+        ...dir,text,title:text.trim().slice(0,96),output:'',state:'queued',requests:[],decisions:0,created:Date.now()};
+      save(j);jobs.set(id,j);pump();return;
+    }
+    if(!old||!visible(old))throw Error('找不到任务');
+    if(action==='stop')stop(old,'已请求停止，请核对实际进度');
+    else if(action==='decide'&&old.state==='approval'&&old.requests[0].key===key&&typeof allow==='boolean'){
+      const request=old.requests.shift();
+      old.state=old.requests.length?'approval':'running';
+      request.answer(allow);changed();
+    }else if(['accept','revise'].includes(action)&&old.state==='review'&&!old.feedback){
+      old.feedback=action;old.state=action==='accept'?'accepted':'revise';save(old);
+    }else if(action==='archive'&&!live(old)&&old.state!=='queued'){
+      old.archived=true;old.title='';old.output='';save(old);
     }else throw Error('任务状态已变化');
   }
   function snapshot(){
-    return {rev,clients,projects:projects.map(({root})=>({name:clean(basename(root)),path:clean(root)})),
-      jobs:[...jobs.values()].filter(j=>j.state!=='archived').map(({id,title,project,client,kind,state,reason,clipped})=>
-        ({id,title,project,client,kind,state,reason,clipped}))};
+    const parents=new Set([...jobs.values()].map(j=>j.parent));
+    return {rev,clients,stats:stats(),projects:projects.map(({root})=>({name:clean(basename(root)),path:clean(root)})),
+      jobs:[...jobs.values()].filter(visible).sort((a,b)=>a.created-b.created).map(j=>{
+        const {id,title,client,kind,state,reason,clipped,restored,created,task,permission}=j;
+        const approval=j.requests?.[0];
+        return {id,title,client,kind,state,reason,clipped,restored,created,task,permission,hooks:j.hooks,
+          project:projects.findIndex(p=>same(j,p)),resumable:!!j.session&&!parents.has(id)&&!live(j)&&state!=='queued',
+          approval:approval&&{key:approval.key,label:approval.label}};
+      })};
   }
-  return {apply,snapshot,suggest,output:id=>jobs.get(id)?.output||'',close(){
-    for(const job of jobs.values())if(job.state==='queued')stop(job);
-    for(const job of jobs.values())if(live(job))stop(job,'工作台关闭');
+  return {apply,snapshot,suggest,add,manager:hostManager(bins,env),output:id=>jobs.get(id)?.output||'',close(){
+    if(closing)return;
+    closing=true;
+    for(const job of jobs.values())if(live(job)||job.state==='queued')stop(job,'工作台关闭');
+    if(![...jobs.values()].some(live))ledger?.close();
   }};
 }
 
 export async function start(dirs,options={}){
-  const token=randomBytes(32).toString('hex');
-  const tasks=queue(dirs.length?dirs:[process.cwd()],options);
-  const assets=new Map(['index.html','desk.js','desk.css'].map(name=>[name,readFileSync(new URL('../desk/'+name,import.meta.url))]));
-  let origin;
+  const desktop=!!options.desktop;
+  const token=randomBytes(32).toString('base64url');
+  const ledger=options.persistent?openLedger(join(process.env.CRAFT_DATA_DIR||join(homedir(),'.craft_data'),
+    desktop?'pilot-desktop':'pilot-web')):null;
+  let tasks;
+  try{tasks=queue(dirs.length||desktop?dirs:[process.cwd()],{...options,ledger});}
+  catch(e){ledger?.close();throw e;}
+  const assets=desktop?new Map():new Map(['index.html','desk.js','desk.css'].map(name=>[name,readFileSync(new URL('../desk/'+name,import.meta.url))]));
+  let origin,install;
   const server=createServer(async(req,res)=>{
     res.setHeader('Cache-Control','no-store');
     res.setHeader('X-Content-Type-Options','nosniff');
     res.setHeader('Referrer-Policy','no-referrer');
     res.setHeader('Content-Security-Policy',"default-src 'self'; frame-ancestors 'none'; object-src 'none'; base-uri 'none'; form-action 'none'");
-    const json=(data,status=200)=>{res.writeHead(status,{'Content-Type':'application/json'});res.end(JSON.stringify(data));};
+    function json(data,status=200){
+      const body=JSON.stringify(data);
+      res.writeHead(status,{'Content-Type':'application/json','Content-Length':Buffer.byteLength(body)});res.end(body);
+    }
     if(!origin||'http://'+req.headers.host!==origin)return json({},403);
     const key=req.url==='/'?'index.html':req.url.slice(1);
-    if(req.method==='GET'&&assets.has(key)){
+    if(!desktop&&req.method==='GET'&&assets.has(key)){
       res.writeHead(200,{'Content-Type':({'index.html':'text/html','desk.js':'text/javascript','desk.css':'text/css'})[key]+';charset=utf-8'});
       return res.end(assets.get(key));
     }
-    if(req.method!=='POST'||key!=='desk'||req.headers.origin!==origin||
+    if(req.method!=='POST'||key!==(desktop?'api/desk':'desk')||req.headers.origin!==(desktop?undefined:origin)||
        req.headers.authorization!=='Bearer '+token||req.headers['content-type']!=='application/json')return json({},403);
     try{
       let body='';
       req.setEncoding('utf8');
       for await(const chunk of req){body+=chunk;if(body.length>32000)return json({},413);}
-      const request=JSON.parse(body);
-      if(request.action==='suggest')return json(tasks.suggest(request.kind));
-      if(request.action==='output')return json({text:tasks.output(request.id)});
-      if(request.action!=='status')tasks.apply(request);
+      const r=JSON.parse(body);
+      if(r.action==='suggest')return json(tasks.suggest(r.kind));
+      if(r.action==='output')return json({text:tasks.output(r.id)});
+      if(r.action==='hosts')return json({hosts:await tasks.manager.status(),install});
+      if(r.action==='install'){
+        if(r.confirm!==true||!hosts.includes(r.client)||install?.state==='busy')return json({},400);
+        install={client:r.client,state:'busy'};
+        tasks.manager.install(r.client,r.names).then(()=>install.state='ready',()=>install.state='failed');
+        return json(install);
+      }
+      if(r.action==='add'&&desktop)return json({project:tasks.add(r.path),...tasks.snapshot()});
+      if(r.action!=='status')tasks.apply(r);
       const snapshot=tasks.snapshot();
-      return json(request.action==='status'&&request.rev===snapshot.rev?{rev:snapshot.rev}:snapshot);
+      return json(r.action==='status'&&r.rev===snapshot.rev?{rev:snapshot.rev}:snapshot);
     }catch{return json({error:'请求未完成，请核对任务状态、客户端和输入。'},400);}
   });
   await new Promise((resolve,reject)=>server.once('error',reject).listen(0,'127.0.0.1',resolve));
   origin='http://127.0.0.1:'+server.address().port;
-  const url=origin+'/#'+token;
+  const url=origin+'/#'+(desktop?'token=':'')+token;
   const close=()=>{server.close();tasks.close();};
   if(!options.quiet){
-    console.log('领航员 · 仅本机使用，请勿转发链接\n'+url+'\n按 Ctrl+C 停止后台任务并关闭服务。');
+    console.log(desktop?'Craft API: '+url:'领航员 · 仅本机使用，请勿转发链接\n'+url+'\n按 Ctrl+C 停止后台任务并关闭服务。');
     process.once('SIGINT',close);process.once('SIGTERM',close);
   }
   return {url,close};
