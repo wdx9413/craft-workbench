@@ -1,6 +1,6 @@
 import {randomUUID} from 'node:crypto';
 
-export const EFFORT_LEVELS=['low','medium','high','xhigh'];
+export const EFFORT_LEVELS=['low','medium','high','xhigh','max','ultra','persistent'];
 const SAFE_MODEL=/^[a-zA-Z0-9][a-zA-Z0-9._:/-]{0,79}$/;
 
 function modelArg(client,model){

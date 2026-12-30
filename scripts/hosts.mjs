@@ -1,9 +1,10 @@
 import {execFile,spawn} from 'node:child_process';
 import {promisify} from 'node:util';
-import {mkdtempSync,rmSync} from 'node:fs';
-import {tmpdir} from 'node:os';
+import {mkdtempSync,rmSync,readFileSync,existsSync} from 'node:fs';
+import {tmpdir,homedir} from 'node:os';
 import {join,delimiter,dirname} from 'node:path';
 import {executable} from './pilot.mjs';
+import {EFFORT_LEVELS} from './native.mjs';
 
 const execute=promisify(execFile);
 const market='craft-marketplace';
@@ -78,18 +79,89 @@ export function parseCodexHooks(payload){
   return {untrustedCount,craftOnly:nonCraftUntrusted===0};
 }
 
-export function parseCodexModels(payload){
+export function parseCodexModelCatalog(payload){
   const list=Array.isArray(payload?.data)?payload.data:Array.isArray(payload?.models)?payload.models:[];
   const seen=new Set();
   const out=[];
   for(const item of list){
-    const id=typeof item==='string'?item:(item?.id||item?.slug||item?.model);
-    if(typeof id==='string'&&id.trim()&&!seen.has(id.trim())){
-      seen.add(id.trim());
-      out.push(id.trim());
+    if(item&&typeof item==='object'&&item.hidden===true)continue;
+    const rawId=typeof item==='string'?item:(item?.id||item?.slug||item?.model);
+    const id=typeof rawId==='string'?rawId.trim():'';
+    if(!id||seen.has(id))continue;
+    seen.add(id);
+    if(typeof item==='string'){
+      out.push({id,label:id,sublabel:'',description:'',isDefault:false,defaultEffort:'',efforts:['low','medium','high','xhigh']});
+      continue;
     }
+    const rawEfforts=Array.isArray(item.supportedReasoningEfforts)?item.supportedReasoningEfforts:null;
+    const efforts=rawEfforts
+      ? rawEfforts.map(e=>typeof e==='string'?e:e?.reasoningEffort).filter(e=>EFFORT_LEVELS.includes(e))
+      : ['low','medium','high','xhigh'];
+    const defaultEffort=EFFORT_LEVELS.includes(item.defaultReasoningEffort)?item.defaultReasoningEffort:'';
+    out.push({
+      id,
+      label:typeof item.displayName==='string'&&item.displayName.trim()?item.displayName.trim():id,
+      sublabel:item.isDefault?'默认':'',
+      description:typeof item.description==='string'?item.description.trim():'',
+      isDefault:item.isDefault===true,
+      defaultEffort,
+      efforts
+    });
   }
   return out;
+}
+
+export function parseCodexModels(payload){
+  return parseCodexModelCatalog(payload).map(m=>m.id);
+}
+
+const CLAUDE_SLOT_META={
+  opus:{title:'Claude Opus',slot:'Opus 槽位',fallbackSub:'旗舰推理'},
+  sonnet:{title:'Claude Sonnet',slot:'Sonnet 槽位',fallbackSub:'均衡主力'},
+  haiku:{title:'Claude Haiku',slot:'Haiku 槽位',fallbackSub:'轻量极速'},
+  fable:{title:'Claude Fable',slot:'Fable 槽位',fallbackSub:'扩展槽位'}
+};
+const CLAUDE_NATIVE_EFFORTS=['low','medium','high','max'];
+function cleanMappedModelName(raw){
+  if(typeof raw!=='string')return '';
+  return raw.trim().replace(/\[[^\]]+\]$/,'').trim();
+}
+
+// Read-only inspection of non-secret Claude model routing keys from ~/.claude/settings.json and env.
+// Never reads auth tokens, API keys, or endpoint credentials.
+export function readClaudeModelCatalog(env={},homeDir){
+  const resolvedHome=homeDir||env?.HOME||env?.USERPROFILE||homedir();
+  let fileData=null;
+  if(resolvedHome){
+    const settingsPath=join(resolvedHome,'.claude','settings.json');
+    try{
+      if(existsSync(settingsPath))fileData=JSON.parse(readFileSync(settingsPath,'utf8'));
+    }catch{ /* ignore unreadable or malformed local settings */ }
+  }
+  const fileEnv=fileData&&typeof fileData.env==='object'&&fileData.env?fileData.env:{};
+  const pick=key=>(typeof env?.[key]==='string'&&env[key].trim())||(typeof fileEnv[key]==='string'&&fileEnv[key].trim())||'';
+  const defaultAlias=(typeof env?.ANTHROPIC_MODEL==='string'&&env.ANTHROPIC_MODEL.trim())
+    ||(typeof fileData?.model==='string'&&fileData.model.trim())||'';
+  const slots=['opus','sonnet','haiku'];
+  if(pick('ANTHROPIC_DEFAULT_FABLE_MODEL_NAME')||pick('ANTHROPIC_DEFAULT_FABLE_MODEL'))slots.push('fable');
+  const catalog=[];
+  for(const slot of slots){
+    const upper=slot.toUpperCase();
+    const mapped=cleanMappedModelName(pick(`ANTHROPIC_DEFAULT_${upper}_MODEL_NAME`)||pick(`ANTHROPIC_DEFAULT_${upper}_MODEL`));
+    const meta=CLAUDE_SLOT_META[slot];
+    const isCustom=!!mapped&&!/^claude/i.test(mapped);
+    catalog.push({
+      id:slot,
+      label:mapped||meta.title,
+      sublabel:mapped?meta.slot:meta.fallbackSub,
+      description:mapped?`底层模型：${mapped}（通过 Claude ${slot} 槽位调用）`:'',
+      isDefault:defaultAlias.toLowerCase()===slot||(!!mapped&&cleanMappedModelName(defaultAlias).toLowerCase()===mapped.toLowerCase()),
+      defaultEffort:'',
+      efforts:isCustom?[]:CLAUDE_NATIVE_EFFORTS,
+      effortNote:isCustom?'当前底层为第三方模型，思考深度由服务端控制':''
+    });
+  }
+  return catalog;
 }
 
 export function parseAgyQuota(payload){
@@ -151,7 +223,7 @@ export function parseAgyQuota(payload){
 
 export function defaultCodexProbe(bin,env,cwd,timeoutMs=4500,spawnFn=spawn){
   return new Promise(resolve=>{
-    let settled=false,buf='',quota=null,hooks=null,models=[],got=0;
+    let settled=false,buf='',quota=null,hooks=null,models=[],modelCatalog=[],got=0;
     let child;
     const finish=()=>{
       if(settled)return;
@@ -159,7 +231,7 @@ export function defaultCodexProbe(bin,env,cwd,timeoutMs=4500,spawnFn=spawn){
       clearTimeout(timer);
       try{child?.stdin?.end();}catch{ /* already closed */ }
       try{child?.kill();}catch{ /* already exited */ }
-      resolve({quota,hooks,models});
+      resolve({quota,hooks,models,modelCatalog});
     };
     const timer=setTimeout(finish,timeoutMs);
     timer.unref?.();
@@ -192,7 +264,8 @@ export function defaultCodexProbe(bin,env,cwd,timeoutMs=4500,spawnFn=spawn){
             hooks=parseCodexHooks(msg.result);
             if(++got>=3)finish();
           }else if(msg.id===4){
-            models=parseCodexModels(msg.result);
+            modelCatalog=parseCodexModelCatalog(msg.result);
+            models=modelCatalog.map(m=>m.id);
             if(++got>=3)finish();
           }
         }catch{ /* ignore malformed frame */ }
@@ -217,6 +290,7 @@ export function hostManager(bins,env,invoke=execute,probe,onUpdate) {
   let checking,installing;
   const cwd=tmpdir();
   const modelCache=new Map();
+  const catalogCache=new Map();
   const quotaCache=new Map();
   const loginCache=new Map();
   let agyQuotaInFlight=null;
@@ -306,10 +380,23 @@ export function hostManager(bins,env,invoke=execute,probe,onUpdate) {
       }
     }
     if(client==='codex'&&report.login!=='missing'){
-      const extra=await codexProbe(bin).catch(()=>({quota:null,hooks:null,models:[]}));
+      const extra=await codexProbe(bin).catch(()=>({quota:null,hooks:null,models:[],modelCatalog:[]}));
       if(extra?.quota)report.quota=extra.quota;
       if(extra?.hooks)report.hooks=extra.hooks;
-      if(Array.isArray(extra?.models)&&extra.models.length)modelCache.set('codex',extra.models);
+      const catalog=Array.isArray(extra?.modelCatalog)&&extra.modelCatalog.length
+        ? extra.modelCatalog
+        : parseCodexModelCatalog({models:extra?.models||[]});
+      if(catalog.length){
+        catalogCache.set('codex',catalog);
+        modelCache.set('codex',catalog.map(m=>m.id));
+        report.modelCatalog=catalog;
+      }else if(catalogCache.has('codex')){
+        report.modelCatalog=catalogCache.get('codex');
+      }
+    }else if(client==='claude'){
+      const catalog=readClaudeModelCatalog(env);
+      catalogCache.set('claude',catalog);
+      report.modelCatalog=catalog;
     }else if(client==='agy'&&report.login!=='missing'){
       report.quota=await agyQuotaProbe(bin).catch(()=>null);
       if(report.quota&&report.login==='unknown'){
@@ -323,19 +410,35 @@ export function hostManager(bins,env,invoke=execute,probe,onUpdate) {
     if(force)quotaCache.clear();
     return checking??=Promise.all(hosts.map(inspect)).finally(()=>{checking=null;});
   };
+  async function modelCatalog(client){
+    if(!hosts.includes(client))throw Error('不支持的工具');
+    if(client==='claude'){
+      const catalog=readClaudeModelCatalog(env);
+      catalogCache.set('claude',catalog);
+      return catalog;
+    }
+    if(catalogCache.has(client))return catalogCache.get(client);
+    const bin=bins[client];
+    if(!bin)return [];
+    if(client==='codex'){
+      const extra=await codexProbe(bin).catch(()=>({models:[],modelCatalog:[]}));
+      const catalog=Array.isArray(extra?.modelCatalog)&&extra.modelCatalog.length
+        ? extra.modelCatalog
+        : parseCodexModelCatalog({models:extra?.models||[]});
+      if(catalog.length){
+        catalogCache.set('codex',catalog);
+        modelCache.set('codex',catalog.map(m=>m.id));
+      }
+      return catalog;
+    }
+    return [];
+  }
   async function models(client){
     if(!hosts.includes(client))throw Error('不支持的工具');
     if(client==='claude')return CLAUDE_MODELS;
     if(modelCache.has(client))return modelCache.get(client);
-    const bin=bins[client];
-    if(!bin)return [];
-    if(client==='codex'){
-      const extra=await codexProbe(bin).catch(()=>({models:[]}));
-      const list=Array.isArray(extra?.models)?extra.models:[];
-      if(list.length)modelCache.set('codex',list);
-      return list;
-    }
-    return [];
+    const catalog=await modelCatalog(client);
+    return catalog.map(m=>m.id);
   }
   function launchLogin(client,spawnFn=spawn){
     if(!hosts.includes(client))throw Error('不支持的工具');
@@ -383,5 +486,5 @@ export function hostManager(bins,env,invoke=execute,probe,onUpdate) {
       return after;
     } finally{installing=false;}
   }
-  return {status,models,launchLogin,install};
+  return {status,models,modelCatalog,launchLogin,install};
 }

@@ -22,6 +22,9 @@
   <symbol id="icon-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></symbol>
   <symbol id="icon-up" viewBox="0 0 24 24"><path d="m18 15-6-6-6 6"/></symbol>
   <symbol id="icon-down" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
+  <symbol id="icon-chevron" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
+  <symbol id="icon-check" viewBox="0 0 24 24"><path d="M5 13l4 4L19 7"/></symbol>
+  <symbol id="icon-arrow" viewBox="0 0 24 24"><path d="M5 12h14m-5-5 5 5-5 5"/></symbol>
   <symbol id="icon-flask" viewBox="0 0 24 24"><path d="M9 3h6M10 3v6l-5 9a2 2 0 0 0 1.7 3h10.6A2 2 0 0 0 19 18l-5-9V3"/><path d="M8.5 14h7"/></symbol>
 </svg>
 
@@ -128,6 +131,9 @@
           <button type="button" id="saveNoteBtn" class="btn-primary">保存</button>
         </div>
       </div>
+      <div id="archiveSearchWrap" class="inline-search" hidden>
+        <label class="search-box"><svg><use href="#icon-search"/></svg><input id="archiveSearch" type="search" placeholder="筛选名称、路径或说明…" aria-label="筛选档案"></label>
+      </div>
       <div id="archiveList" class="modal-scroll"></div>
     </section>
   </div>
@@ -152,6 +158,7 @@
         </div>
         <div class="head-actions">
           <button type="button" id="refreshHosts" class="btn-soft">重新检测</button>
+          <button type="button" id="addRuleBtn" class="btn-primary" hidden><svg><use href="#icon-plus"/></svg>添加分工</button>
           <button type="button" class="icon-btn close-btn" data-close="settingsModal" aria-label="关闭"><svg><use href="#icon-close"/></svg></button>
         </div>
       </div>
@@ -160,27 +167,33 @@
         <div id="hostCards" class="card-stack">正在检测本机工具…</div>
       </div>
       <div id="settingsRoutingPane" class="modal-scroll" hidden>
-        <div class="info-banner">默认无需配置。系统会按「AI 工具」顺序自动分配，并随着你的使用习惯持续调整；你也可以随时手动增改特定场景的偏好。</div>
-        <div class="section-bar">
-          <h3>分配偏好</h3>
-          <button type="button" id="addRuleBtn" class="btn-soft"><svg><use href="#icon-plus"/></svg>添加偏好</button>
-        </div>
-        <div id="ruleEditor" class="editor-card" hidden>
-          <div class="editor-grid">
-            <label class="field full"><span>场景或关键词</span><input id="ruleScenario" maxlength="40" placeholder="例如：写方案、代码开发、前端页面"></label>
-            <div class="field full">
-              <div class="bar"><span>执行步骤</span><button type="button" id="addStepBtn" class="btn-ghost">+ 添加下一步接力</button></div>
-              <div id="ruleSteps" class="step-stack"></div>
-            </div>
-            <label class="field full"><span>备注（可选）</span><input id="ruleNote" maxlength="160" placeholder="补充适用说明"></label>
+        <div id="ruleEditor" class="editor-card rule-composer" hidden>
+          <div class="composer-head">
+            <strong id="ruleEditorTitle">新建任务分工</strong>
+            <span class="sub">匹配到场景关键词时，自动按步骤分配或接力执行</span>
           </div>
+          <label class="field full">
+            <span>适用场景或关键词</span>
+            <input id="ruleScenario" maxlength="40" placeholder="例如：写方案、代码开发、修 Bug、接口评审">
+          </label>
+          <div id="scenePresets" class="chip-strip"></div>
+          <div class="field full">
+            <span>执行流程</span>
+            <div id="ruleSteps" class="step-stack"></div>
+            <button type="button" id="addStepBtn" class="btn-dashed"><svg><use href="#icon-plus"/></svg>添加下一步接力（最多 3 步）</button>
+          </div>
+          <label class="field full">
+            <span>备注（可选）</span>
+            <input id="ruleNote" maxlength="160" placeholder="一句话补充适用条件或注意事项">
+          </label>
           <div class="editor-foot">
             <span id="ruleError" class="error-text"></span>
             <button type="button" id="cancelRuleBtn" class="btn-ghost">取消</button>
-            <button type="button" id="saveRuleBtn" class="btn-primary">保存偏好</button>
+            <button type="button" id="saveRuleBtn" class="btn-primary">保存分工</button>
           </div>
         </div>
         <div id="ruleList" class="card-stack"></div>
+        <div id="routingPresets" class="preset-section"></div>
       </div>
       <div id="settingsLabsPane" class="modal-scroll" hidden>
         <div class="info-banner">探索中的前沿能力。开关可随时切换，不影响已有历史记录和档案。</div>

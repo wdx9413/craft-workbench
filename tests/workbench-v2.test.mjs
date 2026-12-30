@@ -12,8 +12,9 @@ import {
   isGitWorktree,gitRepoIdentity,summarizeFolderDescription
 } from '../scripts/notes.mjs';
 import {
-  parseCodexQuota,parseCodexHooks,parseCodexModels,parseAgyQuota,
-  isExplicitLoggedOut,defaultCodexProbe,hostManager,CLAUDE_MODELS
+  parseCodexQuota,parseCodexHooks,parseCodexModels,parseCodexModelCatalog,
+  readClaudeModelCatalog,parseAgyQuota,isExplicitLoggedOut,defaultCodexProbe,
+  hostManager,CLAUDE_MODELS
 } from '../scripts/hosts.mjs';
 import {argumentsFor,conversation} from '../scripts/native.mjs';
 import {
@@ -444,4 +445,50 @@ test('agy login timeout never misclassifies as missing and quota refreshes async
   assert.equal(updates[0].client,'agy');
   assert.equal(updates[0].login,'ready');
   assert.equal(updates[0].quota.remainingPercent,64);
+});
+
+test('model catalog extracts Codex per-model reasoning efforts and Claude underlying proxy models without reading secrets',t=>{
+  const codexCat=parseCodexModelCatalog({
+    data:[
+      {
+        id:'gpt-6.3-astra',displayName:'GPT-6.3-Astra',isDefault:true,defaultReasoningEffort:'medium',
+        supportedReasoningEfforts:[{reasoningEffort:'low'},{reasoningEffort:'medium'},{reasoningEffort:'high'},{reasoningEffort:'max'}]
+      },
+      {id:'mini-no-effort',displayName:'Mini Fast',supportedReasoningEfforts:[]},
+      {id:'internal-hidden',displayName:'Hidden',hidden:true,supportedReasoningEfforts:[{reasoningEffort:'low'}]}
+    ]
+  });
+  assert.equal(codexCat.length,2);
+  assert.deepEqual(codexCat[0].efforts,['low','medium','high','max']);
+  assert.equal(codexCat[0].isDefault,true);
+  assert.deepEqual(codexCat[1].efforts,[]);
+
+  // Standard Anthropic Claude user -> native Claude models with effort levels.
+  const cleanHome=makeDir(t);
+  const nativeCat=readClaudeModelCatalog({},cleanHome);
+  assert.deepEqual(nativeCat.map(m=>m.id),['opus','sonnet','haiku']);
+  assert.deepEqual(nativeCat[0].efforts,['low','medium','high','max']);
+
+  // Custom proxy Claude settings -> displays real underlying models (GLM/DeepSeek/Qwen/Kimi) and marks effort unsupported.
+  const proxyHome=makeDir(t);
+  mkdirSync(join(proxyHome,'.claude'),{recursive:true});
+  writeFileSync(join(proxyHome,'.claude','settings.json'),JSON.stringify({
+    model:'haiku',
+    env:{
+      ANTHROPIC_AUTH_TOKEN:'sk-secret-must-never-appear',
+      ANTHROPIC_DEFAULT_OPUS_MODEL:'glm-5.4-nexus[1m]',
+      ANTHROPIC_DEFAULT_OPUS_MODEL_NAME:'glm-5.4-nexus',
+      ANTHROPIC_DEFAULT_SONNET_MODEL:'deepseek-v4.1-flash[1m]',
+      ANTHROPIC_DEFAULT_HAIKU_MODEL_NAME:'qwen4-max-nexus',
+      ANTHROPIC_DEFAULT_FABLE_MODEL_NAME:'kimi-k3.1-pro-nexus'
+    }
+  }));
+  const proxyCat=readClaudeModelCatalog({},proxyHome);
+  assert.deepEqual(proxyCat.map(m=>m.id),['opus','sonnet','haiku','fable']);
+  assert.equal(proxyCat.find(m=>m.id==='opus').label,'glm-5.4-nexus');
+  assert.equal(proxyCat.find(m=>m.id==='sonnet').label,'deepseek-v4.1-flash');
+  assert.equal(proxyCat.find(m=>m.id==='haiku').isDefault,true);
+  assert.deepEqual(proxyCat.find(m=>m.id==='opus').efforts,[]);
+  assert.ok(proxyCat.find(m=>m.id==='opus').effortNote);
+  assert.doesNotMatch(JSON.stringify(proxyCat),/sk-secret/);
 });

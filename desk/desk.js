@@ -16,6 +16,9 @@ const labels={
   failed:'未完成',cancelled:'已停止',queued:'排队中',running:'执行中',stopping:'停止中'
 };
 const names={codex:'Codex',agy:'Antigravity',claude:'Claude'};
+const EFFORT_LABELS={low:'低',medium:'中',high:'高',xhigh:'极高',max:'最大',ultra:'超强',persistent:'持久'};
+const SCENE_PRESETS=['写方案','代码开发','修 Bug','代码评审','调研分析','写文档'];
+const ACTION_PRESETS=['起草方案','编写代码','评审并修改','排查定位','润色整理'];
 const DEFAULT_ORDER=['codex','agy','claude'];
 const mod=/mac/i.test(navigator.platform)?'⌘':'Ctrl+';
 const prompt=el('prompt');
@@ -24,11 +27,11 @@ let rev=-1,busy=false,online=false,selected='',anchor,health,lastInstall,diagnos
 let jobs=[],projects=[],clients=[],defaultPilot='',settings,notes=[],routingRules=[];
 let groups=[],choice='',summary=false;
 let pendingClarify=null,handoffTarget=null,toastTimer=0;
-let attachedImages=[],draftSteps=[];
+let attachedImages=[],draftSteps=[],openModelPicker='';
 let archiveTab='folder',settingsTab='tools';
 let editingNoteId='',editingRuleId='',autoDiscovered=false,lastTraySig='';
 const drafts=new Map(),uncertain=new Map(),notifiedStates=new Map();
-const loadedModels=new Map(),loadingModels=new Set();
+const modelCatalogs=new Map(),loadingModels=new Set();
 
 let storage;
 try{storage=window.localStorage;}catch{ /* Session only. */ }
@@ -421,6 +424,20 @@ async function attachImageFile(file){
   }catch{warn('图片附带失败，请重试。');}
 }
 
+function toolPillGroup(options,selectedVal,onSelect){
+  const wrap=element('div',null,'tool-pills');
+  for(const c of options){
+    const pill=button(names[c]||c,()=>{
+      selectedVal=c;
+      for(const node of wrap.children)node.classList.toggle('active',node.dataset.val===c);
+      onSelect(c);
+    },'tool-pill'+(c===selectedVal?' active':''));
+    pill.dataset.val=c;
+    wrap.append(pill);
+  }
+  return wrap;
+}
+
 function renderHandoffBar(){
   const bar=el('handoffBar');
   if(!bar)return;
@@ -428,11 +445,7 @@ function renderHandoffBar(){
   if(!handoffTarget){bar.hidden=true;return;}
   bar.hidden=false;
   bar.append(element('span','换工具继续 · 交给'));
-  const sel=document.createElement('select');
-  for(const c of availableActiveClients())sel.add(new Option(names[c],c));
-  sel.value=handoffTarget.client;
-  sel.onchange=()=>{handoffTarget.client=sel.value;};
-  bar.append(sel);
+  bar.append(toolPillGroup(availableActiveClients(),handoffTarget.client,c=>{handoffTarget.client=c;}));
   bar.append(button('评审并修改',()=>{
     if(!prompt.value.trim()){
       prompt.value='请评审上一步的成果，指出关键问题并直接修改完善。';
@@ -573,12 +586,7 @@ function renderClarify(){
     }else{
       const avail=availableActiveClients();
       if(avail.length>1){
-        const label=element('span','执行工具');
-        const sel=element('select');
-        for(const c of avail)sel.add(new Option(names[c],c));
-        sel.value=chosenClient;
-        sel.onchange=()=>{chosenClient=sel.value;};
-        meta.append(label,sel);
+        meta.append(element('span','执行工具'),toolPillGroup(avail,chosenClient,c=>{chosenClient=c;}));
       }else if(chosenClient){
         meta.append(element('span','· '+names[chosenClient]));
       }
@@ -915,41 +923,50 @@ function drawThread(reset=false){
 function openHistoryModal(){
   renderHistoryModal();
   if(!el('historyModal').open)el('historyModal').showModal();
+  requestAnimationFrame(()=>el('historySearch').focus());
 }
 
 function renderHistoryModal(){
   const box=el('historyContent');
   box.replaceChildren();
   const term=el('historySearch').value.trim().toLowerCase();
-  const ordered=[
-    ...groups.filter(g=>g.section==='decision'),
-    ...groups.filter(g=>g.section==='current'),
-    ...groups.filter(g=>g.section==='history')
-  ].filter(g=>!term||g.turns.some(j=>{
-    const proj=projects[j.project]?.inbox?'':(projects[j.project]?.name||'');
-    return (g.title+' '+j.title+' '+proj).toLowerCase().includes(term);
-  }));
-  if(!ordered.length){
+  const sections=[
+    {title:'等你决定',items:groups.filter(g=>g.section==='decision')},
+    {title:'进行中',items:groups.filter(g=>g.section==='current')},
+    {title:'全部记录',items:groups.filter(g=>g.section==='history')}
+  ].map(sec=>({
+    title:sec.title,
+    items:sec.items.filter(g=>!term||g.turns.some(j=>{
+      const proj=projects[j.project]?.inbox?'':(projects[j.project]?.name||'');
+      return (g.title+' '+j.title+' '+proj).toLowerCase().includes(term);
+    }))
+  })).filter(sec=>sec.items.length);
+  if(!sections.length){
     box.append(element('div',term?'没有找到匹配的工作。':'交代的工作会自动出现在这里。','empty-state'));
     return;
   }
-  for(const g of ordered){
-    const j=g.last;
-    const key=statusKey(j);
-    const chipStyle=attention(j)?'warn':active(j)?'run':['review','accepted'].includes(key)?'ok':'';
-    const row=button('',()=>{
-      el('historyModal').close();
-      openWork(g.id,true,false);
-    },'history-row');
-    row.setAttribute('aria-current',String(g.id===selected));
-    const dot=element('i',null,'dot '+key);
-    const main=element('div',null,'history-main');
-    main.append(element('div',g.title,'history-title'));
-    const proj=projects[j.project]?.inbox?'':projects[j.project]?.name;
-    const time=new Date(j.created).toLocaleString('zh-CN',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'});
-    main.append(element('div',[proj,names[j.client],time,drafts.has(g.id)?'有草稿':''].filter(Boolean).join(' · '),'history-meta'));
-    row.append(dot,main,element('span',labels[key],'status-chip '+chipStyle));
-    box.append(row);
+  const showGroupHead=sections.length>1;
+  for(const sec of sections){
+    if(showGroupHead)box.append(element('div',sec.title,'group-label'));
+    for(const g of sec.items){
+      const j=g.last;
+      const key=statusKey(j);
+      const chipStyle=attention(j)?'warn':active(j)?'run':['review','accepted'].includes(key)?'ok':'';
+      const row=button('',()=>{
+        el('historyModal').close();
+        openWork(g.id,true,false);
+      },'history-row');
+      row.dataset.workId=g.id;
+      row.setAttribute('aria-current',String(g.id===selected));
+      const dot=element('i',null,'dot '+key);
+      const main=element('div',null,'history-main');
+      main.append(element('div',g.title,'history-title'));
+      const proj=projects[j.project]?.inbox?'':projects[j.project]?.name;
+      const time=new Date(j.created).toLocaleString('zh-CN',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'});
+      main.append(element('div',[proj,names[j.client],time,drafts.has(g.id)?'有草稿':''].filter(Boolean).join(' · '),'history-meta'));
+      row.append(dot,main,element('span',labels[key],'status-chip '+chipStyle));
+      box.append(row);
+    }
   }
 }
 
@@ -1005,13 +1022,25 @@ function renderArchiveModal(){
   const meta=ARCHIVE_META[archiveTab];
   el('archiveSectionTitle').textContent=meta.title;
   el('archiveSectionSub').textContent=meta.sub;
+  const allItems=byKind(archiveTab);
+  const searchWrap=el('archiveSearchWrap');
+  const searchInput=el('archiveSearch');
+  if(searchWrap)searchWrap.hidden=allItems.length<=4;
+  const term=allItems.length>4?(searchInput?.value||'').trim().toLowerCase():'';
+  const items=term?allItems.filter(n=>(n.name+' '+n.target+' '+n.description).toLowerCase().includes(term)):allItems;
   const list=el('archiveList');
   list.replaceChildren();
-  const items=byKind(archiveTab);
   if(!items.length){
-    list.append(element('div',archiveTab==='web'
-      ?'还没有添加常用网页，点右上角「添加」记下你的高频产品网址与用途。'
-      :`还没有记录任何${meta.title}，点右上角「添加」即可记入。`,'empty-state'));
+    const empty=element('div',null,'empty-state');
+    empty.append(element('span',term
+      ?'没有找到匹配的档案条目。'
+      :archiveTab==='web'
+        ?'还没有记录常用网页，记下高频工作网站或内部平台，对话时可直接定位。'
+        :`还没有记录任何${meta.title}。`));
+    if(!term){
+      empty.append(button(`+ 添加${meta.title}`,()=>showNoteEditor(),'btn-soft'));
+    }
+    list.append(empty);
     return;
   }
   for(const item of items){
@@ -1036,7 +1065,18 @@ function renderArchiveModal(){
           if(invoke)await invoke('open_external_url',{url:item.target}).catch(()=>{});
           else window.open(item.target,'_blank','noopener,noreferrer');
         },'note-link');
+        link.title='在浏览器中打开';
         card.append(link);
+      }else if(item.kind==='folder'){
+        const pathBtn=button(item.target,async()=>{
+          try{
+            await navigator.clipboard.writeText(item.target);
+            showToast('已复制文件夹路径');
+          }catch{ /* clipboard unavailable */ }
+        },'note-path');
+        pathBtn.title='点击复制路径';
+        pathBtn.style.textAlign='left';
+        card.append(pathBtn);
       }else{
         card.append(element('div',item.target,'note-path'));
       }
@@ -1046,9 +1086,10 @@ function renderArchiveModal(){
   }
 }
 
-/* ---------- Wide Modal 3: Settings (ONLY 2 Tabs: AI 工具 + 任务分工) ---------- */
+/* ---------- Wide Modal 3: Settings (AI 工具 / 任务分工 / 实验室) ---------- */
 function openSettingsModal(tab='tools'){
   settingsTab=tab;
+  openModelPicker='';
   hideRuleEditor();
   showSettingsError('');
   renderSettingsTabs();
@@ -1070,11 +1111,12 @@ function renderSettingsTabs(){
   el('settingsRoutingPane').hidden=!isRouting;
   el('settingsLabsPane').hidden=!isLabs;
   el('refreshHosts').hidden=!isTools;
+  el('addRuleBtn').hidden=!isRouting;
   el('settingsSectionTitle').textContent=isTools?'AI 工具':isRouting?'任务分工':'实验室';
   el('settingsSectionSub').textContent=isTools
     ?'按从上到下的顺序自动选用工具，第一位可用工具即默认领航员；额度不足或异常会自动顺延。'
     :isRouting
-      ?'默认免配置自动分配，也可以随时增改特定场景的偏好与接力步骤。'
+      ?'默认按「AI 工具」顺序自动分配；可为常用场景指定专属工具或 2–3 步接力流程。'
       :'按需开启前沿能力，成熟后会逐步进入默认主流程。';
 }
 
@@ -1107,6 +1149,8 @@ async function saveToolConfig(client,patch){
   if(!ok){
     showSettingsError('保存工具配置失败，请检查模型选项或稍后重试。');
     if(health&&el('settingsModal').open)renderHostCards(health,lastInstall);
+  }else if(health&&el('settingsModal').open){
+    renderHostCards(health,lastInstall);
   }
   return ok;
 }
@@ -1121,33 +1165,51 @@ async function moveToolOrder(client,delta){
   if(ok&&health&&el('settingsModal').open)renderHostCards(health,lastInstall);
 }
 
-async function ensureModelsLoaded(client,selectEl,currentVal){
-  if(loadedModels.has(client)||loadingModels.has(client))return;
-  loadingModels.add(client);
-  const loadingOpt=new Option('正在加载模型列表…','__loading');
-  loadingOpt.disabled=true;
-  selectEl.add(loadingOpt);
-  try{
-    const {models}=await request({action:'models',client});
-    loadedModels.set(client,Array.isArray(models)?models:[]);
-    populateModelSelect(selectEl,client,currentVal);
-  }catch{
-    loadingOpt.remove();
-  }finally{
-    loadingModels.delete(client);
+async function promoteToolFirst(client){
+  const list=toolOrder().filter(c=>c!==client);
+  list.unshift(client);
+  const ok=await act({action:'settings',id:crypto.randomUUID(),value:{order:list}});
+  if(ok){
+    showToast(`已将 ${names[client]} 设为首选领航员`);
+    if(health&&el('settingsModal').open)renderHostCards(health,lastInstall);
   }
 }
 
-function populateModelSelect(selectEl,client,currentVal){
-  selectEl.replaceChildren(new Option('跟随工具默认',''));
-  const list=loadedModels.get(client)||[];
-  const values=new Set(list);
-  if(currentVal&&!values.has(currentVal))selectEl.add(new Option(currentVal,currentVal));
-  for(const m of list)selectEl.add(new Option(m,m));
-  selectEl.value=currentVal||'';
+function hydrateCatalogs(hostsData){
+  if(!Array.isArray(hostsData))return;
+  for(const h of hostsData){
+    if(Array.isArray(h?.modelCatalog)&&h.modelCatalog.length){
+      modelCatalogs.set(h.client,h.modelCatalog);
+    }
+  }
+}
+
+async function ensureCatalogLoaded(client){
+  if(modelCatalogs.has(client)||loadingModels.has(client))return;
+  loadingModels.add(client);
+  try{
+    const res=await request({action:'models',client});
+    const catalog=Array.isArray(res?.catalog)&&res.catalog.length
+      ? res.catalog
+      : (Array.isArray(res?.models)?res.models.map(id=>({id,label:id,sublabel:'',efforts:['low','medium','high','xhigh']})):[]);
+    modelCatalogs.set(client,catalog);
+    if(health&&el('settingsModal').open)renderHostCards(health,lastInstall);
+  }catch{ /* keep current view */ }
+  finally{loadingModels.delete(client);}
+}
+
+function resolveActiveModel(client,currentModelId){
+  const catalog=modelCatalogs.get(client)||[];
+  if(currentModelId){
+    const hit=catalog.find(m=>m.id===currentModelId);
+    if(hit)return hit;
+    return {id:currentModelId,label:currentModelId,sublabel:'',efforts:['low','medium','high','xhigh']};
+  }
+  return catalog.find(m=>m.isDefault)||catalog[0]||null;
 }
 
 function renderHostCards(hostsData,install){
+  hydrateCatalogs(hostsData);
   const container=el('hostCards');
   container.replaceChildren();
   const installing=install?.state==='busy';
@@ -1169,6 +1231,8 @@ function renderHostCards(hostsData,install){
     top.append(element('span',statusText,'status-chip '+chipCls));
     if(available&&!cfg.paused&&defaultPilot===client){
       top.append(element('span','默认领航员','lead-badge'));
+    }else if(available&&!cfg.paused&&login!=='missing'&&index>0){
+      top.append(button('设为首选',()=>promoteToolFirst(client),'promote-btn'));
     }
 
     const right=element('div',null,'tool-right');
@@ -1190,7 +1254,6 @@ function renderHostCards(hostsData,install){
       input.checked=!cfg.paused;
       input.onchange=async()=>{
         await saveToolConfig(client,{paused:!input.checked});
-        if(health)renderHostCards(health,lastInstall);
       };
       toggleLabel.append(input,element('i'));
       right.append(toggleLabel);
@@ -1222,6 +1285,10 @@ function renderHostCards(hostsData,install){
       const resetText=formatReset(quota.resetsAt);
       if(resetText)qRow.append(element('span',resetText,'quota-reset'));
       card.append(qRow);
+    }else if(available&&client==='agy'&&login!=='missing'){
+      const qSync=element('div',null,'quota-row syncing');
+      qSync.append(element('span','正在后台同步剩余额度，几秒后自动显示…'));
+      card.append(qSync);
     }
 
     // Uninstalled -> One-click install; Installed but logged out -> One-click browser login.
@@ -1268,29 +1335,123 @@ function renderHostCards(hostsData,install){
       card.append(loginBar);
     }
 
-    if(client!=='agy'){
-      const controls=element('div',null,'tool-controls');
-      const modelField=element('label',null,'mini-field');
-      modelField.append(element('span','默认模型'));
-      const modelSelect=document.createElement('select');
-      populateModelSelect(modelSelect,client,cfg.model||'');
-      const triggerLoad=()=>ensureModelsLoaded(client,modelSelect,cfg.model||'');
-      modelSelect.addEventListener('pointerdown',triggerLoad);
-      modelSelect.addEventListener('focus',triggerLoad);
-      modelSelect.onchange=()=>saveToolConfig(client,{model:modelSelect.value});
-      modelField.append(modelSelect);
+    // Model & Model-Aware Reasoning Effort Controls
+    if(client==='agy'){
+      card.append(element('div','模型与思考深度由 Antigravity 客户端统一管理。','tool-managed-note'));
+    }else if(login!=='missing'){
+      const catalog=modelCatalogs.get(client)||[];
+      const activeModel=resolveActiveModel(client,cfg.model||'');
+      const defaultModel=catalog.find(m=>m.isDefault)||catalog[0]||null;
+      const isOpen=openModelPicker===client;
 
-      const effortField=element('label',null,'mini-field');
-      effortField.append(element('span','思考深度'));
-      const effortSelect=document.createElement('select');
-      for(const [val,lbl] of [['','默认'],['low','低'],['medium','中'],['high','高'],['xhigh','极高']]){
-        effortSelect.add(new Option(lbl,val));
+      const stack=element('div',null,'tool-config-stack');
+
+      // Row 1: Sleek Custom Model Picker
+      const modelRow=element('div',null,'config-row');
+      modelRow.append(element('span','默认模型','config-label'));
+      const picker=element('div',null,'model-picker'+(isOpen?' open':'')+(index===orderedItems.length-1?' upward':''));
+      picker.dataset.pickerClient=client;
+
+      const trigger=button('',e=>{
+        e.stopPropagation();
+        if(openModelPicker===client){
+          openModelPicker='';
+          renderHostCards(health,lastInstall);
+          return;
+        }
+        openModelPicker=client;
+        renderHostCards(health,lastInstall);
+        if(!modelCatalogs.has(client))ensureCatalogLoaded(client);
+      },'model-trigger');
+      trigger.setAttribute('aria-expanded',String(isOpen));
+      trigger.setAttribute('aria-haspopup','listbox');
+
+      if(cfg.model){
+        const chosen=catalog.find(m=>m.id===cfg.model);
+        trigger.append(element('span',chosen?.label||cfg.model,'model-trigger-name'));
+        if(chosen?.sublabel)trigger.append(element('span',chosen.sublabel,'model-trigger-tag'));
+      }else{
+        trigger.append(element('span','跟随工具默认','model-trigger-name'));
+        if(defaultModel)trigger.append(element('span','当前：'+defaultModel.label,'model-trigger-tag'));
       }
-      effortSelect.value=cfg.effort||'';
-      effortSelect.onchange=()=>saveToolConfig(client,{effort:effortSelect.value});
-      effortField.append(effortSelect);
-      controls.append(modelField,effortField);
-      card.append(controls);
+      const chev=svgIcon('icon-chevron');
+      chev.classList.add('model-trigger-chevron');
+      trigger.append(chev);
+      picker.append(trigger);
+
+      if(isOpen){
+        const pop=element('div',null,'model-popover');
+        pop.setAttribute('role','listbox');
+        pop.onclick=e=>e.stopPropagation();
+
+        const pickModel=async(nextModelId)=>{
+          openModelPicker='';
+          const nextModel=resolveActiveModel(client,nextModelId);
+          const nextEfforts=Array.isArray(nextModel?.efforts)?nextModel.efforts:[];
+          const patch={model:nextModelId};
+          if(cfg.effort&&!nextEfforts.includes(cfg.effort))patch.effort='';
+          await saveToolConfig(client,patch);
+        };
+
+        const defOpt=button('',()=>pickModel(''),'model-opt'+(!cfg.model?' selected':''));
+        defOpt.setAttribute('role','option');
+        const defMain=element('div',null,'model-opt-main');
+        const defTop=element('div',null,'model-opt-top');
+        defTop.append(element('span','跟随工具默认','model-opt-title'));
+        if(defaultModel)defTop.append(element('span',defaultModel.label,'model-opt-tag'));
+        defMain.append(defTop);
+        defMain.append(element('span',defaultModel?`使用 ${names[client]} 当前配置的默认模型`:`不覆盖 ${names[client]} 默认设置`,'model-opt-sub'));
+        const defCheck=svgIcon('icon-check');defCheck.classList.add('model-check');
+        defOpt.append(defMain,defCheck);
+        pop.append(defOpt);
+
+        if(loadingModels.has(client)&&!catalog.length){
+          pop.append(element('div','正在获取可用模型…','model-opt-sub'));
+        }else{
+          for(const m of catalog){
+            const opt=button('',()=>pickModel(m.id),'model-opt'+(cfg.model===m.id?' selected':''));
+            opt.setAttribute('role','option');
+            const main=element('div',null,'model-opt-main');
+            const topLine=element('div',null,'model-opt-top');
+            topLine.append(element('span',m.label||m.id,'model-opt-title'));
+            if(m.sublabel)topLine.append(element('span',m.sublabel,'model-opt-tag'));
+            else if(m.isDefault)topLine.append(element('span','默认','model-opt-tag'));
+            main.append(topLine);
+            const subParts=[];
+            if(m.description)subParts.push(m.description);
+            else if(Array.isArray(m.efforts)&&m.efforts.length){
+              subParts.push('支持思考深度：'+m.efforts.map(e=>EFFORT_LABELS[e]||e).join(' / '));
+            }
+            if(subParts.length)main.append(element('span',subParts.join(' · '),'model-opt-sub'));
+            const chk=svgIcon('icon-check');chk.classList.add('model-check');
+            opt.append(main,chk);
+            pop.append(opt);
+          }
+        }
+        picker.append(pop);
+        requestAnimationFrame(()=>{if(pop.isConnected)pop.scrollIntoView({block:'nearest'});});
+      }
+      modelRow.append(picker);
+      stack.append(modelRow);
+
+      // Row 2: Model-Aware Segmented Reasoning Effort Control
+      const efforts=Array.isArray(activeModel?.efforts)?activeModel.efforts:[];
+      const effortRow=element('div',null,'config-row');
+      effortRow.append(element('span','思考深度','config-label'));
+      if(efforts.length){
+        const seg=element('div',null,'effort-seg');
+        const activeEff=efforts.includes(cfg.effort)?cfg.effort:'';
+        const defLabel=activeModel?.defaultEffort?`默认（${EFFORT_LABELS[activeModel.defaultEffort]||activeModel.defaultEffort}）`:'默认';
+        seg.append(button(defLabel,()=>saveToolConfig(client,{effort:''}),'effort-pill'+(!activeEff?' active':'')));
+        for(const lvl of efforts){
+          seg.append(button(EFFORT_LABELS[lvl]||lvl,()=>saveToolConfig(client,{effort:lvl}),'effort-pill'+(activeEff===lvl?' active':'')));
+        }
+        effortRow.append(seg);
+      }else{
+        effortRow.append(element('span',activeModel?.effortNote||'当前所选模型不支持调节思考深度','effort-note'));
+      }
+      stack.append(effortRow);
+      card.append(stack);
     }
 
     // Collapsible Craft plugins status
@@ -1298,8 +1459,12 @@ function renderHostCards(hostsData,install){
     const summaryLine=element('summary');
     const pluginStatus=error?'插件清单检查失败':plugins?`Craft 插件 · ${plugins.enabled.length}/6 已启用`:'插件状态未知';
     summaryLine.append(element('span',pluginStatus));
-    if(plugins?.missing?.length)summaryLine.append(element('span',`缺 ${plugins.missing.length} 个`,'status-chip warn'));
-    else if(plugins&&plugins.enabled.length===6)summaryLine.append(element('span','完整','status-chip ok'));
+    const sumRight=element('span',null,'plugin-summary-right');
+    if(plugins?.missing?.length)sumRight.append(element('span',`缺 ${plugins.missing.length} 个`,'status-chip warn'));
+    else if(plugins&&plugins.enabled.length===6)sumRight.append(element('span','完整','status-chip ok'));
+    const pChev=svgIcon('icon-chevron');pChev.classList.add('plugin-chevron');
+    sumRight.append(pChev);
+    summaryLine.append(sumRight);
     details.append(summaryLine);
     if(plugins){
       const grid=element('div',null,'plugin-list');
@@ -1332,41 +1497,71 @@ function renderHostCards(hostsData,install){
   });
 }
 
+function renderScenePresets(){
+  const strip=el('scenePresets');
+  if(!strip)return;
+  strip.replaceChildren();
+  const cur=el('ruleScenario').value.trim();
+  for(const label of SCENE_PRESETS){
+    strip.append(button(label,()=>{
+      el('ruleScenario').value=label;
+      renderScenePresets();
+      el('ruleScenario').focus();
+    },'quick-chip'+(cur===label?' active':'')));
+  }
+}
+
 function renderStepEditor(){
   const box=el('ruleSteps');
   box.replaceChildren();
   const multiAllowed=settings?.labs?.multiStep!==false;
   el('addStepBtn').hidden=!multiAllowed||draftSteps.length>=3;
+  const ordered=toolOrder();
+
   draftSteps.forEach((step,idx)=>{
-    const row=element('div',null,'step-row');
-    row.append(element('span',String(idx+1),'step-num'));
-    const sel=document.createElement('select');
-    for(const c of toolOrder())sel.add(new Option(names[c],c));
-    sel.value=step.client;
-    sel.onchange=()=>{draftSteps[idx].client=sel.value;};
-    const actionInput=document.createElement('input');
-    actionInput.maxLength=80;
-    actionInput.placeholder=idx===0?'本步做什么（可选，如：起草方案）':'下一步做什么（如：评审并修改）';
-    actionInput.value=step.action||'';
-    actionInput.oninput=()=>{draftSteps[idx].action=actionInput.value;};
-    row.append(sel,actionInput);
+    if(idx>0){
+      box.append(element('div','上一步完成后自动交接给下一步','step-connector'));
+    }
+    const card=element('div',null,'step-card');
+    const head=element('div',null,'step-card-head');
+    head.append(element('span',`第 ${idx+1} 步`,'step-badge'));
+    head.append(toolPillGroup(ordered,step.client,c=>{draftSteps[idx].client=c;}));
     if(draftSteps.length>1){
-      row.append(button('移除',()=>{
+      head.append(button('移除',()=>{
         draftSteps.splice(idx,1);
         renderStepEditor();
-      },'btn-ghost'));
+      },'step-remove'));
     }
-    box.append(row);
+    card.append(head);
+
+    const actionInput=document.createElement('input');
+    actionInput.maxLength=80;
+    actionInput.placeholder=idx===0?'这一步做什么（可选，如：起草方案、编写代码）':'接力做什么（如：评审并修改、补充单测）';
+    actionInput.value=step.action||'';
+    actionInput.oninput=()=>{draftSteps[idx].action=actionInput.value;};
+    card.append(actionInput);
+
+    const chips=element('div',null,'chip-strip');
+    for(const actLabel of ACTION_PRESETS){
+      chips.append(button(actLabel,()=>{
+        draftSteps[idx].action=actLabel;
+        actionInput.value=actLabel;
+      },'quick-chip'));
+    }
+    card.append(chips);
+    box.append(card);
   });
 }
 
 function showRuleEditor(rule){
   editingRuleId=rule?.id||'';
+  el('ruleEditorTitle').textContent=rule?'编辑任务分工':'新建任务分工';
   el('ruleScenario').value=rule?.scenario||'';
   el('ruleNote').value=rule?.note||'';
   draftSteps=rule?.steps?.length
     ? rule.steps.map(s=>({client:s.client,action:s.action||''}))
-    : [{client:rule?.client||defaultPilot||'codex',action:''}];
+    : [{client:rule?.client||defaultPilot||toolOrder()[0]||'codex',action:''}];
+  renderScenePresets();
   renderStepEditor();
   el('ruleError').textContent='';
   el('ruleEditor').hidden=false;
@@ -1379,38 +1574,118 @@ function hideRuleEditor(){
   el('ruleError').textContent='';
 }
 
+function buildRecommendedPresets(){
+  const avail=availableActiveClients();
+  const pick=(preferred,fallback)=>avail.includes(preferred)?preferred:(avail[fallback]||avail[0]||'codex');
+  const multi=settings?.labs?.multiStep!==false&&avail.length>=2;
+  const presets=[
+    {
+      scenario:'写方案',
+      desc:multi?'先用 Antigravity 发散起草，再用 Codex 挑刺评审并直接改好。':'优先交给最擅长的工具起草结构化方案。',
+      steps:multi
+        ? [{client:pick('agy',0),action:'起草方案'},{client:pick('codex',1),action:'评审并修改'}]
+        : [{client:pick('agy',0),action:'起草方案'}]
+    },
+    {
+      scenario:'代码开发',
+      desc:'改代码、跑测试、修编译错误统一交给主编码工具。',
+      steps:[{client:pick('codex',0),action:'编写并验证'}]
+    },
+    {
+      scenario:'代码评审',
+      desc:'换一个不同视角的工具只读审查风险、边界和遗漏。',
+      steps:[{client:pick('claude',avail.length-1),action:'深度审查'}]
+    }
+  ];
+  const existing=new Set(routingRules.map(r=>r.scenario.trim().toLowerCase()));
+  return presets.filter(p=>!existing.has(p.scenario.toLowerCase()));
+}
+
+function renderFlowTrack(steps){
+  const track=element('div',null,'flow-track');
+  steps.forEach((s,idx)=>{
+    if(idx>0){
+      const arr=svgIcon('icon-arrow');
+      arr.classList.add('flow-arrow');
+      track.append(arr);
+    }
+    const node=element('div',null,'flow-node');
+    if(steps.length>1)node.append(element('span',String(idx+1),'flow-num'));
+    node.append(element('strong',names[s.client]||'自动'));
+    if(s.action)node.append(element('span',s.action));
+    track.append(node);
+  });
+  return track;
+}
+
 function renderRoutingPane(){
   if(!settings)return;
   const list=el('ruleList');
   list.replaceChildren();
   if(!routingRules.length){
-    list.append(element('div','当前全部按「AI 工具」顺序自动分配。使用中会逐步沉淀偏好，也可以点右上角「添加偏好」手动指定。','empty-state'));
-    return;
-  }
-  for(const rule of routingRules){
-    const row=element('div',null,'rule-row');
-    const main=element('div',null,'rule-main');
-    main.append(element('div',rule.scenario,'rule-title'));
-    const steps=rule.steps?.length?rule.steps:[{client:rule.client,action:''}];
-    const chain=element('div',null,'step-chain');
-    steps.forEach((s,idx)=>{
-      if(idx>0)chain.append(element('span','→','step-arrow'));
-      chain.append(element('span',(names[s.client]||'自动')+(s.action?' · '+s.action:''),'step-pill'));
-    });
-    main.append(chain);
-    if(rule.note)main.append(element('div',rule.note,'rule-note'));
-    const toggleLabel=element('label',null,'switch');
-    const chk=document.createElement('input');
-    chk.type='checkbox';chk.checked=!!rule.active;
-    chk.onchange=()=>act({action:'routing',id:crypto.randomUUID(),op:'toggle',rule:{id:rule.id}});
-    toggleLabel.append(chk,element('i'));
-    row.append(
-      main,toggleLabel,
-      button('编辑',()=>showRuleEditor(rule),'btn-ghost'),
-      button('删除',()=>act({action:'routing',id:crypto.randomUUID(),op:'remove',rule:{id:rule.id}}),'btn-danger')
+    const empty=element('div',null,'empty-state');
+    empty.append(
+      element('span','默认按「AI 工具」顺序自动分配，无需配置即可直接用。'),
+      element('span','想固定常用场景或双工具接力？点下方推荐模板一键启用，或点右上角「添加分工」。')
     );
-    list.append(row);
+    list.append(empty);
+  }else{
+    for(const rule of routingRules){
+      const card=element('div',null,'rule-card'+(rule.active?'':' inactive'));
+      const head=element('div',null,'rule-head');
+      head.append(element('span',rule.scenario,'rule-title'));
+      if(!rule.active)head.append(element('span','已停用','status-chip'));
+      const actions=element('div',null,'rule-actions');
+      const toggleLabel=element('label',null,'switch');
+      toggleLabel.title=rule.active?'停用这条分工':'启用这条分工';
+      const chk=document.createElement('input');
+      chk.type='checkbox';chk.checked=!!rule.active;
+      chk.onchange=()=>act({action:'routing',id:crypto.randomUUID(),op:'toggle',rule:{id:rule.id}});
+      toggleLabel.append(chk,element('i'));
+      actions.append(
+        button('编辑',()=>showRuleEditor(rule),'btn-ghost'),
+        button('删除',async()=>{
+          if(await confirmAction(`删除「${rule.scenario}」分工？`,'删除后该场景恢复按「AI 工具」顺序自动分配。')){
+            await act({action:'routing',id:crypto.randomUUID(),op:'remove',rule:{id:rule.id}});
+            showToast(`已删除「${rule.scenario}」分工`);
+          }
+        },'btn-danger'),
+        toggleLabel
+      );
+      head.append(actions);
+      card.append(head);
+
+      const steps=rule.steps?.length?rule.steps:[{client:rule.client,action:''}];
+      card.append(renderFlowTrack(steps));
+      if(rule.note)card.append(element('p',rule.note,'rule-note'));
+      list.append(card);
+    }
   }
+
+  const presetWrap=el('routingPresets');
+  presetWrap.replaceChildren();
+  const presets=buildRecommendedPresets();
+  if(!presets.length)return;
+  const pHead=element('div',null,'preset-head');
+  pHead.append(element('h3','推荐分工模板'),element('span','点一下即可启用，启用后可随时修改'));
+  const grid=element('div',null,'preset-grid');
+  for(const preset of presets){
+    const card=button('',async()=>{
+      const ok=await act({
+        action:'routing',id:crypto.randomUUID(),op:'upsert',
+        rule:{scenario:preset.scenario,client:preset.steps[0].client,steps:preset.steps,note:'',active:true}
+      });
+      if(ok){
+        showToast(`已启用「${preset.scenario}」分工`);
+        renderRoutingPane();
+      }
+    },'preset-card');
+    const top=element('div',null,'preset-card-top');
+    top.append(element('strong',preset.scenario),element('span','+ 启用','preset-add'));
+    card.append(top,renderFlowTrack(preset.steps),element('p',preset.desc,'preset-desc'));
+    grid.append(card);
+  }
+  presetWrap.append(pHead,grid);
 }
 
 /* ---------- Network / Polling / Background Notifications ---------- */
@@ -1420,6 +1695,7 @@ async function diagnose(force=false){
   try{
     const {hosts:hostsData,install}=await request({action:'hosts',force});
     health=hostsData;lastInstall=install;
+    hydrateCatalogs(hostsData);
     if(el('settingsModal').open)renderHostCards(hostsData,install);
     if(install?.state==='busy')setTimeout(()=>diagnose(true),2500);
     updateHealth();
@@ -1566,9 +1842,16 @@ for(const dialog of document.querySelectorAll('dialog.wide-modal')){
   dialog.addEventListener('click',e=>{if(e.target===dialog)dialog.close();});
 }
 el('historySearch').oninput=renderHistoryModal;
+el('historySearch').onkeydown=e=>{
+  if(e.key==='Enter'){
+    const first=el('historyContent').querySelector('.history-row');
+    if(first){e.preventDefault();first.click();}
+  }
+};
+if(el('archiveSearch'))el('archiveSearch').oninput=renderArchiveModal;
 
 for(const btn of document.querySelectorAll('[data-archive-tab]')){
-  btn.onclick=()=>{archiveTab=btn.dataset.archiveTab;hideNoteEditor();renderArchiveModal();};
+  btn.onclick=()=>{archiveTab=btn.dataset.archiveTab;if(el('archiveSearch'))el('archiveSearch').value='';hideNoteEditor();renderArchiveModal();};
 }
 el('addNoteBtn').onclick=()=>showNoteEditor();
 el('cancelNoteBtn').onclick=hideNoteEditor;
@@ -1622,14 +1905,32 @@ window.addEventListener('focus',()=>{if(!selected)showHomeState();});
 for(const btn of document.querySelectorAll('[data-settings-tab]')){
   btn.onclick=()=>{
     settingsTab=btn.dataset.settingsTab;
+    openModelPicker='';
     hideRuleEditor();
     renderSettingsTabs();
+    if(settingsTab==='tools'&&health)renderHostCards(health,lastInstall);
     if(settingsTab==='routing')renderRoutingPane();
     if(settingsTab==='labs')renderLabsPane();
   };
 }
+el('settingsModal').addEventListener('click',()=>{
+  if(openModelPicker){openModelPicker='';if(health)renderHostCards(health,lastInstall);}
+});
+el('settingsModal').addEventListener('cancel',e=>{
+  if(openModelPicker){
+    e.preventDefault();openModelPicker='';if(health)renderHostCards(health,lastInstall);
+  }else if(!el('ruleEditor').hidden){
+    e.preventDefault();hideRuleEditor();
+  }
+});
+el('archiveModal').addEventListener('cancel',e=>{
+  if(!el('noteEditor').hidden){
+    e.preventDefault();hideNoteEditor();
+  }
+});
+el('ruleScenario').oninput=renderScenePresets;
 el('refreshHosts').onclick=()=>diagnose(true);
-el('addRuleBtn').onclick=()=>showRuleEditor();
+el('addRuleBtn').onclick=()=>{if(!el('ruleEditor').hidden&&!editingRuleId)hideRuleEditor();else showRuleEditor();};
 el('addStepBtn').onclick=()=>{
   if(draftSteps.length>=3)return;
   const used=draftSteps.at(-1)?.client;

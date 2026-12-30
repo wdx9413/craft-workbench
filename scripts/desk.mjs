@@ -950,7 +950,10 @@ export async function start(dirs,options={}){
       if(desktop&&r.action==='resultRoot')return json(tasks.resultRoot(r.id));
       if(r.action==='output')return json({text:tasks.output(r.id),brief:tasks.brief(r.id)});
       if(r.action==='hosts')return json({hosts:await tasks.diagnose(!!r.force),install});
-      if(r.action==='models')return json({client:r.client,models:await tasks.manager.models(r.client)});
+      if(r.action==='models'){
+        const catalog=await tasks.manager.modelCatalog(r.client);
+        return json({client:r.client,models:catalog.map(m=>m.id),catalog});
+      }
       if(r.action==='login')return json(tasks.manager.launchLogin(r.client));
       if(r.action==='install'){
         if(r.confirm!==true||!hosts.includes(r.client)||install?.state==='busy')return json({},400);
