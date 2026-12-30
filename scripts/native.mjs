@@ -72,6 +72,42 @@ export function argumentsFor({client, permission, session, model, effort, bypass
     ...m,...e,...(session?['--resume',session]:[])];
 }
 
+const AGY_EFFORT_SUFFIX=/-(low|medium|high|xhigh|max)$/i;
+
+export function resolveAgyModelId(desiredModel,desiredEffort,modelsPayload){
+  const model=typeof desiredModel==='string'?desiredModel.trim():'';
+  const effort=typeof desiredEffort==='string'?desiredEffort.trim().toLowerCase():'';
+  if(!model&&!effort)return '';
+  const available=Array.isArray(modelsPayload?.availableModels)?modelsPayload.availableModels:[];
+  const current=typeof modelsPayload?.currentModelId==='string'?modelsPayload.currentModelId:'';
+  const ids=new Set(available.map(m=>m?.modelId).filter(Boolean));
+  if(!ids.size){
+    if(model&&effort&&!AGY_EFFORT_SUFFIX.test(model))return `${model}-${effort}`;
+    return model;
+  }
+  let target='';
+  if(model&&ids.has(model)&&!effort){
+    target=model;
+  }else{
+    const base=model?model.replace(AGY_EFFORT_SUFFIX,''):current.replace(AGY_EFFORT_SUFFIX,'');
+    if(base){
+      if(effort&&ids.has(`${base}-${effort}`))target=`${base}-${effort}`;
+      else if(model){
+        for(const fallback of ['high','medium','low','xhigh']){
+          if(ids.has(`${base}-${fallback}`)){target=`${base}-${fallback}`;break;}
+        }
+        if(!target&&ids.has(base))target=base;
+        if(!target){
+          const prefix=available.find(m=>typeof m?.modelId==='string'&&m.modelId.startsWith(`${base}-`));
+          if(prefix)target=prefix.modelId;
+        }
+      }
+    }
+  }
+  if(!target||target===current)return '';
+  return target;
+}
+
 function check(ok) {
   if (!ok) throw Error('原生会话、权限或执行结果不符，请核对客户端');
 }
@@ -172,12 +208,18 @@ export function conversation(job, io) {
 
   // agy ACP stdio channel.
   const send=msg=>io.write({jsonrpc:'2.0',...msg});
-  let waiting;
+  let waiting,pendingModelId='';
   function request(n,method,params) {
     waiting=n;send({id:n,method,params});
   }
   request(1,'initialize',{protocolVersion:1,clientCapabilities:{}});
   const prompt=()=>request(4,'session/prompt',{sessionId:id,prompt:[{type:'text',text:job.text}]});
+  const setModelOrPrompt=()=>{
+    if(pendingModelId){
+      const next=pendingModelId;pendingModelId='';
+      request(5,'session/set_model',{sessionId:id,modelId:next});
+    }else prompt();
+  };
   return m=>{
     const p=m.params||{};
     if(m.method && m.id!=null) {
@@ -208,12 +250,14 @@ export function conversation(job, io) {
         break;
       case 2: {
         bind(r.sessionId??id);
+        pendingModelId=resolveAgyModelId(job.model,job.effort,r.models);
         const modeId=editing?'default':'plan';
-        if(r.modes?.currentModeId===modeId)prompt();
+        if(r.modes?.currentModeId===modeId)setModelOrPrompt();
         else request(3,'session/set_mode',{sessionId:id,modeId});
         break;
       }
-      case 3:prompt();break;
+      case 3:setModelOrPrompt();break;
+      case 5:prompt();break;
       case 4:check(r.stopReason==='end_turn');io.done();
     }
   };

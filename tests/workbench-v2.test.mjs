@@ -13,10 +13,10 @@ import {
 } from '../scripts/notes.mjs';
 import {
   parseCodexQuota,parseCodexHooks,parseCodexModels,parseCodexModelCatalog,
-  readClaudeModelCatalog,parseAgyQuota,isExplicitLoggedOut,defaultCodexProbe,
-  hostManager,CLAUDE_MODELS
+  readClaudeModelCatalog,parseAgyQuota,parseAgyModelCatalog,isExplicitLoggedOut,
+  defaultCodexProbe,hostManager,CLAUDE_MODELS
 } from '../scripts/hosts.mjs';
-import {argumentsFor,conversation} from '../scripts/native.mjs';
+import {argumentsFor,conversation,resolveAgyModelId} from '../scripts/native.mjs';
 import {
   openLedger,defaultRoutingState,normalizeRoutingRule,
   detectRoutingInstruction,recordRoutingEvidence,matchRoutingRule
@@ -491,4 +491,64 @@ test('model catalog extracts Codex per-model reasoning efforts and Claude underl
   assert.deepEqual(proxyCat.find(m=>m.id==='opus').efforts,[]);
   assert.ok(proxyCat.find(m=>m.id==='opus').effortNote);
   assert.doesNotMatch(JSON.stringify(proxyCat),/sk-secret/);
+});
+
+test('Antigravity ACP model catalog parses per-model efforts and sends session/set_model before prompt',()=>{
+  const sessionResult={
+    sessionId:'s-agy-1',
+    models:{
+      currentModelId:'gemini-4-neon-high',
+      availableModels:[
+        {modelId:'gemini-4-neon-low',name:'Gemini Neon (Low)'},
+        {modelId:'gemini-4-neon-medium',name:'Gemini Neon (Medium)'},
+        {modelId:'gemini-4-neon-high',name:'Gemini Neon (High)'},
+        {modelId:'gemini-4-neon-xhigh',name:'Gemini Neon (XHigh)'},
+        {modelId:'gemini-4-carbon-low',name:'Gemini Carbon (Low)'},
+        {modelId:'gemini-4-carbon-high',name:'Gemini Carbon (High)'},
+        {modelId:'gemini-pro-orchestrator-neon',name:'Orchestrator (Neon)'}
+      ]
+    },
+    configOptions:[
+      {
+        id:'model',currentValue:'gemini-4-neon',
+        options:[
+          {value:'gemini-4-neon',name:'Gemini Neon'},
+          {value:'gemini-4-carbon',name:'Gemini Carbon'},
+          {value:'gemini-pro-orchestrator-neon',name:'Orchestrator (Neon)'}
+        ]
+      },
+      {id:'thought_level',currentValue:'high',options:[{value:'low'},{value:'medium'},{value:'high'},{value:'xhigh'}]}
+    ]
+  };
+  const cat=parseAgyModelCatalog(sessionResult);
+  assert.deepEqual(cat.map(m=>m.id),['gemini-4-neon','gemini-4-carbon','gemini-pro-orchestrator-neon']);
+  assert.deepEqual(cat[0].efforts,['low','medium','high','xhigh']);
+  assert.equal(cat[0].isDefault,true);
+  assert.equal(cat[0].defaultEffort,'high');
+  assert.deepEqual(cat[1].efforts,['low','high']);
+  assert.deepEqual(cat[2].efforts,[]);
+
+  assert.equal(resolveAgyModelId('gemini-4-neon','medium',sessionResult.models),'gemini-4-neon-medium');
+  assert.equal(resolveAgyModelId('','low',sessionResult.models),'gemini-4-neon-low');
+  assert.equal(resolveAgyModelId('gemini-pro-orchestrator-neon','',sessionResult.models),'gemini-pro-orchestrator-neon');
+  assert.equal(resolveAgyModelId('gemini-4-neon','high',sessionResult.models),'');
+
+  // Verify ACP conversation sends session/set_model (id:5) before session/prompt (id:4).
+  const sent=[];
+  let done=false;
+  const recv=conversation({client:'agy',permission:'ask',cwd:'/tmp',text:'hello',model:'gemini-4-neon',effort:'medium'},{
+    write:m=>sent.push(m),
+    session:()=>{},
+    text:()=>{},
+    ask:()=>{},
+    done:()=>{done=true;}
+  });
+  recv({id:1,result:{}});
+  recv({id:2,result:{sessionId:'s-agy-1',modes:{currentModeId:'default'},models:sessionResult.models}});
+  assert.equal(sent.at(-1).method,'session/set_model');
+  assert.equal(sent.at(-1).params.modelId,'gemini-4-neon-medium');
+  recv({id:5,result:{}});
+  assert.equal(sent.at(-1).method,'session/prompt');
+  recv({id:4,result:{stopReason:'end_turn'}});
+  assert.equal(done,true);
 });

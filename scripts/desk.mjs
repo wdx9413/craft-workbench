@@ -239,11 +239,15 @@ export function queue(dirs,{env=process.env,launch=spawn,find=executable,notify=
   const jobs=new Map();
   let signedOut=new Set();
   const quotas=new Map();
+  const modelCatalogs=new Map();
   const manager=hostManager(bins,env,undefined,undefined,update=>{
     if(!update?.client)return;
     if(update.login==='ready')signedOut.delete(update.client);
     if(update.quota&&typeof update.quota.remainingPercent==='number'){
       quotas.set(update.client,update.quota);
+    }
+    if(Array.isArray(update.modelCatalog)&&update.modelCatalog.length){
+      modelCatalogs.set(update.client,update.modelCatalog);
     }
     changed();
   });
@@ -261,6 +265,7 @@ export function queue(dirs,{env=process.env,launch=spawn,find=executable,notify=
     for(const h of results){
       if(h.quota&&typeof h.quota.remainingPercent==='number')quotas.set(h.client,h.quota);
       else quotas.delete(h.client);
+      if(Array.isArray(h.modelCatalog)&&h.modelCatalog.length)modelCatalogs.set(h.client,h.modelCatalog);
     }
     changed();
     return results;
@@ -541,7 +546,7 @@ export function queue(dirs,{env=process.env,launch=spawn,find=executable,notify=
       pump();
       if(closing&&![...jobs.values()].some(live))ledger?.close();
     });
-    const receive=conversation({...j,text:input,cwd:dir.root},{
+    const receive=conversation({...j,text:input,cwd:dir.root,model:settings.tools[j.client]?.model||'',effort:settings.tools[j.client]?.effort||''},{
       usage:n=>{if(Number.isSafeInteger(n)&&n>0)j.load=Math.max(j.load,n);},
       activity:label=>{
         j.activity={label:clean(String(label)).slice(0,80),count:(j.activity?.count||0)+1};
@@ -874,6 +879,7 @@ export function queue(dirs,{env=process.env,launch=spawn,find=executable,notify=
     return {
       rev,clients,defaultPilot:defaultPilot(),settings,stats:stats(),
       quotas:Object.fromEntries(quotas),
+      modelCatalogs:Object.fromEntries(modelCatalogs),
       notes:[...envNotes.values()].filter(n=>n.status!=='revoked'&&['folder','web','device'].includes(n.kind)),
       routing:{rules:routingState.rules},
       projects:projects.map(p=>({name:p.inbox?'':clean(basename(p.root)),

@@ -277,6 +277,117 @@ export function defaultCodexProbe(bin,env,cwd,timeoutMs=4500,spawnFn=spawn){
   });
 }
 
+export function parseAgyModelCatalog(sessionResult){
+  if(!sessionResult||typeof sessionResult!=='object')return [];
+  const configOpts=Array.isArray(sessionResult.configOptions)?sessionResult.configOptions:[];
+  const modelCfg=configOpts.find(c=>c?.id==='model'||c?.category==='model');
+  const thoughtCfg=configOpts.find(c=>c?.id==='thought_level'||c?.category==='thought_level');
+  const available=Array.isArray(sessionResult.models?.availableModels)?sessionResult.models.availableModels:[];
+  const currentModelId=typeof sessionResult.models?.currentModelId==='string'?sessionResult.models.currentModelId:'';
+  const currentBase=typeof modelCfg?.currentValue==='string'?modelCfg.currentValue:currentModelId.replace(/-(low|medium|high|xhigh|max)$/i,'');
+  const currentEffort=typeof thoughtCfg?.currentValue==='string'?thoughtCfg.currentValue:'';
+  const availIds=new Set(available.map(m=>m?.modelId).filter(Boolean));
+  const effortOrder=['low','medium','high','xhigh','max'];
+
+  if(Array.isArray(modelCfg?.options)&&modelCfg.options.length){
+    return modelCfg.options.map(opt=>{
+      const id=typeof opt?.value==='string'?opt.value.trim():'';
+      if(!id)return null;
+      const label=typeof opt?.name==='string'&&opt.name.trim()?opt.name.trim():id;
+      const efforts=effortOrder.filter(lvl=>availIds.has(`${id}-${lvl}`));
+      const isDefault=id===currentBase;
+      const defaultEffort=isDefault&&efforts.includes(currentEffort)?currentEffort:(efforts.includes('high')?'high':efforts[0]||'');
+      return {
+        id,
+        label,
+        sublabel:isDefault?'默认':'',
+        description:efforts.length?'':'自动决策思考深度',
+        isDefault,
+        defaultEffort,
+        efforts,
+        effortNote:efforts.length?'':'当前所选模型自动决策思考深度，无需手动调节'
+      };
+    }).filter(Boolean);
+  }
+  const grouped=new Map();
+  for(const item of available){
+    const rawId=typeof item?.modelId==='string'?item.modelId.trim():'';
+    if(!rawId)continue;
+    const match=/^(.+)-(low|medium|high|xhigh|max)$/i.exec(rawId);
+    const base=match?match[1]:rawId;
+    const lvl=match?match[2].toLowerCase():'';
+    if(!grouped.has(base)){
+      const cleanName=typeof item?.name==='string'?item.name.replace(/\s*\((Low|Medium|High|XHigh|Max)\)\s*$/i,'').trim():base;
+      grouped.set(base,{id:base,label:cleanName||base,efforts:[]});
+    }
+    if(lvl&&!grouped.get(base).efforts.includes(lvl))grouped.get(base).efforts.push(lvl);
+  }
+  return [...grouped.values()].map(g=>{
+    const efforts=effortOrder.filter(l=>g.efforts.includes(l));
+    const isDefault=g.id===currentBase;
+    return {
+      id:g.id,
+      label:g.label,
+      sublabel:isDefault?'默认':'',
+      description:efforts.length?'':'自动决策思考深度',
+      isDefault,
+      defaultEffort:efforts.includes('high')?'high':efforts[0]||'',
+      efforts,
+      effortNote:efforts.length?'':'当前所选模型自动决策思考深度，无需手动调节'
+    };
+  });
+}
+
+export function defaultAgyModelProbe(bin,env,cwd,timeoutMs=7500,spawnFn=spawn){
+  return new Promise(resolve=>{
+    let settled=false,buf='',catalog=[];
+    let child;
+    const finish=()=>{
+      if(settled)return;
+      settled=true;
+      clearTimeout(timer);
+      try{child?.stdin?.end();}catch{ /* already closed */ }
+      try{child?.kill();}catch{ /* already exited */ }
+      resolve(catalog);
+    };
+    const timer=setTimeout(finish,timeoutMs);
+    timer.unref?.();
+    try{
+      child=spawnFn(bin,['acp','--sandbox'],{cwd,env:childEnvironment(env,cwd),windowsHide:true,stdio:['pipe','pipe','ignore']});
+    }catch{finish();return;}
+    child.on('error',finish);
+    child.on('close',finish);
+    child.stdin?.on('error',finish);
+    child.stdout?.on('error',finish);
+    child.stdout.setEncoding('utf8');
+    child.stdout.on('data',chunk=>{
+      buf+=chunk;
+      if(buf.length>1024*1024){finish();return;}
+      let idx;
+      while((idx=buf.indexOf('\n'))!==-1){
+        const line=buf.slice(0,idx);buf=buf.slice(idx+1);
+        if(!line.trim())continue;
+        try{
+          const msg=JSON.parse(line);
+          if(msg.id===1&&msg.result){
+            child.stdin.write(JSON.stringify({jsonrpc:'2.0',id:2,method:'session/new',params:{cwd,mcpServers:[]}})+'\n');
+          }else if(msg.id===2&&msg.result){
+            catalog=parseAgyModelCatalog(msg.result);
+            if(msg.result.sessionId){
+              child.stdin.write(JSON.stringify({jsonrpc:'2.0',id:3,method:'session/close',params:{sessionId:msg.result.sessionId}})+'\n');
+            }else finish();
+          }else if(msg.id===3){
+            finish();
+          }
+        }catch{ /* ignore malformed frame */ }
+      }
+    });
+    try{
+      child.stdin.write(JSON.stringify({jsonrpc:'2.0',id:1,method:'initialize',params:{protocolVersion:1,clientCapabilities:{}}})+'\n');
+    }catch{finish();}
+  });
+}
+
 export function isExplicitLoggedOut(client,error){
   if(!error)return false;
   if(error.killed||error.signal||error.code==='ETIMEDOUT')return false;
@@ -294,12 +405,46 @@ export function hostManager(bins,env,invoke=execute,probe,onUpdate) {
   const quotaCache=new Map();
   const loginCache=new Map();
   let agyQuotaInFlight=null;
+  let agyModelsInFlight=null;
+  let agyModelsAt=0;
   const QUOTA_TTL_MS=60000;
+  const MODEL_TTL_MS=300000;
   const run=async(bin,args,timeout=10000)=>{
     const result=await invoke(bin,args,{cwd,env:childEnvironment(env,cwd),windowsHide:true,timeout,maxBuffer:4*1024*1024});
     return result.stdout;
   };
   const codexProbe=probe?.codex||(invoke===execute?(bin)=>defaultCodexProbe(bin,env,cwd):async()=>({quota:null,hooks:null,models:[]}));
+  const agyModelProbe=probe?.agyModels||(invoke===execute?(bin)=>defaultAgyModelProbe(bin,env,cwd):async()=>[]);
+  const fetchAgyModels=async(bin)=>{
+    try{
+      const catalog=await agyModelProbe(bin);
+      if(Array.isArray(catalog)&&catalog.length){
+        catalogCache.set('agy',catalog);
+        modelCache.set('agy',catalog.map(m=>m.id));
+        agyModelsAt=Date.now();
+        loginCache.set('agy','ready');
+        onUpdate?.({client:'agy',login:'ready',modelCatalog:catalog});
+      }
+      return catalogCache.get('agy')||[];
+    }catch{return catalogCache.get('agy')||[];}
+  };
+  const scheduleAgyModels=(bin)=>{
+    if(agyModelsInFlight)return agyModelsInFlight;
+    agyModelsInFlight=fetchAgyModels(bin).finally(()=>{agyModelsInFlight=null;});
+    return agyModelsInFlight;
+  };
+  const agyModelsCachedOrAsync=async(bin)=>{
+    const cached=catalogCache.get('agy');
+    if(cached?.length&&Date.now()-agyModelsAt<MODEL_TTL_MS)return cached;
+    const pending=scheduleAgyModels(bin);
+    return new Promise(resolve=>{
+      let settled=false;
+      const done=val=>{if(settled)return;settled=true;clearTimeout(timer);resolve(val);};
+      const timer=setTimeout(()=>done(cached||[]),120);
+      timer.unref?.();
+      pending.then(val=>done(val?.length?val:(cached||[])),()=>done(cached||[]));
+    });
+  };
   const fetchAgyQuota=async(bin)=>{
     try{
       const raw=await run(bin,['usage','--json'],15000);
@@ -399,7 +544,9 @@ export function hostManager(bins,env,invoke=execute,probe,onUpdate) {
       report.modelCatalog=catalog;
     }else if(client==='agy'&&report.login!=='missing'){
       report.quota=await agyQuotaProbe(bin).catch(()=>null);
-      if(report.quota&&report.login==='unknown'){
+      const agyCat=await agyModelsCachedOrAsync(bin).catch(()=>[]);
+      if(agyCat.length)report.modelCatalog=agyCat;
+      if((report.quota||agyCat.length)&&report.login==='unknown'){
         report.login='ready';
         loginCache.set('agy','ready');
       }
@@ -407,7 +554,7 @@ export function hostManager(bins,env,invoke=execute,probe,onUpdate) {
     return report;
   }
   const status=(force=false)=>{
-    if(force)quotaCache.clear();
+    if(force){quotaCache.clear();agyModelsAt=0;}
     return checking??=Promise.all(hosts.map(inspect)).finally(()=>{checking=null;});
   };
   async function modelCatalog(client){
@@ -430,6 +577,9 @@ export function hostManager(bins,env,invoke=execute,probe,onUpdate) {
         modelCache.set('codex',catalog.map(m=>m.id));
       }
       return catalog;
+    }
+    if(client==='agy'){
+      return scheduleAgyModels(bin);
     }
     return [];
   }

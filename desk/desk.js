@@ -1335,10 +1335,8 @@ function renderHostCards(hostsData,install){
       card.append(loginBar);
     }
 
-    // Model & Model-Aware Reasoning Effort Controls
-    if(client==='agy'){
-      card.append(element('div','模型与思考深度由 Antigravity 客户端统一管理。','tool-managed-note'));
-    }else if(login!=='missing'){
+    // Model & Model-Aware Reasoning Effort Controls (supported across Codex, Antigravity, and Claude)
+    if(login!=='missing'){
       const catalog=modelCatalogs.get(client)||[];
       const activeModel=resolveActiveModel(client,cfg.model||'');
       const defaultModel=catalog.find(m=>m.isDefault)||catalog[0]||null;
@@ -1373,6 +1371,7 @@ function renderHostCards(hostsData,install){
       }else{
         trigger.append(element('span','跟随工具默认','model-trigger-name'));
         if(defaultModel)trigger.append(element('span','当前：'+defaultModel.label,'model-trigger-tag'));
+        else if(client==='agy')trigger.append(element('span','同步模型中…','model-trigger-tag'));
       }
       const chev=svgIcon('icon-chevron');
       chev.classList.add('model-trigger-chevron');
@@ -1405,8 +1404,8 @@ function renderHostCards(hostsData,install){
         defOpt.append(defMain,defCheck);
         pop.append(defOpt);
 
-        if(loadingModels.has(client)&&!catalog.length){
-          pop.append(element('div','正在获取可用模型…','model-opt-sub'));
+        if(!catalog.length){
+          pop.append(element('div',loadingModels.has(client)||client==='agy'?'正在获取可用模型…':'未获取到可选模型，点击重新检测','model-opt-sub'));
         }else{
           for(const m of catalog){
             const opt=button('',()=>pickModel(m.id),'model-opt'+(cfg.model===m.id?' selected':''));
@@ -1447,6 +1446,8 @@ function renderHostCards(hostsData,install){
           seg.append(button(EFFORT_LABELS[lvl]||lvl,()=>saveToolConfig(client,{effort:lvl}),'effort-pill'+(activeEff===lvl?' active':'')));
         }
         effortRow.append(seg);
+      }else if(!catalog.length&&client==='agy'){
+        effortRow.append(element('span','等待模型目录同步后自动显示可用档位…','effort-note'));
       }else{
         effortRow.append(element('span',activeModel?.effortNote||'当前所选模型不支持调节思考深度','effort-note'));
       }
@@ -1747,6 +1748,15 @@ function render(data){
       if(q&&typeof q.remainingPercent==='number'){
         h.quota=q;
         if(h.login==='unknown')h.login='ready';
+      }
+    }
+  }
+  if(data.modelCatalogs&&typeof data.modelCatalogs==='object'){
+    for(const [client,cat] of Object.entries(data.modelCatalogs)){
+      if(Array.isArray(cat)&&cat.length){
+        modelCatalogs.set(client,cat);
+        const h=health?.find(x=>x.client===client);
+        if(h){h.modelCatalog=cat;if(h.login==='unknown')h.login='ready';}
       }
     }
   }
