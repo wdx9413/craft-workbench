@@ -1187,8 +1187,15 @@ function showChecks(j,article,brief){
 function scrollThreadToBottom(){
   const thread=el('historyThread');
   if(!thread||thread.dataset.pinBottom!=='1')return;
+  const apply=()=>{
+    if(thread.isConnected&&thread.dataset.pinBottom==='1'){
+      thread.scrollTop=thread.scrollHeight;
+    }
+  };
+  apply();
   requestAnimationFrame(()=>{
-    if(thread.dataset.pinBottom==='1')thread.scrollTop=thread.scrollHeight;
+    apply();
+    requestAnimationFrame(apply);
   });
 }
 
@@ -1338,8 +1345,7 @@ function drawThread(reset=false){
     }else if(active(j))updateOutput(j,row.querySelector('.answer'));
   }
   for(const node of rows.values())node.remove();
-  if(reset){
-    thread.scrollTop=thread.scrollHeight;
+  if(reset||thread.dataset.pinBottom==='1'){
     scrollThreadToBottom();
   }else{
     thread.scrollTop=scroll;

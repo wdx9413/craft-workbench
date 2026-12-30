@@ -962,11 +962,13 @@ dialog.wide-modal.history-modal{width:min(1080px,94vw);height:min(86dvh,760px)}
 }
 .history-composer-foot{display:flex;align-items:center;justify-content:flex-end;gap:8px}
 .history-tool-select{
-  margin-right:auto;padding:3px 9px;border-radius:8px;font-size:12px;color:var(--muted);
-  background:transparent;border:1px solid transparent;transition:background .12s,color .12s,border-color .12s;
+  margin-right:auto;padding:4px 24px 4px 10px;border-radius:8px;font-size:12px;font-weight:520;color:var(--ink-2);
+  background:var(--paper) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%23687387' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E") no-repeat right 7px center;
+  border:1px solid var(--line);-webkit-appearance:none;appearance:none;
+  transition:border-color .12s,color .12s,background-color .12s;
 }
 .history-tool-select:hover,.history-tool-select:focus{
-  background:var(--paper);border-color:var(--line-strong);color:var(--ink);outline:none;
+  border-color:var(--line-strong);color:var(--ink);outline:none;
 }
 .history-composer-box button[type="submit"]{
   width:30px;height:30px;flex:none;border-radius:999px;border:0;
