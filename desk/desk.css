@@ -279,6 +279,46 @@ article,#dock{width:min(calc(100% - 40px),740px);margin:0 auto}
 }
 .note-badge.warn{color:#9a5813;border-color:rgba(221,134,41,.35);background:rgba(221,134,41,.08)}
 
+/* macOS System Permissions Banner & Settings Card */
+.perm-banner{
+  display:flex;align-items:center;justify-content:space-between;gap:12px;
+  margin:0 0 10px;padding:11px 14px;border-radius:14px;
+  background:var(--paper);border:1px solid var(--line-strong);box-shadow:var(--shadow-sm);
+  font-size:12.5px;color:var(--ink-2);
+}
+.perm-banner-copy{display:flex;flex-direction:column;gap:2px;min-width:0}
+.perm-banner-copy strong{font-size:13px;font-weight:600;color:var(--ink)}
+.perm-banner-copy span{font-size:12px;color:var(--muted)}
+.perm-banner-actions{display:flex;align-items:center;gap:6px;flex:none}
+.perm-section{
+  margin-top:16px;padding:14px 16px;border-radius:14px;
+  background:var(--paper);border:1px solid var(--line);
+}
+.perm-section-head{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:4px}
+.perm-section-head h3{margin:0;font-size:13.5px;font-weight:600;color:var(--ink)}
+.perm-section-note{margin:0 0 10px;font-size:12px;color:var(--muted)}
+.perm-list{display:flex;flex-direction:column;gap:8px}
+.perm-row{
+  display:flex;align-items:center;justify-content:space-between;gap:12px;
+  padding:9px 11px;border-radius:10px;background:var(--side);border:1px solid var(--line);
+}
+.perm-row-info{display:flex;flex-direction:column;gap:2px;min-width:0}
+.perm-row-title{display:flex;align-items:center;gap:6px;font-size:13px;font-weight:560;color:var(--ink)}
+.perm-row-desc{font-size:12px;color:var(--muted)}
+.perm-row-actions{display:flex;align-items:center;gap:8px;flex:none}
+.perm-status{font-size:12px;font-weight:540;padding:2px 8px;border-radius:999px}
+.perm-status.ok{color:#166534;background:rgba(34,197,94,.12)}
+.perm-status.missing{color:#9a5813;background:rgba(221,134,41,.12)}
+
+/* Full Conversation Reader Modal */
+.detail-head-copy{display:flex;flex-direction:column;gap:2px;min-width:0}
+.detail-head-copy h2{margin:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.detail-scroll{display:flex;flex-direction:column;gap:16px;padding-top:12px}
+.detail-turn{padding-bottom:14px;border-bottom:1px solid var(--line)}
+.detail-turn:last-child{border-bottom:none;padding-bottom:0}
+.detail-turn .question{margin-bottom:8px}
+.detail-turn .answer{margin-top:8px}
+
 /* Ultra-Clean Composer */
 #composer{
   padding:15px 16px 12px;background:var(--paper);

@@ -18,10 +18,13 @@ import {
   summarizeFolderDescription,extractNoteSignals,NOTE_KINDS
 } from './notes.mjs';
 import {defaultConfigPath,openConfigStore,openHostCache} from './config.mjs';
+import {openTraceLog} from './trace.mjs';
 
 export const COOLDOWN_MS=24*60*60*1000;
 export const STALE_SESSION_MS=24*60*60*1000;
 export const LOW_QUOTA_THRESHOLD=5;
+const COOLDOWN_ERROR=/(?:429|rate[_ -]?limit|too many requests|quota|usage[_ ]?limit|limit reached|out of credits|credit balance|insufficient[_ ]?quota|billing|not logged in|unauthorized|authentication|login required|expired token|额度|限流|未登录|登录已过期|enoent)/i;
+const AUTH_ERROR=/(?:not logged in|unauthorized|authentication|login required|expired token|未登录|登录已过期)/i;
 
 const live=j=>['running','approval','stopping'].includes(j.state);
 const clean=s=>s.replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/gu,'');
@@ -229,8 +232,9 @@ function summarizeReply(j){
   return '';
 }
 
-export function queue(dirs,{env=process.env,launch=spawn,find=executable,notify=()=>{},timeout=900000,ledger,desktop=false,inbox,discover=discoverEnvironment,attachmentsDir,configPath,hostCachePath}={}){
+export function queue(dirs,{env=process.env,launch=spawn,find=executable,notify=()=>{},timeout=900000,forceGraceMs,ledger,desktop=false,inbox,discover=discoverEnvironment,attachmentsDir,configPath,hostCachePath,tracePath}={}){
   if(dirs.length>12 || (!desktop&&!dirs.length))throw Error('可指定 1 至 12 个工作区');
+  const trace=openTraceLog(tracePath);
   const projects=[];
   const attachments=new Map();
   const pendingFollowups=new Map();
@@ -402,6 +406,7 @@ export function queue(dirs,{env=process.env,launch=spawn,find=executable,notify=
     else if(update.quotaRefreshing===false)quotaRefreshing.delete(update.client);
     if(update.quota&&typeof update.quota.remainingPercent==='number'){
       quotas.set(update.client,update.quota);
+      clearCooldownIfHealthy(update.client,update.quota);
       shouldPersist=true;
     }
     if(Array.isArray(update.modelCatalog)&&update.modelCatalog.length){
@@ -416,9 +421,11 @@ export function queue(dirs,{env=process.env,launch=spawn,find=executable,notify=
     const res=await manager.refreshQuota(client,force);
     if(res?.quota&&typeof res.quota.remainingPercent==='number'){
       quotas.set(client,res.quota);
+      clearCooldownIfHealthy(client,res.quota);
       saveHostCache();
       changed();
     }
+    trace.record('quota.refresh',{client,force,remainingPercent:res?.quota?.remainingPercent??null,refreshing:!!res?.refreshing});
     return {
       client,
       quota:res?.quota??quotas.get(client)??null,
@@ -441,7 +448,10 @@ export function queue(dirs,{env=process.env,launch=spawn,find=executable,notify=
         quotas.delete(h.client);
         continue;
       }
-      if(h.quota&&typeof h.quota.remainingPercent==='number')quotas.set(h.client,h.quota);
+      if(h.quota&&typeof h.quota.remainingPercent==='number'){
+        quotas.set(h.client,h.quota);
+        if(h.login!=='logged_out')clearCooldownIfHealthy(h.client,h.quota);
+      }
       else if(quotas.has(h.client))h.quota=quotas.get(h.client);
       if(Array.isArray(h.modelCatalog)&&h.modelCatalog.length)modelCatalogs.set(h.client,h.modelCatalog);
       else if(modelCatalogs.has(h.client))h.modelCatalog=modelCatalogs.get(h.client);
@@ -450,12 +460,25 @@ export function queue(dirs,{env=process.env,launch=spawn,find=executable,notify=
     changed();
     return results;
   }
-  function markCooldown(client,now=Date.now()){
-    if(!hosts.includes(client))return;
-    const next={...settings.cooldowns,[client]:now+COOLDOWN_MS};
+  function clearCooldownIfHealthy(client,quota){
+    if(!hosts.includes(client)||!settings.cooldowns?.[client])return;
+    if(signedOut.has(client))return;
+    if(!quota||typeof quota.remainingPercent!=='number'||quota.remainingPercent<=LOW_QUOTA_THRESHOLD)return;
+    const next={...settings.cooldowns};
+    delete next[client];
     settings=personal({...settings,cooldowns:next});
     ledger?.setGuidance?.(undefined,settings);
     syncConfigFile();
+    trace.record('cooldown.clear',{client,reason:'healthy_quota',remainingPercent:quota.remainingPercent});
+  }
+  function markCooldown(client,now=Date.now(),reason='quota_or_unavailable'){
+    if(!hosts.includes(client))return;
+    const until=now+COOLDOWN_MS;
+    const next={...settings.cooldowns,[client]:until};
+    settings=personal({...settings,cooldowns:next});
+    ledger?.setGuidance?.(undefined,settings);
+    syncConfigFile();
+    trace.record('cooldown.set',{client,reason,until});
     changed();
   }
   const blocks=(j,dir)=>j.state==='unknown'&&overlaps(j.lock||j.root,dir.lock);
@@ -639,6 +662,7 @@ export function queue(dirs,{env=process.env,launch=spawn,find=executable,notify=
   }
   const save=j=>{ledger?.save(j);changed();};
   function stop(j,reason){
+    trace.record('job.stop',{jobId:j.id,client:j.client,state:j.state,reason});
     if(j.state==='queued'){cancelQueued(j);j.reason=reason;save(j);return;}
     if(!live(j)||j.state==='stopping')return;
     j.state='stopping';j.reason=reason;j.requests=[];changed();
@@ -724,7 +748,8 @@ export function queue(dirs,{env=process.env,launch=spawn,find=executable,notify=
       const toolCfg=settings.tools[j.client]||{};
       const effectiveModel=j.modelOverride||toolCfg.model||'';
       const effectiveEffort=j.effortOverride||toolCfg.effort||'';
-      child=j.child=launch(bins[j.client],argumentsFor({
+      const startedAt=Date.now();
+      const cliArgs=argumentsFor({
         ...j,
         model:effectiveModel,
         effort:effectiveEffort,
@@ -732,29 +757,62 @@ export function queue(dirs,{env=process.env,launch=spawn,find=executable,notify=
         fastExec:settings.labs.fastExec,
         images:imageRecords.map(a=>a.path),
         extraDirs:j.extraDirs||[]
-      }),{cwd:dir.root,env:envChild,
-        detached:process.platform!=='win32',windowsHide:true,shell:false,stdio:['pipe','pipe','ignore']});
-    }catch{
-      j.state='failed';j.reason='启动失败，请检查工作区和客户端或引用';j.text='';j.refs=[];save(j);return;
+      });
+      trace.record('job.launch',{
+        jobId:j.id,taskId:j.task,client:j.client,kind:j.kind,permission:j.permission,
+        cwd:dir.root,extraDirCount:(j.extraDirs||[]).length,model:effectiveModel,effort:effectiveEffort,
+        hasAddDir:cliArgs.includes('--add-dir'),resuming:!!j.session
+      });
+      child=j.child=launch(bins[j.client],cliArgs,{cwd:dir.root,env:envChild,
+        detached:process.platform!=='win32',windowsHide:true,shell:false,stdio:['pipe','pipe','pipe']});
+      j._startedAt=startedAt;
+    }catch(err){
+      trace.record('job.launch_error',{jobId:j.id,client:j.client,error:err?.message||'launch_failed'});
+      j.state='failed';j.reason='启动失败，请检查工作区和客户端状态';j.text='';j.refs=[];save(j);return;
     }
-    let complete=false,buffer='';
+    let complete=false,forcedCleanup=false,spawnFailed=false,buffer='',stderrText='';
     const abort=reason=>{if(!complete&&j.state!=='stopping'){j.error=true;stop(j,reason);}};
-    j.timer=setTimeout(()=>stop(j,'已超时，请核对原生会话'),timeout);
+    j.timer=setTimeout(()=>stop(j,'已超时，可直接重试或继续追问'),timeout);
     j.timer.unref?.();
-    child.on('error',()=>abort('客户端启动或连接失败'));
-    child.stdin.on('error',()=>abort('未确认接收，请核对原生会话'));
+    child.on('error',err=>{
+      if(err?.code==='ENOENT')spawnFailed=true;
+      abort('客户端启动或连接失败');
+    });
+    child.stdin.on('error',()=>abort('未确认接收，请重试'));
     child.stdout.setEncoding('utf8');
     child.stdout.on('error',()=>abort('客户端输出中断'));
+    if(child.stderr){
+      child.stderr.setEncoding?.('utf8');
+      child.stderr.on('data',chunk=>{
+        if(stderrText.length<4096)stderrText+=String(chunk).slice(0,4096-stderrText.length);
+      });
+    }
     child.on('close',code=>{
       clearTimeout(j.timer);clearTimeout(j.force);
+      let cooldownTriggered=false;
       if(j.state==='stopping')j.state=j.error?'failed':'cancelled';
-      else if(complete&&j.output.trim()&&(j.client!=='codex'||code===0))j.state='review';
+      else if(complete&&j.output.trim()&&(j.client!=='codex'||code===0||forcedCleanup))j.state='review';
       else {
         j.state='failed';
-        j.reason='未收到完整结果，请核对登录状态、权限和原生会话';
-        // Automatic 24-hour cooldown when a tool fails due to unavailability/quota/crash (not user stop).
-        if(!closing&&!j.parent)markCooldown(j.client);
+        const diagText=`${stderrText}\n${j.output.slice(-800)}`;
+        const curQuota=quotas.get(j.client);
+        const lowQuota=typeof curQuota?.remainingPercent==='number'&&curQuota.remainingPercent<=LOW_QUOTA_THRESHOLD;
+        const isQuotaOrAvail=spawnFailed||lowQuota||COOLDOWN_ERROR.test(diagText);
+        if(AUTH_ERROR.test(diagText))j.reason='登录状态已失效，请在设置中重新登录';
+        else if(isQuotaOrAvail)j.reason='额度或服务暂时不可用，已顺延其他工具';
+        else j.reason='本次未完成，可直接重试或继续追问';
+        // Only cool down a tool when quota is exhausted, auth failed, or the CLI itself is unavailable.
+        if(!closing&&!j.parent&&isQuotaOrAvail){
+          cooldownTriggered=true;
+          markCooldown(j.client,Date.now(),AUTH_ERROR.test(diagText)?'auth_failed':'quota_or_unavailable');
+        }
       }
+      trace.record('job.close',{
+        jobId:j.id,taskId:j.task,client:j.client,exitCode:code,complete,forcedCleanup,
+        finalState:j.state,reason:j.reason||'',steps:j.activity?.count||0,outputLen:j.output.length,
+        clipped:!!j.clipped,durationMs:j._startedAt?Date.now()-j._startedAt:null,
+        stderrSnippet:stderrText.trim().slice(-240),cooldownTriggered
+      });
       if(j.state==='review'&&j.briefing&&!j.clipped){
         j.brief=readBrief(j.output);
         j.outcome=j.brief?.type;
@@ -867,8 +925,13 @@ export function queue(dirs,{env=process.env,launch=spawn,find=executable,notify=
       done:()=>{
         if(j.requests.length)throw Error();
         complete=true;clearTimeout(j.timer);
+        trace.record('job.complete_signal',{
+          jobId:j.id,client:j.client,session:j.session||'',outputLen:j.output.length,
+          clipped:!!j.clipped,steps:j.activity?.count||0,durationMs:j._startedAt?Date.now()-j._startedAt:null
+        });
         if(!child.stdin.writableEnded)child.stdin.end();
-        j.force=setTimeout(()=>terminate(child,true),j.client==='codex'?10000:1500);
+        const grace=typeof forceGraceMs==='number'?forceGraceMs:(j.client==='codex'?10000:1500);
+        j.force=setTimeout(()=>{forcedCleanup=true;terminate(child,true);},grace);
       }
     });
     j.text='';j.refs=[];
@@ -1201,7 +1264,13 @@ export function queue(dirs,{env=process.env,launch=spawn,find=executable,notify=
         handoffContext,attachmentIds:[...attachmentIds],extraDirs:validatedExtraDirs,activity:null,
         expectBrief:briefing,briefing:briefing&&!strictReply.test(text.trim()),checkOf:reviewOf,transfer,renewed:!!transfer,goal:prev?.goal||handoffSource?.goal||prev?.nickname||text.trim().slice(0,360),load:transfer||handoffSource?0:prev?.load||0,
         ...dir,refs,planning,signals,nickname:prev?.nickname||handoffSource?.nickname,pinned:prev?.pinned||handoffSource?.pinned,text,title:text.trim().slice(0,96),output:'',state:'queued',requests:[],decisions:0,created:Date.now()};
-      save(j);jobs.set(id,j);pump();return;
+      save(j);jobs.set(id,j);
+      trace.record('job.submit',{
+        jobId:id,taskId:j.task,client:j.client,kind:j.kind,permission:j.permission,
+        project:dir.inbox?'inbox':clean(basename(dir.root)),extraDirCount:validatedExtraDirs.length,
+        hasParent:!!parent,hasHandoff:!!handoffFrom,textLen:text.length
+      });
+      pump();return;
     }
     if(!old||(!visible(old)&&!unbound(old)))throw Error('找不到任务');
     if(old.state==='unknown'){
@@ -1268,6 +1337,7 @@ export function queue(dirs,{env=process.env,launch=spawn,find=executable,notify=
     return {
       rev,clients,defaultPilot:defaultPilot(),settings,stats:stats(),
       configPath:configStore?.path||'',
+      tracePath:trace.path||'',
       quotas:Object.fromEntries(quotas),
       quotaRefreshing:[...quotaRefreshing],
       modelCatalogs:Object.fromEntries(modelCatalogs),
@@ -1299,6 +1369,7 @@ export function queue(dirs,{env=process.env,launch=spawn,find=executable,notify=
     return {root:job.root};
   }
   function resolveFolders({text='',extraRoot=''}={}){
+    const t0=Date.now();
     let addedNote=null;
     if(typeof extraRoot==='string'&&extraRoot.trim()){
       const normalized=normalizeLocalPathInput(extraRoot);
@@ -1350,11 +1421,24 @@ export function queue(dirs,{env=process.env,launch=spawn,find=executable,notify=
         });
       }
     }
+    trace.record('folder.resolve',{
+      matched:resolved.matched.length,
+      discovered:resolved.discovered.length,
+      unresolved:resolved.unresolved.length,
+      extraRootRole:addedNote?.role||'',
+      durationMs:Date.now()-t0
+    });
     return {...resolved,addedNote};
   }
+  function recordUiTrace(event,fields){
+    if(typeof event!=='string'||!event.trim())return {ok:false};
+    trace.record('ui.'+event.trim().slice(0,48),fields&&typeof fields==='object'?fields:{});
+    return {ok:true};
+  }
+  trace.record('desk.boot',{desktop,clients,notesCount:envNotes.size,projectsCount:projects.length,configPath:configStore?.path||''});
   const summaries=()=>Object.fromEntries([...jobs.values()].filter(j=>visible(j)&&j.summary).map(j=>[j.id,j.summary]));
   const hasFolderNote=dir=>typeof dir==='string'&&[...envNotes.values()].some(n=>n.kind==='folder'&&n.status!=='revoked'&&n.target.toLowerCase()===dir.toLowerCase());
-  return {apply,snapshot,summaries,suggest,add,hasFolderNote,resolveFolders,saveAttachment,manager,diagnose,refreshQuota,reference,resultRoot,brief:id=>jobs.get(id)?.brief,output:id=>jobs.get(id)?.output||'',close(){
+  return {apply,snapshot,summaries,suggest,add,hasFolderNote,resolveFolders,recordUiTrace,saveAttachment,manager,diagnose,refreshQuota,reference,resultRoot,brief:id=>jobs.get(id)?.brief,output:id=>jobs.get(id)?.output||'',close(){
     if(closing)return;
     closing=true;
     configStore?.close();
@@ -1376,7 +1460,8 @@ export async function start(dirs,options={}){
     const attachmentsDir=ledger?join(data,'attachments'):options.attachmentsDir;
     const configPath=options.configPath!==undefined?options.configPath:(options.persistent?defaultConfigPath({CRAFT_DATA_DIR:dataRoot}):'');
     const hostCachePath=options.hostCachePath!==undefined?options.hostCachePath:(options.persistent?join(data,'host-cache.json'):'');
-    tasks=queue(dirs.length||desktop?dirs:[process.cwd()],{...options,ledger,inbox,attachmentsDir,configPath,hostCachePath});
+    const tracePath=options.tracePath!==undefined?options.tracePath:(options.persistent?join(data,'trace.jsonl'):'');
+    tasks=queue(dirs.length||desktop?dirs:[process.cwd()],{...options,ledger,inbox,attachmentsDir,configPath,hostCachePath,tracePath});
   }
   catch(e){ledger?.close();throw e;}
   const assets=desktop?new Map():new Map(['index.html','desk.js','work.js','links.js','desk.css','icon.svg'].map(name=>[name,readFileSync(new URL('../desk/'+name,import.meta.url))]));
@@ -1406,6 +1491,7 @@ export async function start(dirs,options={}){
       if(r.action!=='attach'&&body.length>32000)return json({},413);
       if(r.action==='attach')return json(tasks.saveAttachment(r));
       if(r.action==='resolveFolders')return json(tasks.resolveFolders(r));
+      if(r.action==='trace')return json(tasks.recordUiTrace(r.event,r.fields));
       if(r.action==='suggest')return json(tasks.suggest(r.kind,undefined,r.project,r.text||''));
       if(r.action==='reference')return json(tasks.reference(r.id,r.project));
       if(desktop&&r.action==='resultRoot')return json(tasks.resultRoot(r.id));

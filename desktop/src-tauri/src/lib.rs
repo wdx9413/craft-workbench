@@ -29,6 +29,7 @@ struct RuntimeState {
 mod runtime_bridge;
 mod entry_window;
 mod system_open;
+mod system_permissions;
 
 #[tauri::command]
 fn entry_window_mode(window: tauri::WebviewWindow, mode: String) -> Result<(), String> {
@@ -546,6 +547,37 @@ fn notify(window: tauri::WebviewWindow, app: AppHandle, title: String, body: Str
         .map_err(|error| error.to_string())
 }
 
+#[tauri::command]
+async fn check_system_permissions(
+    window: tauri::WebviewWindow,
+    app: AppHandle,
+) -> Result<system_permissions::PermissionSnapshot, String> {
+    require_main(&window)?;
+    let notif = app
+        .notification()
+        .permission_state()
+        .ok()
+        .map(|state| matches!(state, tauri_plugin_notification::PermissionState::Granted));
+    tauri::async_runtime::spawn_blocking(move || system_permissions::snapshot(notif))
+        .await
+        .map_err(|_| "无法检测系统权限".to_owned())
+}
+
+#[tauri::command]
+async fn open_system_permission(
+    window: tauri::WebviewWindow,
+    app: AppHandle,
+    key: String,
+) -> Result<(), String> {
+    require_main(&window)?;
+    if key == "notifications" {
+        let _ = app.notification().request_permission();
+    }
+    tauri::async_runtime::spawn_blocking(move || system_permissions::open_settings_pane(&key))
+        .await
+        .map_err(|_| "无法打开系统设置".to_owned())?
+}
+
 pub fn run() {
     tauri::Builder::default()
         // Must be the first plugin: a second launch (for example a second
@@ -674,7 +706,7 @@ pub fn run() {
             let _ = app.global_shortcut().register(shortcut);
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![open_embedded_page, open_external_url, install_cli, open_managed_browser, notify, hide_main_window, window_minimize, window_toggle_maximize, window_toggle_fullscreen, window_close, window_start_dragging, confirm_app_exit, update_tray_status, workbench_request, workbench_startup_error, entry_window_mode, read_clipboard_paths, choose_project_folder, choose_reference_files, open_result_path])
+        .invoke_handler(tauri::generate_handler![open_embedded_page, open_external_url, install_cli, open_managed_browser, notify, check_system_permissions, open_system_permission, hide_main_window, window_minimize, window_toggle_maximize, window_toggle_fullscreen, window_close, window_start_dragging, confirm_app_exit, update_tray_status, workbench_request, workbench_startup_error, entry_window_mode, read_clipboard_paths, choose_project_folder, choose_reference_files, open_result_path])
         .build(tauri::generate_context!())
         .expect("error while building Craft Workbench")
         .run(|app, event| {

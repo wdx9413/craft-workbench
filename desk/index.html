@@ -75,6 +75,7 @@
     </div>
     <p id="notice" role="alert"></p>
     <div id="toast" role="status" aria-live="polite" hidden></div>
+    <div id="permBanner" class="perm-banner" hidden></div>
     <div id="clarifyArea"></div>
     <form id="composer">
       <div id="handoffBar" class="handoff-bar" hidden></div>
@@ -106,6 +107,23 @@
       <button type="button" class="icon-btn close-btn" data-close="historyModal" aria-label="关闭"><svg><use href="#icon-close"/></svg></button>
     </div>
     <div id="historyContent" class="modal-scroll"></div>
+  </div>
+</dialog>
+
+<!-- 完整对话阅读弹窗（不改变页面层级） -->
+<dialog id="detailModal" class="wide-modal" aria-labelledby="detailHeading">
+  <div class="modal-single">
+    <div class="modal-head">
+      <div class="detail-head-copy">
+        <h2 id="detailHeading">完整对话</h2>
+        <span id="detailSub" class="sub"></span>
+      </div>
+      <div class="head-actions">
+        <button type="button" id="detailCopyBtn" class="btn-soft">复制最新回复</button>
+        <button type="button" class="icon-btn close-btn" data-close="detailModal" aria-label="关闭"><svg><use href="#icon-close"/></svg></button>
+      </div>
+    </div>
+    <div id="detailContent" class="modal-scroll detail-scroll"></div>
   </div>
 </dialog>
 
@@ -185,6 +203,7 @@
       <div id="settingsToolsPane" class="modal-scroll">
         <p id="settingsError" class="modal-error" role="alert" hidden></p>
         <div id="hostCards" class="card-stack">正在检测本机工具…</div>
+        <section id="systemPermSection" class="perm-section" hidden></section>
       </div>
       <div id="settingsRoutingPane" class="modal-scroll" hidden>
         <div id="ruleEditor" class="editor-card rule-composer" hidden>

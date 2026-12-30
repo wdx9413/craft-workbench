@@ -36,8 +36,8 @@ function mockRunner(){
   const calls=[];
   const launch=(bin,args,options)=>{
     const child=new EventEmitter();
-    child.stdout=new PassThrough();child.stdin=new PassThrough();
-    child.kill=()=>{child.stopped=true;};
+    child.stdout=new PassThrough();child.stderr=new PassThrough();child.stdin=new PassThrough();
+    child.kill=()=>{child.stopped=true;child.emit('close',null);};
     child.lines=[];
     child.stdin.on('data',s=>child.lines.push(bin==='codex'?String(s):JSON.parse(s)));
     child.receive=m=>child.stdout.write(JSON.stringify(m)+'\n');
@@ -58,6 +58,8 @@ function mockRunner(){
           child.receive({method:'session/update',params:{sessionId:'a1',update:{sessionUpdate:'agent_message_chunk',content:{text}}}});
           child.receive({id:4,result:{stopReason:'end_turn'}});
         }
+      }else if(code&&text){
+        child.stderr.write(text);
       }
       child.emit('close',code);
     };
@@ -280,10 +282,17 @@ test('priority order (codex -> agy -> claude), manual reorder, 24h cooldown fail
   assert.equal(q.snapshot().defaultPilot,'agy');
   assert.equal(q.suggest('research',undefined,0,'分析问题').client,'agy');
 
-  // When a client fails unexpectedly, it enters a 24h automatic cooldown and falls over to next in order!
-  q.apply({id:randomUUID(),action:'submit',project:0,kind:'research',text:'第一次尝试'});
+  // Ordinary non-quota failure must NOT lock out the tool for 24h!
+  q.apply({id:randomUUID(),action:'submit',project:0,kind:'research',text:'普通单次失败'});
   assert.equal(calls.at(-1).bin,'agy');
   calls.at(-1).child.finish('',1);
+  assert.equal(q.snapshot().settings.cooldowns.agy,undefined);
+  assert.equal(q.snapshot().defaultPilot,'agy');
+
+  // Quota/rate-limit failure enters 24h automatic cooldown and fails over to next in order.
+  q.apply({id:randomUUID(),action:'submit',project:0,kind:'research',text:'额度受限尝试'});
+  assert.equal(calls.at(-1).bin,'agy');
+  calls.at(-1).child.finish('Error 429: rate_limit quota exceeded',1);
   assert.ok(q.snapshot().settings.cooldowns.agy>Date.now()+COOLDOWN_MS-60000);
   assert.equal(q.snapshot().defaultPilot,'codex');
   assert.equal(q.suggest('research',undefined,0,'下一次任务').client,'codex');
@@ -1102,4 +1111,62 @@ test('multi-folder submit passes --add-dir cleanly per client and injects multi-
     id:randomUUID(),action:'submit',project:0,client:'claude',kind:'research',permission:'read',
     text:'超限附加目录',extraDirs:Array.from({length:13},()=>dirB)
   }),/最多关联 12 个/);
+});
+
+test('Codex post-completion forced cleanup keeps review state and never triggers cooldown',async t=>{
+  const root=makeDir(t,'wb-grace-');
+  const dirA=join(root,'proj');mkdirSync(dirA);
+  const {calls,launch}=mockRunner();
+  const q=queue([dirA],{env:{},find:n=>n,launch,forceGraceMs:15});
+  t.after(()=>q.close());
+  const id=randomUUID();
+  q.apply({id,action:'submit',project:0,client:'codex',kind:'research',text:'长任务调研'});
+  const {child}=calls.at(-1);
+  child.receive({type:'thread.started',thread_id:'t-long'});
+  child.receive({type:'turn.started'});
+  child.receive({type:'item.completed',item:{type:'agent_message',id:'m1',text:'九仓深度调研结论'}});
+  // Emit turn.completed without immediate process exit -> forceGraceMs timer kills lingering process with code=null.
+  child.receive({type:'turn.completed'});
+  await new Promise(r=>setTimeout(r,60));
+  const jobState=q.snapshot().jobs.find(j=>j.id===id);
+  assert.equal(jobState.state,'review');
+  assert.equal(q.snapshot().settings.cooldowns.codex,undefined);
+});
+
+test('structured trace log records lifecycle events and redacts secrets cleanly',t=>{
+  const root=makeDir(t,'wb-trace-');
+  const dirA=join(root,'proj');mkdirSync(dirA);
+  const traceFile=join(root,'trace.jsonl');
+  const {calls,launch}=mockRunner();
+  const q=queue([dirA],{env:{},find:n=>n,launch,tracePath:traceFile});
+  t.after(()=>q.close());
+
+  q.resolveFolders({text:'分析 proj'});
+  const id=randomUUID();
+  q.apply({id,action:'submit',project:0,client:'codex',kind:'research',text:'帮我分析'});
+  calls.at(-1).child.finish('分析完成');
+  q.recordUiTrace('modal_open',{modal:'settings',token:'sk-1234567890abcdefghijklmn'});
+
+  const lines=readFileSync(traceFile,'utf8').trim().split('\n').map(l=>JSON.parse(l));
+  const events=lines.map(l=>l.event);
+  assert.ok(events.includes('desk.boot'));
+  assert.ok(events.includes('folder.resolve'));
+  assert.ok(events.includes('job.submit'));
+  assert.ok(events.includes('job.launch'));
+  assert.ok(events.includes('job.complete_signal'));
+  assert.ok(events.includes('job.close'));
+  assert.ok(events.includes('ui.modal_open'));
+  assert.doesNotMatch(readFileSync(traceFile,'utf8'),/sk-1234567890/);
+});
+
+test('desk UI removes analyze-vs-execute confirmation gates, uses modal full-conversation reader, guards Escape, and wires macOS system permissions guidance',()=>{
+  const js=readFileSync(new URL('../desk/desk.js',import.meta.url),'utf8');
+  const html=readFileSync(new URL('../desk/index.html',import.meta.url),'utf8');
+  assert.doesNotMatch(js,/confirmWrite|仅先分析|允许执行|修改执行？|继续执行修改？|仅显示开头，可展开完整对话/);
+  assert.match(js,/check_system_permissions/);
+  assert.match(js,/open_system_permission/);
+  assert.match(js,/openDetailModal/);
+  assert.match(html,/id="permBanner"/);
+  assert.match(html,/id="systemPermSection"/);
+  assert.match(html,/id="detailModal"/);
 });

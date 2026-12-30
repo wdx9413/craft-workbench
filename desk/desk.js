@@ -33,6 +33,7 @@ let pendingClarify=null,handoffTarget=null,toastTimer=0;
 let attachedImages=[],draftSteps=[],openModelPicker='',openStepPicker=-1;
 let archiveTab='folder',settingsTab='tools';
 let editingNoteId='',editingRuleId='',autoDiscovered=false,lastTraySig='';
+let systemPerms=null,permBannerDismissed=false;
 const drafts=new Map(),uncertain=new Map(),notifiedStates=new Map();
 const modelCatalogs=new Map(),loadingModels=new Set();
 
@@ -51,7 +52,15 @@ for(const event of ['pointerdown','keydown','wheel','focus','visibilitychange'])
 for(const event of ['blur','pagehide'])window.addEventListener(event,meter.stop);
 document.addEventListener('scroll',trackReading,true);
 
-const warn=message=>el('notice').textContent=message||'';
+const warn=message=>{
+  el('notice').textContent=message||'';
+  if(message)trackUi('notice',{message});
+};
+function trackUi(event,fields={}){
+  request({action:'trace',event,fields}).catch(()=>{});
+}
+window.addEventListener('error',e=>trackUi('error',{message:e.message||'js_error',file:e.filename||'',line:e.lineno||0}));
+window.addEventListener('unhandledrejection',e=>trackUi('unhandled_rejection',{reason:String(e.reason||'')}));
 function showToast(msg){
   clearTimeout(toastTimer);
   const node=el('toast');
@@ -370,7 +379,7 @@ function liveRouteHint(){
   const folderMatches=matchFolderNotes(notes,projects,text);
   const attachedFolders=attachedImages.filter(a=>a.kind==='folder'&&a.path);
   if(folderMatches.length===1)parts.push(`目录：${folderMatches[0].name}`);
-  else if(folderMatches.length>1)parts.push(writeIntent(text)?`匹配 ${folderMatches.length} 个目录（发送后确认）`:`目录：${folderMatches[0].name} 等 ${folderMatches.length} 个`);
+  else if(folderMatches.length>1)parts.push(`目录：${folderMatches[0].name} 等 ${folderMatches.length} 个`);
   else if(attachedFolders.length===1)parts.push(`目录：${attachedFolders[0].name}`);
   else if(attachedFolders.length>1)parts.push(`附带 ${attachedFolders.length} 个文件夹`);
   const lower=text.toLowerCase();
@@ -416,7 +425,7 @@ function sync(){
   routeEl.classList.toggle('warn',!!reason);
   renderFollowupBanner();
   prompt.placeholder=prev&&active(prev)?'随时输入追问，发送后将在本轮完成自动继续…':prev&&needsReply(prev)?'直接回复这件事…':prev?'继续追问，或告诉我哪里需要调整…':'说说你想推进的事…';
-  el('quick').hidden=!selected;
+  el('quick').hidden=true;
   el('manage').hidden=!current()||current().last.superseded||current().last.state==='unknown';
   el('manage').disabled=busy;
   const suggest=el('useSuggestion');
@@ -778,7 +787,7 @@ function renderClarify(){
     }else{
       foot.append(button('去档案添加目录',()=>{pendingClarify=null;renderClarify();openArchiveModal('folder',true);},'btn-soft'));
     }
-    if(!writeIntent(text)&&inboxIndex()>=0){
+    if(inboxIndex()>=0){
       foot.append(button('不绑定目录，直接回答',async()=>{
         if(busy)return;
         const q=text;pendingClarify=null;renderClarify();
@@ -789,78 +798,17 @@ function renderClarify(){
     card.append(foot);
   }
 
-  if(pendingClarify.type==='confirmWrite'){
-    const {text,project,folderName,suggestedClient,steps,extraDirs=[]}=pendingClarify;
-    let chosenClient=suggestedClient;
-    const isPipeline=Array.isArray(steps)&&steps.length>1;
-    card.append(
-      element('h3',extraDirs.length?`允许在「${folderName}」等 ${extraDirs.length+1} 个目录直接执行？`:`允许在「${folderName}」直接执行？`),
-      element('p',isPipeline
-        ?'确认后将按以下接力步骤连续完成并修改文件，中途如遇关键取舍会先问你。'
-        :settings?.labs?.fastExec===false
-          ?'确认后将在受控工作区沙箱内执行修改。'
-          :'确认后将直接修改文件并执行命令，不再逐项弹窗打断。')
-    );
-    const meta=element('div',null,'clarify-meta');
-    meta.append(element('code',projects[project]?.path||''));
-    if(extraDirs.length){
-      meta.append(element('span',`+ ${extraDirs.length} 个关联目录`));
-    }
-    if(isPipeline){
-      const chain=element('div',null,'step-chain');
-      steps.forEach((s,idx)=>{
-        if(idx>0)chain.append(element('span','→','step-arrow'));
-        chain.append(element('span',names[s.client]+(s.action?' · '+s.action:''),'step-pill'));
-      });
-      meta.append(chain);
-    }else{
-      const avail=availableActiveClients();
-      if(avail.length>1){
-        meta.append(element('span','执行工具'),toolPillGroup(avail,chosenClient,c=>{chosenClient=c;}));
-      }else if(chosenClient){
-        meta.append(element('span','· '+names[chosenClient]));
-      }
-    }
-    card.append(meta);
-    const foot=element('div',null,'editor-foot');
-    foot.append(
-      button('取消',()=>{pendingClarify=null;renderClarify();prompt.focus();},'btn-ghost'),
-      button('仅先分析',async()=>{
-        if(busy)return;
-        pendingClarify=null;renderClarify();
-        await dispatchSubmit({text,project,permission:'read',extraDirs,client:chosenClient!==suggestedClient?chosenClient:undefined,manualOverride:chosenClient!==suggestedClient});
-      },'btn-soft'),
-      button('允许执行',async()=>{
-        if(busy)return;
-        pendingClarify=null;renderClarify();
-        await dispatchSubmit({text,project,permission:'ask',extraDirs,client:chosenClient!==suggestedClient?chosenClient:undefined,manualOverride:chosenClient!==suggestedClient});
-      },'btn-primary')
-    );
-    card.append(foot);
-  }
-
   area.append(card);
   showHomeState();
 }
 
-async function proceedWithFolder(text,projectIdx,folderName,extraDirs=[]){
+async function proceedWithFolder(text,projectIdx,_folderName,extraDirs=[]){
   const dir=projects[projectIdx];
   if(!dir){warn('未找到目标工作区。');return;}
   if(dir.locked){warn('该文件夹存在未核对的中断任务，请先在历史中核对。');return;}
-  if(!dir.inbox&&writeIntent(text)){
-    busy=true;sync();
-    let suggestedClient='',steps;
-    try{
-      const plan=await request({action:'suggest',kind:category(text),project:projectIdx,text});
-      suggestedClient=plan.client;steps=plan.steps;
-    }catch{busy=false;warn('暂时没有可用的 AI 工具，请检查设置。');sync();return;}
-    finally{busy=false;sync();}
-    pendingClarify={type:'confirmWrite',text,project:projectIdx,folderName:folderName||dir.name,suggestedClient,steps,extraDirs};
-    renderClarify();
-    return;
-  }
   pendingClarify=null;renderClarify();
-  await dispatchSubmit({text,project:projectIdx,permission:'read',extraDirs});
+  // Allow both analysis and execution directly in bound folders; the agent decides internally.
+  await dispatchSubmit({text,project:projectIdx,permission:dir.inbox?'read':'ask',extraDirs});
 }
 
 async function dispatchSubmit({text,project,permission,client,bound,handoffFrom,manualOverride=false,extraDirs=[]}){
@@ -899,42 +847,27 @@ el('composer').onsubmit=async e=>{
   if(handoffTarget){
     const h=handoffTarget;
     const dir=projects[h.project];
-    const wantsWrite=dir&&!dir.inbox&&writeIntent(text);
-    if(wantsWrite){
-      const ok=await confirmAction(`允许交给 ${names[h.client]} 在「${dir.name}」修改执行？`,`目录：${dir.path}`);
-      if(!ok)return;
-    }
     handoffTarget=null;renderHandoffBar();
-    await dispatchSubmit({text,project:h.project,permission:wantsWrite?'ask':'read',client:h.client,handoffFrom:h.fromId});
+    await dispatchSubmit({text,project:h.project,permission:dir&&!dir.inbox?'ask':'read',client:h.client,handoffFrom:h.fromId});
     return;
   }
   const prev=parent();
   if(prev){
     const dir=projects[prev.project];
+    const nextPerm=dir&&!dir.inbox?'ask':'read';
     if(active(prev)){
-      const wantsWrite=!dir.inbox&&writeIntent(text);
-      if(wantsWrite){
-        const ok=await confirmAction(`允许本轮结束后在「${dir.name}」继续修改执行？`,`目录：${dir.path}\n工具：${names[prev.client]}`);
-        if(!ok)return;
-      }
       const ok=await act({
         action:'followup',
         id:crypto.randomUUID(),
         parent:prev.id,
-        permission:wantsWrite?'ask':'read',
+        permission:nextPerm,
         text,
         attachmentIds:attachedImages.map(a=>a.id)
       });
       if(ok){resetDraft();showToast('已记下追问，本轮完成后自动继续');}
       return;
     }
-    if(!dir.inbox&&writeIntent(text)){
-      const ok=await confirmAction(`允许在「${dir.name}」继续执行修改？`,`目录：${dir.path}\n工具：${names[prev.client]}`);
-      if(!ok)return;
-      await dispatchSubmit({text,project:prev.project,permission:'ask',client:prev.client,bound:prev.id});
-      return;
-    }
-    await dispatchSubmit({text,project:prev.project,permission:'read',client:prev.client,bound:prev.id});
+    await dispatchSubmit({text,project:prev.project,permission:nextPerm,client:prev.client,bound:prev.id});
     return;
   }
 
@@ -957,20 +890,14 @@ el('composer').onsubmit=async e=>{
 
   // Case 1: All matched cleanly from archive/attachments, nothing newly discovered or unresolved.
   if(matched.length>=1&&!discovered.length&&!unresolved.length){
-    if(!writeIntent(text)||matched.length===1){
-      try{
-        busy=true;sync();
-        const primary=matched[0];
-        const extraDirs=matched.slice(1).map(m=>m.path);
-        const idx=await ensureWorkspaceForPath(primary.path,primary.description);
-        busy=false;
-        await proceedWithFolder(text,idx,primary.name,extraDirs);
-      }catch{busy=false;warn('无法访问匹配的文件夹，请检查档案中的路径。');sync();}
-      return;
-    }
-    const selectedPaths=new Set(matched.map(m=>m.path.toLowerCase()));
-    pendingClarify={type:'folder',text,matched,discovered:[],unresolved:[],fallback:[],selectedPaths};
-    renderClarify();
+    try{
+      busy=true;sync();
+      const primary=matched[0];
+      const extraDirs=matched.slice(1).map(m=>m.path);
+      const idx=await ensureWorkspaceForPath(primary.path,primary.description);
+      busy=false;
+      await proceedWithFolder(text,idx,primary.name,extraDirs);
+    }catch{busy=false;warn('无法访问匹配的文件夹，请检查档案中的路径。');sync();}
     return;
   }
 
@@ -1044,7 +971,7 @@ function renderBrief(node,j,text,brief){
   if(!brief){
     const cut=text.length>320||j.clipped;
     node.append(element('div',text.slice(0,320)+(cut?'…':''),'excerpt'));
-    if(cut)node.append(element('small',j.clipped?'回答已截断，请在原工具查看。':'仅显示开头，可展开完整对话。'));
+    if(j.clipped)node.append(element('small','内容较长，仅保留前 32,000 字。'));
     return;
   }
   node.append(element('h2',j.outcome==='unchecked'?'交付文件待核对':brief.headline));
@@ -1055,6 +982,47 @@ function renderBrief(node,j,text,brief){
     line.append(element('small',label),element('span',body));
     node.append(line);
   }
+}
+
+async function openDetailModal(group){
+  if(!group)return;
+  trackUi('modal_open',{modal:'detail',turns:group.turns?.length||0});
+  meter.view('full');
+  el('detailHeading').textContent=group.title||'完整对话';
+  const latest=group.last;
+  const projName=projects[latest.project]?.inbox?'':projects[latest.project]?.name;
+  const folderSummary=projName&&(latest.extraDirs?.length)?`${projName} +${latest.extraDirs.length} 目录`:projName;
+  el('detailSub').textContent=[names[latest.client],folderSummary].filter(Boolean).join(' · ');
+  const copyBtn=el('detailCopyBtn');
+  copyBtn.onclick=async()=>{
+    try{
+      const {text}=await request({action:'output',id:latest.id});
+      if(text){await navigator.clipboard.writeText(text);showToast('已复制最新回复');}
+    }catch{warn('复制失败，请手动选中复制。');}
+  };
+  const container=el('detailContent');
+  container.replaceChildren();
+  for(const j of group.turns){
+    const block=element('article',null,'detail-turn');
+    if(j.title)block.append(element('div',j.title,'question'));
+    const meta=element('div',null,'meta');
+    const time=new Date(j.created).toLocaleString('zh-CN',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'});
+    meta.append(element('i',null,'dot '+statusKey(j)),element('span',[labels[statusKey(j)],names[j.client],time].filter(Boolean).join(' · ')));
+    block.append(meta);
+    const body=element('div',j.restored?'上次对话正文未保存在工作台。':'正在加载…','answer md-body');
+    const deliv=element('div',null,'deliverables');
+    block.append(body,deliv);
+    container.append(block);
+    if(!j.restored){
+      request({action:'output',id:j.id}).then(({text,brief})=>{
+        const full=[j.reason,text,j.clipped?'内容较长，仅保留前 32,000 字。':''].filter(Boolean).join('\n\n');
+        if(full)renderMarkdown(body,full);
+        else body.textContent='暂无正文输出。';
+        if(!active(j)&&text)resultLinks(j,deliv,text,16,brief);
+      }).catch(()=>{body.textContent='读取失败，请重试。';});
+    }
+  }
+  if(!el('detailModal').open)el('detailModal').showModal();
 }
 
 function showChecks(j,article,brief){
@@ -1127,13 +1095,16 @@ function drawThread(reset=false){
       const send=action=>act({action,id:j.id});
       if(active(j)&&j.state!=='stopping')meta.append(button('停止',()=>send('stop')));
       if(summary){
-        meta.append(button('查看完整对话',()=>{summary=false;meter.view('full');drawThread(true);sync();}));
+        meta.append(button('查看完整对话',()=>openDetailModal(group)));
         next.append(meta);
       }else next.append(element('div',j.title,'question'),meta);
       if(j.activity&&j.activity.count>0){
         const strip=element('div',null,'activity-strip'+(active(j)?' live':''));
         strip.append(element('i',null,'activity-dot'));
-        strip.append(element('span',active(j)?`${j.activity.label} · 已执行 ${j.activity.count} 步`:`已完成 · 经过 ${j.activity.count} 个操作步骤`));
+        const stepLabel=active(j)
+          ?`${j.activity.label} · 第 ${j.activity.count} 步`
+          :(['review','accepted'].includes(j.state)?`经过 ${j.activity.count} 步`:`已执行 ${j.activity.count} 步`);
+        strip.append(element('span',stepLabel));
         next.append(strip);
       }
       if(j.approval){
@@ -1212,6 +1183,7 @@ function drawThread(reset=false){
 
 /* ---------- Wide Modal 1: History (Single Clean List) ---------- */
 function openHistoryModal(){
+  trackUi('modal_open',{modal:'history',groups:groups.length});
   renderHistoryModal();
   if(!el('historyModal').open)el('historyModal').showModal();
   requestAnimationFrame(()=>el('historySearch').focus());
@@ -1284,6 +1256,7 @@ const ARCHIVE_META={
 };
 
 async function openArchiveModal(tab='folder',openEditor=false){
+  trackUi('modal_open',{modal:'archive',tab});
   archiveTab=tab;
   hideNoteEditor();
   renderArchiveModal();
@@ -1461,17 +1434,97 @@ function makeQuotaRefreshBtn(client){
   return btn;
 }
 
+async function refreshSystemPermissions(){
+  if(!invoke)return;
+  try{
+    systemPerms=await invoke('check_system_permissions');
+    renderSystemPermissions();
+  }catch{ /* ignore when backend does not expose permission probe */ }
+}
+
+async function openSystemPermission(key,restartRequired){
+  if(!invoke)return;
+  trackUi('permission_open',{key});
+  try{
+    await invoke('open_system_permission',{key});
+    showToast(restartRequired?'已打开系统设置，开启后请重启 Craft 生效':'已打开系统设置，开启后切回 Craft 自动更新');
+  }catch{
+    warn('无法打开系统设置，请手动前往「系统设置 → 隐私与安全性」开启。');
+  }
+}
+
+function renderSystemPermissions(){
+  const banner=el('permBanner');
+  const section=el('systemPermSection');
+  const fda=systemPerms?.items?.find(i=>i.id==='full_disk_access');
+  if(banner){
+    const showBanner=!!(systemPerms?.supported&&fda&&fda.granted===false&&!permBannerDismissed);
+    banner.hidden=!showBanner;
+    banner.replaceChildren();
+    if(showBanner){
+      const copy=element('div',null,'perm-banner-copy');
+      copy.append(
+        element('strong','建议开启 macOS「完全磁盘访问权限」'),
+        element('span','开启后可自动发现本机目录并免去反复弹窗确认读取。')
+      );
+      const actions=element('div',null,'perm-banner-actions');
+      actions.append(
+        button('去开启',()=>openSystemPermission('full_disk_access',true),'btn-primary'),
+        button('查看全部',()=>openSettingsModal('tools'),'btn-soft'),
+        button('暂不提示',()=>{permBannerDismissed=true;banner.hidden=true;},'btn-ghost')
+      );
+      banner.append(copy,actions);
+    }
+  }
+  if(!section)return;
+  if(!systemPerms||(!systemPerms.supported&&!systemPerms.note)){
+    section.hidden=true;
+    section.replaceChildren();
+    return;
+  }
+  section.hidden=false;
+  section.replaceChildren();
+  const head=element('div',null,'perm-section-head');
+  head.append(element('h3','本机系统权限'));
+  if(systemPerms.supported){
+    head.append(button('重新检测',()=>refreshSystemPermissions(),'btn-ghost'));
+  }
+  section.append(head);
+  if(systemPerms.note)section.append(element('p',systemPerms.note,'perm-section-note'));
+  if(!systemPerms.items?.length)return;
+  const list=element('div',null,'perm-list');
+  const levelLabel={required:'核心推荐',recommended:'推荐',optional:'按需'};
+  for(const item of systemPerms.items){
+    const row=element('div',null,'perm-row');
+    const info=element('div',null,'perm-row-info');
+    const title=element('div',null,'perm-row-title');
+    title.append(element('span',item.name));
+    if(levelLabel[item.level])title.append(element('span',levelLabel[item.level],'note-badge'));
+    info.append(title,element('div',item.description,'perm-row-desc'));
+    const actions=element('div',null,'perm-row-actions');
+    const granted=item.granted===true;
+    actions.append(element('span',granted?'已开启':item.granted===false?'未开启':'待检查','perm-status '+(granted?'ok':'missing')));
+    actions.append(button(granted?'去查看':'去开启',()=>openSystemPermission(item.id,item.restartRequired),granted?'btn-ghost':'btn-soft'));
+    row.append(info,actions);
+    list.append(row);
+  }
+  section.append(list);
+}
+
 function openSettingsModal(tab='tools'){
+  trackUi('modal_open',{modal:'settings',tab});
   settingsTab=tab;
   openModelPicker='';
   hideRuleEditor();
   showSettingsError('');
   renderSettingsTabs();
   renderHostCards(health||buildCachedHostPreview(),lastInstall);
+  renderSystemPermissions();
   renderRoutingPane();
   renderLabsPane();
   if(!el('settingsModal').open)el('settingsModal').showModal();
   diagnose(false);
+  refreshSystemPermissions();
   for(const c of ['codex','agy']){
     if(clients.includes(c)&&quotaHasExpiredWindow(cachedQuotas[c])){
       refreshClientQuota(c,true);
@@ -2539,6 +2592,7 @@ composerEl.addEventListener('drop',e=>{
 });
 window.addEventListener('focus',()=>{
   if(!selected)showHomeState();
+  refreshSystemPermissions();
   if(el('settingsModal').open&&settingsTab==='tools'&&Date.now()-lastQuotaAutoRefresh>180000){
     lastQuotaAutoRefresh=Date.now();
     diagnose(false);
@@ -2563,16 +2617,37 @@ el('settingsModal').addEventListener('click',()=>{
 document.addEventListener('keydown',e=>{
   if(e.key!=='Escape')return;
   if(el('settingsModal').open){
+    e.preventDefault();e.stopPropagation();
     if(openModelPicker){
-      e.preventDefault();e.stopPropagation();openModelPicker='';if(health)renderHostCards(health,lastInstall);
+      openModelPicker='';if(health)renderHostCards(health,lastInstall);
     }else if(openStepPicker!==-1){
-      e.preventDefault();e.stopPropagation();openStepPicker=-1;renderStepEditor();
+      openStepPicker=-1;renderStepEditor();
     }else if(!el('ruleEditor').hidden){
-      e.preventDefault();e.stopPropagation();hideRuleEditor();
+      hideRuleEditor();
+    }else{
+      el('settingsModal').close();
     }
-  }else if(el('archiveModal').open&&!el('noteEditor').hidden){
-    e.preventDefault();e.stopPropagation();hideNoteEditor();
+    return;
   }
+  if(el('archiveModal').open){
+    e.preventDefault();e.stopPropagation();
+    if(!el('noteEditor').hidden)hideNoteEditor();
+    else el('archiveModal').close();
+    return;
+  }
+  const openDialog=document.querySelector('dialog[open]');
+  if(openDialog){
+    e.preventDefault();e.stopPropagation();
+    openDialog.close();
+    return;
+  }
+  if(pendingClarify){
+    e.preventDefault();e.stopPropagation();
+    pendingClarify=null;renderClarify();prompt.focus();
+    return;
+  }
+  // Never let Escape exit macOS native fullscreen or resize/minimize the desktop app window.
+  if(invoke)e.preventDefault();
 },true);
 el('ruleScenario').oninput=renderScenePresets;
 el('refreshHosts').onclick=()=>diagnose(true);
@@ -2713,8 +2788,9 @@ async function boot(){
   el('shortcut').textContent=mod+'Enter 发送';
   resizePrompt();
   await poll();
-  // Silently pre-warm host status, quotas (Codex & Antigravity), and initial Craft Notes discovery in background!
+  // Silently pre-warm host status, quotas (Codex & Antigravity), system permissions, and initial Craft Notes discovery in background!
   diagnose(false);
+  refreshSystemPermissions();
   if(!notes.length){
     act({action:'notes',id:crypto.randomUUID(),op:'discover'}).then(ok=>{if(ok)autoDiscovered=true;});
   }
