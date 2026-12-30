@@ -1,9 +1,9 @@
 import {randomUUID} from 'node:crypto';
-import {existsSync,readFileSync,realpathSync,statSync} from 'node:fs';
+import {existsSync,lstatSync,readFileSync,realpathSync,statSync} from 'node:fs';
 import {arch,hostname,platform,release,homedir} from 'node:os';
-import {basename,isAbsolute,join} from 'node:path';
+import {basename,isAbsolute,join,sep} from 'node:path';
 
-export const NOTE_KINDS=['folder','device','app'];
+export const NOTE_KINDS=['folder','web','device'];
 export const NOTE_STATUSES=['observed','confirmed','revoked'];
 const SECRET=/(?:\b(?:api[_-]?(?:key|secret)|access[_-]?token|secret[_-]?key|authorization|password|passwd|pwd)\b\s*[:=]\s*\S{4,}|\bsk-[A-Za-z0-9_-]{16,}|\bgh[pousr]_[A-Za-z0-9]{20,}|\b(?:AKIA|ASIA)[0-9A-Z]{16}\b|\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}|-----BEGIN (?:RSA |EC |DSA |OPENSSH |ENCRYPTED )?PRIVATE KEY-----|https?:\/\/[^\s/:@]+:[^\s/@]+@)/iu;
 const CONTROL=/[\x00-\x08\x0b-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/gu;
@@ -21,16 +21,90 @@ function assertCleanText(value,label,max,required=false){
   return trimmed;
 }
 
+function validateWebUrl(raw){
+  let parsed;
+  try{parsed=new URL(raw);}catch{throw Error('请输入完整的 https:// 或 http:// 网址');}
+  if(!['http:','https:'].includes(parsed.protocol))throw Error('网页仅支持 http:// 或 https:// 地址');
+  if(parsed.username||parsed.password)throw Error('网址不能包含账号或密码');
+  return parsed.toString();
+}
+
+export function isGitWorktree(dir,{lstat=lstatSync}={}){
+  if(typeof dir!=='string')return false;
+  const parts=dir.split(/[\\/]+/);
+  if(parts.includes('.worktrees')||parts.includes('worktrees'))return true;
+  try{
+    const gitEntry=lstat(join(dir,'.git'));
+    // In a linked Git worktree, `.git` is a file containing `gitdir: ...`, whereas the main repo has a `.git` directory.
+    return gitEntry.isFile();
+  }catch{return false;}
+}
+
+export function gitRepoIdentity(dir,{exists=existsSync,readFile=readFileSync}={}){
+  try{
+    const cfgPath=join(dir,'.git','config');
+    if(!exists(cfgPath))return '';
+    const raw=readFile(cfgPath,'utf8');
+    const originBlock=/\[remote\s+"origin"\]([\s\S]*?)(?:\n\[|$)/.exec(raw);
+    const urlMatch=/^\s*url\s*=\s*(.+)$/m.exec(originBlock?originBlock[1]:raw);
+    if(!urlMatch)return '';
+    const url=urlMatch[1].trim().replace(/\.git$/i,'').replace(/^ssh:\/\//i,'').replace(/^https?:\/\/[^@/]+@/i,'').replace(/^https?:\/\//i,'').replace(/^git@/i,'').replace(/:/g,'/').toLowerCase();
+    return url;
+  }catch{return '';}
+}
+
+export function summarizeFolderDescription(dir,{exists=existsSync,readFile=readFileSync}={}){
+  // 1. Try package.json description first if concise and meaningful.
+  try{
+    const pkgPath=join(dir,'package.json');
+    if(exists(pkgPath)){
+      const pkg=JSON.parse(readFile(pkgPath,'utf8'));
+      if(typeof pkg.description==='string'){
+        const desc=clean(pkg.description).trim();
+        if(desc.length>=6&&desc.length<=160&&!SECRET.test(desc))return desc;
+      }
+    }
+  }catch{ /* fall through */ }
+
+  // 2. Try first clean prose line in CONTEXT.md or README.md.
+  for(const filename of ['CONTEXT.md','README.md','readme.md']){
+    try{
+      const filePath=join(dir,filename);
+      if(!exists(filePath))continue;
+      const lines=readFile(filePath,'utf8').slice(0,4000).split(/\r?\n/u);
+      let inFrontmatter=false,inFence=false;
+      for(let idx=0;idx<lines.length;idx++){
+        const raw=lines[idx].trim();
+        if(idx===0&&raw==='---'){inFrontmatter=true;continue;}
+        if(inFrontmatter){if(raw==='---')inFrontmatter=false;continue;}
+        if(/^(?:```|~~~)/.test(raw)){inFence=!inFence;continue;}
+        if(inFence||!raw)continue;
+        if(/^(?:#|>|!\[|\[!\[|<|\||[-*]{3,}|<!--)/.test(raw))continue;
+        const plain=clean(raw)
+          .replace(/\[([^\]]+)\]\([^)]+\)/g,'$1')
+          .replace(/[*_`~]/g,'')
+          .replace(/\s+/g,' ')
+          .trim();
+        if(plain.length>=8&&!SECRET.test(plain)){
+          return plain.length>120?plain.slice(0,119)+'…':plain;
+        }
+      }
+    }catch{ /* try next doc */ }
+  }
+  return '';
+}
+
 export function normalizeNote(input,existing){
   if(!input||typeof input!=='object')throw Error('档案条目无效');
   const kind=input.kind??existing?.kind;
   if(!NOTE_KINDS.includes(kind))throw Error('不支持的档案分类');
   const name=assertCleanText(input.name??existing?.name,'名称',80,true);
-  const target=assertCleanText(input.target??existing?.target,'位置或标识',400,kind==='folder');
+  let target=assertCleanText(input.target??existing?.target,'位置或标识',400,kind==='folder'||kind==='web');
+  if(kind==='folder'&&target&&!isAbsolute(target))throw Error('文件夹需要绝对路径');
+  if(kind==='web')target=validateWebUrl(target);
   const description=assertCleanText(input.description??existing?.description,'描述',800,false);
   const status=input.status??existing?.status??'confirmed';
   if(!NOTE_STATUSES.includes(status))throw Error('档案状态无效');
-  if(kind==='folder'&&target&&!isAbsolute(target))throw Error('文件夹需要绝对路径');
   const now=Date.now();
   return {
     id:typeof input.id==='string'&&input.id.trim()?input.id.trim().slice(0,80):(existing?.id||randomUUID()),
@@ -39,50 +113,36 @@ export function normalizeNote(input,existing){
     target,
     description,
     status,
+    repoId:input.repoId??existing?.repoId??'',
     createdAt:existing?.createdAt||now,
     updatedAt:now
   };
 }
 
-const MAC_APPS=[
-  ['Visual Studio Code','/Applications/Visual Studio Code.app','代码查看与编辑'],
-  ['Cursor','/Applications/Cursor.app','AI 辅助代码编辑器'],
-  ['Obsidian','/Applications/Obsidian.app','Markdown 知识库与笔记管理'],
-  ['Google Chrome','/Applications/Google Chrome.app','网页预览与调试浏览器'],
-  ['Safari','/Applications/Safari.app','系统默认网页浏览器'],
-  ['iTerm','/Applications/iTerm.app','本地终端与命令行会话'],
-  ['Terminal','/System/Applications/Utilities/Terminal.app','系统终端应用'],
-  ['Microsoft Excel','/Applications/Microsoft Excel.app','电子表格与数据分析'],
-  ['Microsoft Word','/Applications/Microsoft Word.app','文档阅读与排版'],
-  ['Numbers','/Applications/Numbers.app','表格查看与编辑'],
-  ['Finder','/System/Library/CoreServices/Finder.app','本地文件管理与定位'],
-  ['D-Chat','/Applications/D-Chat.app','团队沟通与办公协作']
-];
-
-const WIN_APPS=[
-  ['VS Code','C:\\Program Files\\Microsoft VS Code\\Code.exe','代码查看与编辑'],
-  ['Google Chrome','C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe','网页预览与调试浏览器'],
-  ['Microsoft Edge','C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe','系统默认网页浏览器']
-];
-
-export function discoverEnvironment({env=process.env,home,osPlatform=platform(),osArch=arch(),osHost=hostname(),osRelease=release(),exists=existsSync,readFile=readFileSync,realpath=realpathSync,stat=statSync}={}){
+export function discoverEnvironment({
+  env=process.env,home,osPlatform=platform(),osArch=arch(),osHost=hostname(),osRelease=release(),
+  exists=existsSync,readFile=readFileSync,realpath=realpathSync,stat=statSync,lstat=lstatSync
+}={}){
   const items=[];
   const resolvedHome=home??env.HOME??env.USERPROFILE??homedir();
-  const deviceLabel=osHost||'本机设备';
+  const deviceLabel=osHost&&osHost!=='localhost'?osHost:(osPlatform==='darwin'?'Mac 本机':osPlatform==='win32'?'Windows 本机':'本机设备');
   const osName=osPlatform==='darwin'?'macOS':osPlatform==='win32'?'Windows':osPlatform;
   items.push({
     id:'device:local',
     kind:'device',
     name:deviceLabel,
     target:'local',
-    description:`当前本机设备（${osName} ${osArch} ${osRelease}），用于日常开发与本地文档处理`,
+    description:`当前本机（${osName} ${osArch} ${osRelease}）`,
     status:'confirmed'
   });
 
   // Read-only discovery from ~/.agents/.local/workspaces.md if present.
+  // Automatically skips Git worktrees and deduplicates checkouts of the same Git repository.
   const mapPath=env.CRAFT_WORKSPACES_FILE||(resolvedHome?join(resolvedHome,'.agents','.local','workspaces.md'):'');
+  const seenRepos=new Set();
+  const seenPaths=new Set();
   try{
-    if(exists(mapPath)){
+    if(mapPath&&exists(mapPath)){
       const raw=readFile(mapPath,'utf8');
       for(const line of raw.split(/\r?\n/u)){
         const trimmed=line.trim();
@@ -95,50 +155,58 @@ export function discoverEnvironment({env=process.env,home,osPlatform=platform(),
         try{
           const real=realpath(dirPath);
           if(!stat(real).isDirectory())continue;
+          if(isGitWorktree(real,{lstat}))continue;
+          const lowerPath=real.toLowerCase();
+          if(seenPaths.has(lowerPath))continue;
+          const repoId=gitRepoIdentity(real,{exists,readFile});
+          if(repoId&&seenRepos.has(repoId))continue;
+          seenPaths.add(lowerPath);
+          if(repoId)seenRepos.add(repoId);
+          const desc=summarizeFolderDescription(real,{exists,readFile});
           items.push({
-            id:'folder:'+real.toLowerCase(),
+            id:'folder:'+lowerPath,
             kind:'folder',
-            name:label,
+            name:label||basename(real),
             target:real,
-            description:`工作区目录（${basename(real)}）`,
-            status:'observed'
+            description:desc,
+            repoId,
+            status:'confirmed'
           });
         }catch{ /* Skip missing or non-directory entries. */ }
       }
     }
   }catch{ /* Ignore unreadable workspaces map. */ }
-
-  // Curated local apps only — never scan user home or private folders.
-  const catalog=osPlatform==='darwin'?MAC_APPS:osPlatform==='win32'?WIN_APPS:[];
-  for(const [name,appPath,description] of catalog){
-    try{
-      if(exists(appPath)){
-        items.push({
-          id:'app:'+name.toLowerCase().replace(/[^a-z0-9]+/g,'-'),
-          kind:'app',
-          name,
-          target:appPath,
-          description,
-          status:'observed'
-        });
-      }
-    }catch{ /* Ignore inaccessible app path. */ }
-  }
   return items;
 }
 
 export function mergeDiscoveredNotes(existing,discovered){
   const byKey=new Map();
+  const byRepo=new Set();
   for(const item of existing){
+    if(!NOTE_KINDS.includes(item.kind))continue;
     const key=item.kind+':'+(item.target||item.name).toLowerCase();
     byKey.set(key,item);
+    if(item.kind==='folder'&&item.repoId)byRepo.add(item.repoId);
   }
-  const merged=[...existing];
+  const merged=existing.filter(item=>NOTE_KINDS.includes(item.kind));
   for(const candidate of discovered){
+    if(!NOTE_KINDS.includes(candidate.kind))continue;
     const key=candidate.kind+':'+(candidate.target||candidate.name).toLowerCase();
-    if(byKey.has(key))continue;
+    const prev=byKey.get(key);
+    if(prev){
+      // Upgrade legacy boilerplate descriptions ("工作区目录（xxx）") or observed status cleanly.
+      const boilerplate=/^工作区目录（[^）]+）$/.test(prev.description||'');
+      if((boilerplate||!prev.description)&&candidate.description){
+        prev.description=candidate.description;
+        prev.status='confirmed';
+        prev.updatedAt=Date.now();
+      }
+      continue;
+    }
+    if(candidate.kind==='folder'&&candidate.repoId&&byRepo.has(candidate.repoId))continue;
     const normalized=normalizeNote(candidate);
     byKey.set(key,normalized);
+    if(normalized.repoId)byRepo.add(normalized.repoId);
     merged.push(normalized);
   }
   return merged;

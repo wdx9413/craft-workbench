@@ -11,7 +11,10 @@ import {
   openLedger,outcomes,correction,learn,preferences,styleFor,
   defaultRoutingState,normalizeRoutingRule,detectRoutingInstruction,recordRoutingEvidence,matchRoutingRule
 } from './ledger.mjs';
-import {normalizeNote,discoverEnvironment,mergeDiscoveredNotes} from './notes.mjs';
+import {normalizeNote,discoverEnvironment,mergeDiscoveredNotes,isGitWorktree,gitRepoIdentity,summarizeFolderDescription} from './notes.mjs';
+
+export const COOLDOWN_MS=24*60*60*1000;
+export const LOW_QUOTA_THRESHOLD=5;
 
 const live=j=>['running','approval','stopping'].includes(j.state);
 const clean=s=>s.replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/gu,'');
@@ -52,6 +55,21 @@ function field(value,limit=400){
 function defaultTools(){
   return Object.fromEntries(hosts.map(c=>[c,{paused:false,model:'',effort:''}]));
 }
+function normalizeOrder(input){
+  const list=Array.isArray(input)?input.filter(c=>hosts.includes(c)):[];
+  const unique=[...new Set(list)];
+  for(const c of hosts)if(!unique.includes(c))unique.push(c);
+  return unique;
+}
+function normalizeCooldowns(input){
+  const out={};
+  if(!input||typeof input!=='object')return out;
+  for(const c of hosts){
+    const ts=Number(input[c]);
+    if(Number.isFinite(ts)&&ts>0)out[c]=ts;
+  }
+  return out;
+}
 function personal(value={}){
   const assignments={};
   for(const key of roles){
@@ -77,6 +95,8 @@ function personal(value={}){
     about:field(value.about,900),
     roles:assignments,
     tools,
+    order:normalizeOrder(value.order),
+    cooldowns:normalizeCooldowns(value.cooldowns),
     crossReview,
     rollover:value.rollover!==false
   };
@@ -175,16 +195,20 @@ export function queue(dirs,{env=process.env,launch=spawn,find=executable,notify=
     ledger?.saveNote?.(record);
   }
   function ensureFolderNote(entry,status='confirmed',description=''){
+    if(isGitWorktree(entry.root))return null;
     const key=entry.root.toLowerCase();
-    const existing=[...envNotes.values()].find(n=>n.kind==='folder'&&n.target.toLowerCase()===key);
+    const repoId=gitRepoIdentity(entry.root);
+    const existing=[...envNotes.values()].find(n=>n.kind==='folder'&&(n.target.toLowerCase()===key||(repoId&&n.repoId===repoId)));
     if(existing)return existing;
+    const autoDesc=description||summarizeFolderDescription(entry.root);
     const record=normalizeNote({
       id:'folder:'+key,
       kind:'folder',
       name:clean(basename(entry.root)),
       target:entry.root,
-      description,
-      status
+      description:autoDesc,
+      repoId,
+      status:'confirmed'
     });
     saveNoteRecord(record);
     return record;
@@ -205,11 +229,32 @@ export function queue(dirs,{env=process.env,launch=spawn,find=executable,notify=
   const clients=hosts.filter(c=>bins[c]&&!excluded.includes(c));
   const jobs=new Map();
   let signedOut=new Set();
+  const quotas=new Map();
   const manager=hostManager(bins,env);
-  async function diagnose(){
-    const results=await manager.status();
+  function refreshBins(){
+    for(const c of hosts){
+      const found=find(c,env);
+      bins[c]=found;
+      if(found&&!excluded.includes(c)&&!clients.includes(c))clients.push(c);
+    }
+  }
+  async function diagnose(force=false){
+    refreshBins();
+    const results=await manager.status(force);
     signedOut=new Set(results.filter(h=>h.login==='missing').map(h=>h.client));
+    for(const h of results){
+      if(h.quota&&typeof h.quota.remainingPercent==='number')quotas.set(h.client,h.quota);
+      else quotas.delete(h.client);
+    }
+    changed();
     return results;
+  }
+  function markCooldown(client,now=Date.now()){
+    if(!hosts.includes(client))return;
+    const next={...settings.cooldowns,[client]:now+COOLDOWN_MS};
+    settings=personal({...settings,cooldowns:next});
+    ledger?.setGuidance?.(undefined,settings);
+    changed();
   }
   const blocks=(j,dir)=>j.state==='unknown'&&overlaps(j.lock||j.root,dir.lock);
   const locked=dir=>[...jobs.values()].some(j=>blocks(j,dir));
@@ -257,8 +302,18 @@ export function queue(dirs,{env=process.env,launch=spawn,find=executable,notify=
   }
   function visible(j){return !j.archived&&projects.some(p=>same(j,p));}
   const stats=()=>outcomes([...jobs.values()].filter(j=>projects.some(p=>same(j,p))));
-  function activeClients(explicitAgent){
-    return hosts.filter(c=>clients.includes(c)&&!signedOut.has(c)&&(explicitAgent===c||!settings.tools[c]?.paused));
+  function activeClients(explicitAgent,now=Date.now()){
+    const ordered=settings.order||hosts;
+    const eligible=ordered.filter(c=>clients.includes(c)&&!signedOut.has(c)&&(explicitAgent===c||!settings.tools[c]?.paused));
+    if(explicitAgent)return eligible;
+    const healthy=eligible.filter(c=>{
+      const cd=settings.cooldowns?.[c];
+      if(cd&&cd>now)return false;
+      const q=quotas.get(c);
+      if(q&&typeof q.remainingPercent==='number'&&q.remainingPercent<=LOW_QUOTA_THRESHOLD)return false;
+      return true;
+    });
+    return healthy.length?healthy:eligible;
   }
   const defaultPilot=()=>activeClients()[0]||'';
   function suggest(kind,agent,project=0,text=''){
@@ -379,7 +434,12 @@ export function queue(dirs,{env=process.env,launch=spawn,find=executable,notify=
       clearTimeout(j.timer);clearTimeout(j.force);
       if(j.state==='stopping')j.state=j.error?'failed':'cancelled';
       else if(complete&&j.output.trim()&&(j.client!=='codex'||code===0))j.state='review';
-      else {j.state='failed';j.reason='未收到完整结果，请核对登录状态、权限和原生会话';}
+      else {
+        j.state='failed';
+        j.reason='未收到完整结果，请核对登录状态、权限和原生会话';
+        // Automatic 24-hour cooldown when a tool fails due to unavailability/quota/crash (not user stop).
+        if(!closing&&!j.parent)markCooldown(j.client);
+      }
       if(j.state==='review'&&j.briefing&&!j.clipped){
         j.brief=readBrief(j.output);
         j.outcome=j.brief?.type;
@@ -467,7 +527,7 @@ export function queue(dirs,{env=process.env,launch=spawn,find=executable,notify=
       if(op==='discover'){
         const discovered=mergeDiscoveredNotes([...envNotes.values()],discover({env}));
         for(const item of discovered){
-          if(!envNotes.has(item.id))saveNoteRecord(item);
+          saveNoteRecord(item);
         }
         changed();return;
       }
@@ -493,9 +553,12 @@ export function queue(dirs,{env=process.env,launch=spawn,find=executable,notify=
         const candidate=normalizeNote(note,existing);
         if(candidate.kind==='folder'){
           const entry=workspace(candidate.target);
+          if(isGitWorktree(entry.root))throw Error('暂不记录 Git worktree 目录，请添加主仓库目录');
           candidate.target=entry.root;
+          candidate.repoId=gitRepoIdentity(entry.root);
+          if(!candidate.description)candidate.description=summarizeFolderDescription(entry.root);
           if(!existing){
-            const dup=[...envNotes.values()].find(n=>n.kind==='folder'&&n.target.toLowerCase()===entry.root.toLowerCase());
+            const dup=[...envNotes.values()].find(n=>n.kind==='folder'&&(n.target.toLowerCase()===entry.root.toLowerCase()||(candidate.repoId&&n.repoId===candidate.repoId)));
             if(dup){
               existing=dup;
               candidate.id=dup.id;
@@ -558,8 +621,11 @@ export function queue(dirs,{env=process.env,launch=spawn,find=executable,notify=
           if(value.tools[c])mergedTools[c]={...mergedTools[c],...value.tools[c]};
         }
       }
+      const mergedCooldowns={...settings.cooldowns};
+      if(value?.clearCooldown&&hosts.includes(value.clearCooldown))delete mergedCooldowns[value.clearCooldown];
       const mergedCross=value?.crossReview?{...settings.crossReview,...value.crossReview}:settings.crossReview;
-      const saved=personal({...settings,...value,tools:mergedTools,crossReview:mergedCross});
+      const nextOrder=value?.order?normalizeOrder(value.order):settings.order;
+      const saved=personal({...settings,...value,tools:mergedTools,order:nextOrder,cooldowns:mergedCooldowns,crossReview:mergedCross});
       ledger?.setGuidance?.(undefined,saved);
       for(const pending of jobs.values()){
         if(pending.state!=='queued')continue;
@@ -571,7 +637,7 @@ export function queue(dirs,{env=process.env,launch=spawn,find=executable,notify=
     if(action==='personal'||action==='project'){
       const dir=action==='personal'?undefined:projects[project];
       if(action==='project'&&(!Number.isInteger(project)||!dir||dir.inbox))throw Error('请选择项目');
-      const saved=dir?projectNotes(value):personal({...value,tools:value.tools??settings.tools,crossReview:value.crossReview??settings.crossReview});
+      const saved=dir?projectNotes(value):personal({...value,tools:value.tools??settings.tools,order:value.order??settings.order,cooldowns:value.cooldowns??settings.cooldowns,crossReview:value.crossReview??settings.crossReview});
       if(dir){
         const previous=card(dir);
         if(saved.reviewer===previous.reviewer)saved.revision=previous.revision;
@@ -718,7 +784,7 @@ export function queue(dirs,{env=process.env,launch=spawn,find=executable,notify=
     const parents=new Set([...jobs.values()].map(j=>j.parent));
     return {
       rev,clients,defaultPilot:defaultPilot(),settings,stats:stats(),
-      notes:[...envNotes.values()].filter(n=>n.status!=='revoked'),
+      notes:[...envNotes.values()].filter(n=>n.status!=='revoked'&&['folder','web','device'].includes(n.kind)),
       routing:{rules:routingState.rules},
       projects:projects.map(p=>({name:p.inbox?'':clean(basename(p.root)),
         inbox:!!p.inbox,card:card(p),path:clean(p.root),locked:locked(p),learning:preferences(profile(p))})),
@@ -789,7 +855,9 @@ export async function start(dirs,options={}){
       if(r.action==='reference')return json(tasks.reference(r.id,r.project));
       if(desktop&&r.action==='resultRoot')return json(tasks.resultRoot(r.id));
       if(r.action==='output')return json({text:tasks.output(r.id),brief:tasks.brief(r.id)});
-      if(r.action==='hosts')return json({hosts:await tasks.diagnose(),install});
+      if(r.action==='hosts')return json({hosts:await tasks.diagnose(!!r.force),install});
+      if(r.action==='models')return json({client:r.client,models:await tasks.manager.models(r.client)});
+      if(r.action==='login')return json(tasks.manager.launchLogin(r.client));
       if(r.action==='install'){
         if(r.confirm!==true||!hosts.includes(r.client)||install?.state==='busy')return json({},400);
         install={client:r.client,state:'busy'};

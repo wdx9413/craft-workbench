@@ -1,7 +1,7 @@
 import {references} from './links.js';
 import {
   active,attention,needsReply,statusKey,conversations,destination,recallDraft,draftConflict,
-  category,related,localQuestion,homeStatus,nextActions,planDraft,matchFolderNotes,
+  category,related,localQuestion,homeStatus,matchFolderNotes,
   needsFolderIntent,writeIntent,suggestedReply,readingMeter
 } from './work.js';
 
@@ -15,18 +15,36 @@ const labels={
   accepted:'已验收',revise:'待调整',approval:'请求授权',unknown:'中断待确认',
   failed:'未完成',cancelled:'已停止',queued:'排队中',running:'执行中',stopping:'停止中'
 };
-const names={codex:'Codex',claude:'Claude',agy:'Antigravity'};
+const names={codex:'Codex',agy:'Antigravity',claude:'Claude'};
+const DEFAULT_ORDER=['codex','agy','claude'];
 const mod=/mac/i.test(navigator.platform)?'⌘':'Ctrl+';
 const prompt=el('prompt');
 
 let rev=-1,busy=false,online=false,selected='',anchor,health,lastInstall,diagnosing=false;
 let jobs=[],projects=[],clients=[],defaultPilot='',settings,notes=[],routingRules=[];
-let groups=[],choice='',summary=false,planning=false,planningProject=-1;
+let groups=[],choice='',summary=false;
 let pendingClarify=null,toastTimer=0;
-let historyTab='all',archiveTab='folder',settingsTab='tools';
+let archiveTab='folder',settingsTab='tools';
 let editingNoteId='',editingRuleId='',autoDiscovered=false;
 const drafts=new Map(),uncertain=new Map(),notifiedStates=new Map();
+const loadedModels=new Map(),loadingModels=new Set();
 
+let storage;
+try{storage=window.localStorage;}catch{ /* Session only. */ }
+const meter=readingMeter(storage);
+const modal=()=>!!document.querySelector('dialog[open]');
+const reading=()=>selected&&!document.hidden&&document.hasFocus()&&!modal();
+function trackReading(){
+  if(reading())meter.pulse();
+  else if(selected)meter.stop();
+}
+for(const event of ['pointerdown','keydown','wheel','focus','visibilitychange']){
+  window.addEventListener(event,trackReading,{passive:true});
+}
+for(const event of ['blur','pagehide'])window.addEventListener(event,meter.stop);
+document.addEventListener('scroll',trackReading,true);
+
+const warn=message=>el('notice').textContent=message||'';
 function showToast(msg){
   clearTimeout(toastTimer);
   const node=el('toast');
@@ -34,30 +52,67 @@ function showToast(msg){
   node.textContent=msg;node.hidden=false;
   toastTimer=setTimeout(()=>{node.hidden=true;},2600);
 }
-
 function resizePrompt(){
   prompt.style.height='auto';
   const max=Math.round(window.innerHeight*0.30);
   prompt.style.height=Math.min(max,Math.max(76,prompt.scrollHeight))+'px';
 }
 
-// Strict DOM-only Markdown renderer (zero innerHTML, 100% XSS-safe).
+async function request(body){
+  if(invoke){
+    const r=await invoke('workbench_request',{method:'POST',path:'/api/desk',body:JSON.stringify(body)});
+    if(r.status!==200)throw Object.assign(Error(),{status:r.status,body:r.body});
+    return JSON.parse(r.body);
+  }
+  const r=await fetch('/desk',{
+    method:'POST',
+    headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},
+    body:JSON.stringify(body),
+    signal:AbortSignal.timeout(30000)
+  });
+  if(!r.ok)throw Object.assign(Error(),{status:r.status});
+  return r.json();
+}
+
+function element(tag,text,style){
+  const node=document.createElement(tag);
+  if(text)node.textContent=text;
+  if(style)node.className=style;
+  return node;
+}
+function button(label,fn,style){
+  const node=element('button',label,style);
+  node.type='button';node.onclick=fn;return node;
+}
+function svgIcon(symbolId){
+  const svg=document.createElementNS('http://www.w3.org/2000/svg','svg');
+  const use=document.createElementNS('http://www.w3.org/2000/svg','use');
+  use.setAttribute('href','#'+symbolId);
+  svg.append(use);
+  return svg;
+}
+function confirmAction(title,detail){
+  const dialog=el('confirm');
+  el('confirmTitle').textContent=title;
+  el('confirmBody').textContent=detail;
+  dialog.returnValue='';
+  dialog.showModal();
+  return new Promise(resolve=>dialog.onclose=()=>resolve(dialog.returnValue==='yes'));
+}
+
+/* ---------- Strict DOM-Only Markdown Renderer (Zero innerHTML) ---------- */
 function appendInline(parentNode,text){
   const re=/(`[^`\n]+`|\*\*[^*\n]+\*\*)/g;
   let last=0,m;
   while((m=re.exec(text))){
     if(m.index>last)parentNode.append(document.createTextNode(text.slice(last,m.index)));
     const tokenText=m[0];
-    if(tokenText.startsWith('`')){
-      parentNode.append(element('code',tokenText.slice(1,-1),'md-inline'));
-    }else{
-      parentNode.append(element('strong',tokenText.slice(2,-2)));
-    }
+    if(tokenText.startsWith('`'))parentNode.append(element('code',tokenText.slice(1,-1),'md-inline'));
+    else parentNode.append(element('strong',tokenText.slice(2,-2)));
     last=m.index+tokenText.length;
   }
   if(last<text.length)parentNode.append(document.createTextNode(text.slice(last)));
 }
-
 function renderMarkdown(container,raw){
   container.replaceChildren();
   const lines=String(raw||'').split(/\r?\n/);
@@ -73,8 +128,7 @@ function renderMarkdown(container,raw){
       if(i<lines.length)i++;
       const pre=element('pre',null,'md-code');
       pre.append(element('code',codeLines.join('\n')));
-      container.append(pre);
-      continue;
+      container.append(pre);continue;
     }
     const heading=/^(#{1,4})\s+(.+)$/.exec(line);
     if(heading){
@@ -117,57 +171,6 @@ function renderMarkdown(container,raw){
   }
 }
 
-let storage;
-try{storage=window.localStorage;}catch{ /* Session only. */ }
-const meter=readingMeter(storage);
-const modal=()=>!!document.querySelector('dialog[open]');
-const reading=()=>selected&&!document.hidden&&document.hasFocus()&&!modal();
-function trackReading(){
-  if(reading())meter.pulse();
-  else if(selected)meter.stop();
-}
-for(const event of ['pointerdown','keydown','wheel','focus','visibilitychange']){
-  window.addEventListener(event,trackReading,{passive:true});
-}
-for(const event of ['blur','pagehide'])window.addEventListener(event,meter.stop);
-document.addEventListener('scroll',trackReading,true);
-
-const warn=message=>el('notice').textContent=message||'';
-async function request(body){
-  if(invoke){
-    const r=await invoke('workbench_request',{method:'POST',path:'/api/desk',body:JSON.stringify(body)});
-    if(r.status!==200)throw Object.assign(Error(),{status:r.status,body:r.body});
-    return JSON.parse(r.body);
-  }
-  const r=await fetch('/desk',{
-    method:'POST',
-    headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},
-    body:JSON.stringify(body),
-    signal:AbortSignal.timeout(24000)
-  });
-  if(!r.ok)throw Object.assign(Error(),{status:r.status});
-  return r.json();
-}
-
-function element(tag,text,style){
-  const node=document.createElement(tag);
-  if(text)node.textContent=text;
-  if(style)node.className=style;
-  return node;
-}
-function button(label,fn,style){
-  const node=element('button',label,style);
-  node.type='button';node.onclick=fn;return node;
-}
-function confirmAction(title,detail){
-  const dialog=el('confirm');
-  el('confirmTitle').textContent=title;
-  el('confirmBody').textContent=detail;
-  dialog.returnValue='';
-  dialog.showModal();
-  return new Promise(resolve=>dialog.onclose=()=>resolve(dialog.returnValue==='yes'));
-}
-
 /* ---------- Custom Delayed Tooltip (600ms initial, 0ms toolbar glide) ---------- */
 (function setupTooltips(){
   const tip=el('tooltip'),tipTitle=el('tipTitle'),tipKey=el('tipKey'),tipDesc=el('tipDesc');
@@ -178,27 +181,22 @@ function confirmAction(title,detail){
     const tipRect=tip.getBoundingClientRect();
     let left=rect.left+rect.width/2-tipRect.width/2;
     left=Math.max(12,Math.min(window.innerWidth-tipRect.width-12,left));
-    const top=rect.bottom+9;
     tip.style.left=left+'px';
-    tip.style.top=top+'px';
+    tip.style.top=(rect.bottom+9)+'px';
   }
   function show(target){
     if(modal()||!target?.dataset?.tipTitle)return;
     activeTarget=target;
     tipTitle.textContent=target.dataset.tipTitle;
     tipDesc.textContent=target.dataset.tipDesc||'';
-    if(target.dataset.tipKey){
-      tipKey.hidden=false;tipKey.textContent=mod+target.dataset.tipKey;
-    }else tipKey.hidden=true;
+    if(target.dataset.tipKey){tipKey.hidden=false;tipKey.textContent=mod+target.dataset.tipKey;}
+    else tipKey.hidden=true;
     position(target);
     requestAnimationFrame(()=>tip.classList.add('visible'));
   }
   function hide(immediate=false){
     clearTimeout(showTimer);
-    if(activeTarget){
-      graceUntil=immediate?0:Date.now()+420;
-      activeTarget=null;
-    }
+    if(activeTarget){graceUntil=immediate?0:Date.now()+420;activeTarget=null;}
     tip.classList.remove('visible');
     tip.hidden=true;
   }
@@ -233,17 +231,17 @@ const bindDraft=()=>{
   const last=current()?.last;
   anchor=last&&{id:last.id,project:last.project,client:last.client};
 };
-const kind=()=>parent()?.kind||category(prompt.value);
 const inboxIndex=()=>projects.findIndex(p=>p.inbox);
-const local=()=>!(parent()&&needsReply(parent()))&&!planning&&!uncertain.has(selected)&&localQuestion(prompt.value);
+const local=()=>!(parent()&&needsReply(parent()))&&!uncertain.has(selected)&&localQuestion(prompt.value);
+const toolOrder=()=>settings?.order?.length?settings.order:DEFAULT_ORDER;
 
 function resetDraft(){
-  prompt.value='';choice='';anchor=null;planning=false;planningProject=-1;pendingClarify=null;
+  prompt.value='';choice='';anchor=null;pendingClarify=null;
   resizePrompt();
   renderClarify();
 }
 function remember(){
-  if(prompt.value)drafts.set(selected,{text:prompt.value,choice,anchor,planning});
+  if(prompt.value)drafts.set(selected,{text:prompt.value,choice,anchor});
   else drafts.delete(selected);
 }
 function openWork(key,autofocus=true,preview=false){
@@ -255,11 +253,12 @@ function openWork(key,autofocus=true,preview=false){
   renderClarify();
   meter.view(reading()?(preview?'brief':'full'):null);
   const draft=recallDraft(drafts,key,0);
-  choice=draft.choice||'';anchor=draft.anchor||null;planning=!!draft.planning;
+  choice=draft.choice||'';anchor=draft.anchor||null;
   prompt.value=draft.text||'';
+  resizePrompt();
   warn('');
   drawThread(true);
-  showAgenda();
+  showHomeState();
   sync();
   if(autofocus)prompt.focus();
 }
@@ -267,28 +266,99 @@ function openUpdate(group){
   const j=group.last;
   openWork(group.id,needsReply(j),!active(j)||!!j.approval);
 }
+function closeAllModals(){
+  for(const d of document.querySelectorAll('dialog[open]'))d.close();
+}
 function quick(){
   closeAllModals();
   openWork('');
 }
-
-function closeAllModals(){
-  for(const d of document.querySelectorAll('dialog[open]'))d.close();
+function availableActiveClients(){
+  return toolOrder().filter(c=>clients.includes(c)&&!settings?.tools?.[c]?.paused&&!health?.some(h=>h.client===c&&h.login==='missing'));
 }
 
-function availableActiveClients(){
-  return clients.filter(c=>!settings?.tools?.[c]?.paused&&!health?.some(h=>h.client===c&&h.login==='missing'));
+function greetingHeadline(){
+  const hour=new Date().getHours();
+  if(hour<6)return '夜深了，还有什么要收尾？';
+  if(hour<12)return '早上好，今天想推进什么？';
+  if(hour<18)return '下午好，接下来想推进什么？';
+  return '晚上好，今天还想处理什么？';
+}
+
+function showHomeState(){
+  const rows=homeStatus(groups);
+  const onHome=!selected;
+  const idle=onHome&&!rows.length&&!pendingClarify&&!prompt.value.trim();
+
+  el('welcome').hidden=!onHome;
+  el('greeting').hidden=!idle;
+  if(idle)el('greetTitle').textContent=greetingHeadline();
+
+  // Dynamic contextual starters (only shown on empty idle home screen).
+  const startersBox=el('starters');
+  const folderNames=notes.filter(n=>n.kind==='folder').slice(0,2).map(n=>n.name);
+  const starterSig=JSON.stringify([idle,folderNames]);
+  if(startersBox.dataset.signature!==starterSig){
+    startersBox.dataset.signature=starterSig;
+    startersBox.replaceChildren();
+    if(idle){
+      const suggestions=[];
+      if(folderNames[0])suggestions.push(`看看 ${folderNames[0]} 最近的进展`);
+      if(folderNames[1])suggestions.push(`帮我梳理 ${folderNames[1]} 的结构`);
+      suggestions.push('帮我整理今天的重点与待办');
+      for(const text of suggestions.slice(0,3)){
+        startersBox.append(button(text,()=>{
+          prompt.value=text;
+          prompt.oninput();
+          prompt.focus();
+        },'starter-chip'));
+      }
+    }
+  }
+
+  // Agenda rows (decisions / active / fresh result).
+  const pane=el('agenda');
+  pane.hidden=!onHome||!rows.length;
+  if(pane.hidden)return;
+  const signature=JSON.stringify(rows.map(r=>r.items.map(g=>[g.last.id,g.last.state,g.title])));
+  if(pane.dataset.signature===signature)return;
+  pane.dataset.signature=signature;
+  pane.replaceChildren(...rows.map(row=>{
+    const group=row.items[0],multiple=row.items.length>1;
+    const entry=button('',()=>{
+      if(multiple)openHistoryModal();
+      else openUpdate(group);
+    },'statusRow '+row.kind+' '+group.last.state);
+    if(row.kind==='result'&&!group.last.outcome)entry.classList.add('unverified');
+    const icon=element('i',null,'signal');
+    icon.setAttribute('aria-hidden','true');
+    const title=multiple?row.items.map(g=>g.title).join('、'):group.title;
+    entry.append(icon,element('strong',statusLabel(row)),element('span',title));
+    if(row.kind!=='result')return entry;
+    const line=element('div',null,'resultRow');
+    const file=button('收起',()=>act({action:'file',id:group.last.id,allow:true}),'file');
+    line.append(entry,file);
+    return line;
+  }));
+  if(rows[0]?.kind==='result'&&rows[0].items[0].last.state==='review'){
+    const job=rows[0].items[0].last;
+    const links=element('div',null,'deliverables');
+    pane.append(links);
+    request({action:'output',id:job.id}).then(({text,brief})=>{
+      if(links.isConnected)resultLinks(job,links,text,2,brief);
+    }).catch(()=>{});
+  }
 }
 
 function sync(){
   const prev=parent();
   const avail=availableActiveClients();
-  const reason=uncertain.has(selected)?'发送未确认，请先核对工作历史。':
+  const reason=uncertain.has(selected)?'发送未确认，请先核对历史记录。':
     conflict()?'原对话已变化，请改为新工作继续。':
     !online?'正在连接本机工作台…':
     prev&&active(prev)?'正在处理，可以先写下追问，或另开一件工作。':
     prev&&!prev.resumable?'这次对话无法继续，可以另开一件工作。':
-    !avail.length&&!local()?'请在设置中检查已启用的 AI 工具和登录状态。':'';
+    !avail.length&&!local()?'暂无可用的 AI 工具，请点击右上角设置安装或登录。':'';
   el('send').disabled=busy||!prompt.value.trim()||(!local()&&!!reason);
   el('route').textContent=local()?'本地查看，不调用模型':reason;
   el('context').hidden=(!current()||summary&&!!prev)&&!conflict();
@@ -303,6 +373,7 @@ function sync(){
     prev?.outcome==='choice'&&!el('thread').querySelector('.answer h2')||
     !prev||!prev.resumable||uncertain.has(selected);
   showRelatedMatches();
+  showHomeState();
   prompt.readOnly=busy;
   updatePendingPill();
 }
@@ -312,7 +383,7 @@ function updatePendingPill(){
   el('pending').hidden=!wait.length||!selected;
   el('pending').textContent=wait.length+' 件等你决定';
   el('pending').onclick=()=>{
-    if(wait.length>1)openHistoryModal('decision');
+    if(wait.length>1)openHistoryModal();
     else if(wait.length)openUpdate(wait[0]);
   };
 }
@@ -352,7 +423,7 @@ async function ensureWorkspaceForPath(folderPath,description=''){
 function renderClarify(){
   const area=el('clarifyArea');
   area.replaceChildren();
-  if(!pendingClarify)return;
+  if(!pendingClarify){showHomeState();return;}
   const card=element('div',null,'clarify-card');
 
   if(pendingClarify.type==='folder'){
@@ -443,14 +514,14 @@ function renderClarify(){
   }
 
   area.append(card);
+  showHomeState();
 }
 
 async function proceedWithFolder(text,projectIdx,folderName){
   const dir=projects[projectIdx];
   if(!dir){warn('未找到目标工作区。');return;}
   if(dir.locked){warn('该文件夹存在未核对的中断任务，请先在历史中核对。');return;}
-  const wantsWrite=!dir.inbox&&!planning&&writeIntent(text);
-  if(wantsWrite){
+  if(!dir.inbox&&writeIntent(text)){
     busy=true;sync();
     let suggestedClient='';
     try{
@@ -479,7 +550,7 @@ async function dispatchSubmit({text,project,permission,client,bound,manualOverri
     permission,
     text,
     parent:bound,
-    planning,
+    planning:false,
     briefing:true,
     reviewRevision,
     refs:[]
@@ -492,18 +563,15 @@ el('composer').onsubmit=async e=>{
   const text=prompt.value.trim();
   if(!text)return;
   if(local()){
-    const view=local();resetDraft();drafts.delete(selected);sync();
-    openHistoryModal(view==='decision'?'decision':'today');
+    resetDraft();drafts.delete(selected);sync();
+    openHistoryModal();
     return;
   }
   const prev=parent();
   if(prev){
     const dir=projects[prev.project];
     if(!dir.inbox&&writeIntent(text)){
-      pendingClarify={type:'confirmWrite',text,project:prev.project,folderName:dir.name,suggestedClient:prev.client};
-      // Follow-up execution keeps original session & client.
       const ok=await confirmAction(`允许在「${dir.name}」继续执行修改？`,`目录：${dir.path}\n工具：${names[prev.client]}`);
-      pendingClarify=null;renderClarify();
       if(!ok)return;
       await dispatchSubmit({text,project:prev.project,permission:'ask',client:prev.client,bound:prev.id});
       return;
@@ -512,13 +580,6 @@ el('composer').onsubmit=async e=>{
     return;
   }
 
-  // Preserve target project for drafted daily plans.
-  if(planning&&planningProject>=0&&projects[planningProject]){
-    await dispatchSubmit({text,project:planningProject,permission:'read'});
-    return;
-  }
-
-  // New conversation: resolve folder automatically from Craft Notes.
   const folderMatches=matchFolderNotes(notes,projects,text);
   if(folderMatches.length===1){
     try{
@@ -536,7 +597,7 @@ el('composer').onsubmit=async e=>{
   }
   if(needsFolderIntent(text)){
     const allFolders=[
-      ...notes.filter(n=>n.kind==='folder'&&n.status!=='revoked').map(n=>({name:n.name,path:n.target,description:n.description})),
+      ...notes.filter(n=>n.kind==='folder').map(n=>({name:n.name,path:n.target,description:n.description})),
       ...projects.filter(p=>!p.inbox&&!notes.some(n=>n.kind==='folder'&&n.target?.toLowerCase()===p.path?.toLowerCase()))
         .map(p=>({name:p.name,path:p.path,description:p.card?.goal||''}))
     ];
@@ -544,7 +605,6 @@ el('composer').onsubmit=async e=>{
     renderClarify();
     return;
   }
-  // Pure Q&A: run transparently in background inbox without surfacing "随手问".
   const idx=inboxIndex()>=0?inboxIndex():0;
   if(!projects[idx]){
     pendingClarify={type:'folder',text,candidates:[],ambiguous:false};
@@ -554,7 +614,7 @@ el('composer').onsubmit=async e=>{
   await dispatchSubmit({text,project:idx,permission:'read'});
 };
 
-/* ---------- Home Agenda & Thread Rendering ---------- */
+/* ---------- Thread Rendering ---------- */
 function statusLabel({kind,items}){
   if(kind==='decision')return items.length>1?items.length+' 件等你处理':labels[statusKey(items[0].last)];
   if(kind==='active')return items.length>1?items.length+' 件处理中':labels[items[0].last.state];
@@ -584,45 +644,9 @@ function resultLinks(job,area,text,limit=16,brief){
         warn(typeof error==='string'?error:'无法打开，请核对路径或默认应用。');
       }finally{action.disabled=false;}
     });
-    const verb=url?'浏览器打开':invoke?'打开或定位':'复制路径';
-    action.title=verb+' · '+target;
+    action.title=(url?'浏览器打开':invoke?'打开或定位':'复制路径')+' · '+target;
     action.prepend(element('span',url?'↗':invoke?'打开':'复制'));
     area.append(action);
-  }
-}
-
-function showAgenda(){
-  const pane=el('agenda');
-  const rows=homeStatus(groups);
-  pane.hidden=!!selected||!rows.length;
-  if(pane.hidden)return;
-  const signature=JSON.stringify(rows.map(r=>r.items.map(g=>[g.last.id,g.last.state,g.title])));
-  if(pane.dataset.signature===signature)return;
-  pane.dataset.signature=signature;
-  pane.replaceChildren(...rows.map(row=>{
-    const group=row.items[0],multiple=row.items.length>1;
-    const entry=button('',()=>{
-      if(multiple)openHistoryModal(row.kind==='decision'?'decision':'all');
-      else openUpdate(group);
-    },'statusRow '+row.kind+' '+group.last.state);
-    if(row.kind==='result'&&!group.last.outcome)entry.classList.add('unverified');
-    const icon=element('i',null,'signal');
-    icon.setAttribute('aria-hidden','true');
-    const title=multiple?row.items.map(g=>g.title).join('、'):group.title;
-    entry.append(icon,element('strong',statusLabel(row)),element('span',title));
-    if(row.kind!=='result')return entry;
-    const line=element('div',null,'resultRow');
-    const file=button('收起',()=>act({action:'file',id:group.last.id,allow:true}),'file');
-    line.append(entry,file);
-    return line;
-  }));
-  if(rows[0]?.kind==='result'&&rows[0].items[0].last.state==='review'){
-    const job=rows[0].items[0].last;
-    const links=element('div',null,'deliverables');
-    pane.append(links);
-    request({action:'output',id:job.id}).then(({text,brief})=>{
-      if(links.isConnected)resultLinks(job,links,text,2,brief);
-    }).catch(()=>{});
   }
 }
 
@@ -685,7 +709,6 @@ function updateOutput(j,node){
 function drawThread(reset=false){
   const group=current(),thread=el('thread');
   el('heading').textContent=group?.title||'';
-  el('welcome').hidden=!!group;
   thread.hidden=!group;
   thread.classList.toggle('summary',summary&&!!group);
   if(reset||!group)thread.replaceChildren();
@@ -707,7 +730,6 @@ function drawThread(reset=false){
       const metaText=[labels[statusKey(j)],names[j.client],projName,time].filter(Boolean).join(' · ');
       meta.append(element('i',null,'dot '+statusKey(j)),element('span',metaText));
       if(j.renewed)meta.append(element('small',j.state==='queued'?'等待接续':'新会话接续'));
-      if(j.checkOf)meta.append(element('small','交叉复核'));
       const send=action=>act({action,id:j.id});
       if(active(j)&&j.state!=='stopping')meta.append(button('停止',()=>send('stop')));
       if(summary){
@@ -772,93 +794,53 @@ function drawThread(reset=false){
   thread.scrollTop=reset?(summary?0:thread.scrollHeight):scroll;
 }
 
-/* ---------- Wide Modal 1: History ---------- */
-function openHistoryModal(tab='all'){
-  historyTab=tab;
-  for(const b of document.querySelectorAll('[data-history-tab]')){
-    b.classList.toggle('active',b.dataset.historyTab===historyTab);
-  }
+/* ---------- Wide Modal 1: History (Single Clean List) ---------- */
+function openHistoryModal(){
   renderHistoryModal();
   if(!el('historyModal').open)el('historyModal').showModal();
 }
 
 function renderHistoryModal(){
-  const decisionGroups=groups.filter(g=>g.section==='decision');
-  el('countAll').textContent=String(groups.length);
-  el('countDecision').textContent=String(decisionGroups.length);
   const box=el('historyContent');
   box.replaceChildren();
   const term=el('historySearch').value.trim().toLowerCase();
-
-  if(historyTab==='today'){
-    const items=nextActions(groups);
-    if(!items.length){
-      box.append(element('div','目前没有需要优先处理的工作。','empty-state'));
-    }else{
-      box.append(element('div','建议优先处理','group-label'));
-      for(const {group,reason} of items){
-        box.append(buildHistoryRow(group,reason,attention(group.last)?'warn':''));
-      }
-    }
-    const targetProject=projects.findIndex(p=>!p.inbox);
-    const draft=targetProject>=0?planDraft(groups,targetProject,labels):'';
-    if(draft){
-      const foot=element('div',null,'editor-foot');
-      foot.append(button('起草今日安排',()=>{
-        el('historyModal').close();
-        openWork('');
-        planning=true;planningProject=targetProject;choice='new';prompt.value=draft;prompt.oninput();prompt.focus();
-      },'btn-soft'));
-      box.append(foot);
-    }
+  const ordered=[
+    ...groups.filter(g=>g.section==='decision'),
+    ...groups.filter(g=>g.section==='current'),
+    ...groups.filter(g=>g.section==='history')
+  ].filter(g=>!term||g.turns.some(j=>{
+    const proj=projects[j.project]?.inbox?'':(projects[j.project]?.name||'');
+    return (g.title+' '+j.title+' '+proj).toLowerCase().includes(term);
+  }));
+  if(!ordered.length){
+    box.append(element('div',term?'没有找到匹配的工作。':'交代的工作会自动出现在这里。','empty-state'));
     return;
   }
-
-  const sections=historyTab==='decision'
-    ? [['decision','需要你决定']]
-    : [['decision','需要你决定'],['current','当前进行'],['history','历史记录']];
-  let totalRendered=0;
-  for(const [sec,label] of sections){
-    const list=groups.filter(g=>g.section===sec&&(!term||g.turns.some(j=>{
-      const proj=projects[j.project]?.inbox?'':(projects[j.project]?.name||'');
-      return (g.title+' '+j.title+' '+proj).toLowerCase().includes(term);
-    })));
-    if(!list.length)continue;
-    totalRendered+=list.length;
-    box.append(element('div',label,'group-label'));
-    for(const g of list){
-      const key=statusKey(g.last);
-      const chipStyle=attention(g.last)?'warn':active(g.last)?'run':['review','accepted'].includes(key)?'ok':'';
-      box.append(buildHistoryRow(g,labels[key],chipStyle));
-    }
-  }
-  if(!totalRendered){
-    box.append(element('div',term?'没有找到匹配的工作。':'交代的工作会自动出现在这里。','empty-state'));
+  for(const g of ordered){
+    const j=g.last;
+    const key=statusKey(j);
+    const chipStyle=attention(j)?'warn':active(j)?'run':['review','accepted'].includes(key)?'ok':'';
+    const row=button('',()=>{
+      el('historyModal').close();
+      openWork(g.id,true,false);
+    },'history-row');
+    row.setAttribute('aria-current',String(g.id===selected));
+    const dot=element('i',null,'dot '+key);
+    const main=element('div',null,'history-main');
+    main.append(element('div',g.title,'history-title'));
+    const proj=projects[j.project]?.inbox?'':projects[j.project]?.name;
+    const time=new Date(j.created).toLocaleString('zh-CN',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'});
+    main.append(element('div',[proj,names[j.client],time,drafts.has(g.id)?'有草稿':''].filter(Boolean).join(' · '),'history-meta'));
+    row.append(dot,main,element('span',labels[key],'status-chip '+chipStyle));
+    box.append(row);
   }
 }
 
-function buildHistoryRow(g,statusText,chipStyle){
-  const j=g.last;
-  const row=button('',()=>{
-    el('historyModal').close();
-    openWork(g.id,true,false);
-  },'history-row');
-  row.setAttribute('aria-current',String(g.id===selected));
-  const dot=element('i',null,'dot '+statusKey(j));
-  const main=element('div',null,'history-main');
-  main.append(element('div',g.title,'history-title'));
-  const proj=projects[j.project]?.inbox?'':projects[j.project]?.name;
-  const time=new Date(j.created).toLocaleString('zh-CN',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'});
-  main.append(element('div',[proj,names[j.client],time,drafts.has(g.id)?'有草稿':''].filter(Boolean).join(' · '),'history-meta'));
-  row.append(dot,main,element('span',statusText,'status-chip '+chipStyle));
-  return row;
-}
-
-/* ---------- Wide Modal 2: Archive (Craft Notes) ---------- */
+/* ---------- Wide Modal 2: Archive (Craft Notes: 文件夹 / 常用网页 / 设备) ---------- */
 const ARCHIVE_META={
-  folder:{title:'文件夹',sub:'对话中直接说文件夹名称或用途时会自动查找，新目录也会在使用中逐步记入。',targetLabel:'文件夹路径',placeholder:'/Users/你的路径'},
-  device:{title:'设备',sub:'记录本机与常用开发设备的基本说明，方便跨环境理解上下文。',targetLabel:'设备标识',placeholder:'local 或 ssh-dev-01'},
-  app:{title:'系统应用',sub:'记录你常用的编辑器、笔记和办公软件，说明它们分别用来干什么。',targetLabel:'应用路径或命令',placeholder:'/Applications/Obsidian.app'}
+  folder:{title:'文件夹',sub:'只记录主项目目录（自动排除 Git worktree 并按仓库去重），对话提到名称时自动匹配。',targetLabel:'文件夹路径',placeholder:'/Users/你的项目目录'},
+  web:{title:'常用网页',sub:'记录高频工作的网站或内部产品入口（如评测平台、文档库、GitHub），方便对话直接定位。',targetLabel:'网址',placeholder:'https://...'},
+  device:{title:'设备',sub:'记录本机与常用远程开发机说明，方便跨设备理解工作环境。',targetLabel:'设备标识',placeholder:'local 或 ssh-dev-01'}
 };
 
 async function openArchiveModal(tab='folder',openEditor=false){
@@ -867,7 +849,7 @@ async function openArchiveModal(tab='folder',openEditor=false){
   renderArchiveModal();
   if(openEditor)showNoteEditor();
   if(!el('archiveModal').open)el('archiveModal').showModal();
-  if(!autoDiscovered&&(!notes.some(n=>n.kind==='device')||!notes.some(n=>n.kind==='app'))){
+  if(!autoDiscovered&&(!notes.some(n=>n.kind==='device')||!notes.some(n=>n.kind==='folder'))){
     const ok=await act({action:'notes',id:crypto.randomUUID(),op:'discover'});
     if(ok){
       autoDiscovered=true;
@@ -898,8 +880,8 @@ function hideNoteEditor(){
 function renderArchiveModal(){
   const byKind=k=>notes.filter(n=>n.kind===k);
   el('countFolder').textContent=String(byKind('folder').length);
+  el('countWeb').textContent=String(byKind('web').length);
   el('countDevice').textContent=String(byKind('device').length);
-  el('countApp').textContent=String(byKind('app').length);
   for(const b of document.querySelectorAll('[data-archive-tab]')){
     b.classList.toggle('active',b.dataset.archiveTab===archiveTab);
   }
@@ -910,22 +892,20 @@ function renderArchiveModal(){
   list.replaceChildren();
   const items=byKind(archiveTab);
   if(!items.length){
-    list.append(element('div',`还没有记录任何${meta.title}，点右上角「添加」或「重新发现本机环境」。`,'empty-state'));
+    list.append(element('div',archiveTab==='web'
+      ?'还没有添加常用网页，点右上角「添加」记下你的高频产品网址与用途。'
+      :`还没有记录任何${meta.title}，点右上角「添加」即可记入。`,'empty-state'));
     return;
   }
   for(const item of items){
     const card=element('div',null,'note-card');
     const top=element('div',null,'note-top');
     top.append(element('span',item.name,'note-name'));
-    if(item.status==='observed')top.append(element('span','待确认','status-chip warn'));
     const actions=element('div',null,'note-actions');
-    if(item.status==='observed'){
-      actions.append(button('确认',()=>act({action:'notes',id:crypto.randomUUID(),op:'confirm',note:{id:item.id}}),'btn-soft'));
-    }
     actions.append(
       button('编辑',()=>showNoteEditor(item),'btn-ghost'),
       button('删除',async()=>{
-        if(await confirmAction(`移除「${item.name}」？`,'只从档案移除说明，不会删除本机文件或应用。')){
+        if(await confirmAction(`移除「${item.name}」？`,'只从档案移除说明，不会删除本机文件。')){
           await act({action:'notes',id:crypto.randomUUID(),op:'remove',note:{id:item.id}});
           renderArchiveModal();
         }
@@ -933,8 +913,18 @@ function renderArchiveModal(){
     );
     top.append(actions);
     card.append(top);
-    if(item.target)card.append(element('div',item.target,'note-path'));
-    card.append(element('p',item.description||'暂未填写说明','note-desc'));
+    if(item.target){
+      if(item.kind==='web'){
+        const link=button(item.target,async()=>{
+          if(invoke)await invoke('open_external_url',{url:item.target}).catch(()=>{});
+          else window.open(item.target,'_blank','noopener,noreferrer');
+        },'note-link');
+        card.append(link);
+      }else{
+        card.append(element('div',item.target,'note-path'));
+      }
+    }
+    if(item.description)card.append(element('p',item.description,'note-desc'));
     list.append(card);
   }
 }
@@ -943,10 +933,12 @@ function renderArchiveModal(){
 function openSettingsModal(tab='tools'){
   settingsTab=tab;
   hideRuleEditor();
+  showSettingsError('');
   renderSettingsTabs();
+  if(health)renderHostCards(health,lastInstall);
   renderRoutingPane();
   if(!el('settingsModal').open)el('settingsModal').showModal();
-  diagnose();
+  diagnose(false);
 }
 
 function renderSettingsTabs(){
@@ -959,16 +951,8 @@ function renderSettingsTabs(){
   el('refreshHosts').hidden=!isTools;
   el('settingsSectionTitle').textContent=isTools?'AI 工具':'任务分工';
   el('settingsSectionSub').textContent=isTools
-    ?'查看本机可用工具与剩余额度，随时调整模型或暂停某端。'
-    :'默认免配置自动分配，也可以随时编辑偏好与协作方式。';
-}
-
-function formatReset(resetsAt){
-  if(!resetsAt)return '';
-  const ts=typeof resetsAt==='number'?(resetsAt<1e12?resetsAt*1000:resetsAt):Date.parse(resetsAt);
-  if(!Number.isFinite(ts)||ts<=Date.now())return '';
-  const d=new Date(ts);
-  return d.toLocaleString('zh-CN',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'})+' 重置';
+    ?'按从上到下的顺序自动选用工具，第一位可用工具即默认领航员；额度不足或异常会自动顺延。'
+    :'默认免配置自动分配，也可以随时增改特定场景的偏好。';
 }
 
 function showSettingsError(msg){
@@ -978,46 +962,105 @@ function showSettingsError(msg){
   node.hidden=!msg;
 }
 
+function formatReset(resetsAt){
+  if(!resetsAt)return '';
+  const ts=typeof resetsAt==='number'?(resetsAt<1e12?resetsAt*1000:resetsAt):Date.parse(resetsAt);
+  if(!Number.isFinite(ts)||ts<=Date.now())return '';
+  return new Date(ts).toLocaleString('zh-CN',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'})+' 重置';
+}
+
 async function saveToolConfig(client,patch){
   if(!settings?.tools)return false;
   showSettingsError('');
   const nextTools={...settings.tools,[client]:{...settings.tools[client],...patch}};
   const ok=await act({action:'settings',id:crypto.randomUUID(),value:{tools:nextTools}});
   if(!ok){
-    showSettingsError('保存工具配置失败，请检查模型名称格式或稍后重试。');
+    showSettingsError('保存工具配置失败，请检查模型选项或稍后重试。');
     if(health&&el('settingsModal').open)renderHostCards(health,lastInstall);
   }
   return ok;
+}
+
+async function moveToolOrder(client,delta){
+  const list=[...toolOrder()];
+  const idx=list.indexOf(client);
+  const nextIdx=idx+delta;
+  if(idx<0||nextIdx<0||nextIdx>=list.length)return;
+  [list[idx],list[nextIdx]]=[list[nextIdx],list[idx]];
+  const ok=await act({action:'settings',id:crypto.randomUUID(),value:{order:list}});
+  if(ok&&health&&el('settingsModal').open)renderHostCards(health,lastInstall);
+}
+
+async function ensureModelsLoaded(client,selectEl,currentVal){
+  if(loadedModels.has(client)||loadingModels.has(client))return;
+  loadingModels.add(client);
+  const loadingOpt=new Option('正在加载模型列表…','__loading');
+  loadingOpt.disabled=true;
+  selectEl.add(loadingOpt);
+  try{
+    const {models}=await request({action:'models',client});
+    loadedModels.set(client,Array.isArray(models)?models:[]);
+    populateModelSelect(selectEl,client,currentVal);
+  }catch{
+    loadingOpt.remove();
+  }finally{
+    loadingModels.delete(client);
+  }
+}
+
+function populateModelSelect(selectEl,client,currentVal){
+  selectEl.replaceChildren(new Option('跟随工具默认',''));
+  const list=loadedModels.get(client)||[];
+  const values=new Set(list);
+  if(currentVal&&!values.has(currentVal))selectEl.add(new Option(currentVal,currentVal));
+  for(const m of list)selectEl.add(new Option(m,m));
+  selectEl.value=currentVal||'';
 }
 
 function renderHostCards(hostsData,install){
   const container=el('hostCards');
   container.replaceChildren();
   const installing=install?.state==='busy';
-  for(const item of hostsData){
+  const order=toolOrder();
+  const byClient=new Map(hostsData.map(h=>[h.client,h]));
+  const orderedItems=order.map(c=>byClient.get(c)||{client:c,available:false,quota:null});
+
+  orderedItems.forEach((item,index)=>{
     const {client,available,login,plugins,error,quota,hooks}=item;
     const cfg=settings?.tools?.[client]||{paused:false,model:'',effort:''};
+    const cooldownUntil=settings?.cooldowns?.[client]||0;
+    const inCooldown=cooldownUntil>Date.now();
     const card=element('div',null,'tool-card'+(cfg.paused?' paused':''));
 
     const top=element('div',null,'tool-top');
     top.append(element('span',names[client],'tool-name'));
-    const statusText=!available?'未安装':cfg.paused?'已暂停':login==='ready'?'已就绪':login==='missing'?'需登录':'已安装';
-    const chipCls=!available||cfg.paused?'':login==='missing'?'warn':'ok';
+    const statusText=!available?'未安装':cfg.paused?'已暂停':login==='missing'?'需登录':inCooldown?'冷却中':'已就绪';
+    const chipCls=!available||cfg.paused?'':(login==='missing'||inCooldown)?'warn':'ok';
     top.append(element('span',statusText,'status-chip '+chipCls));
     if(available&&!cfg.paused&&defaultPilot===client){
       top.append(element('span','默认领航员','lead-badge'));
     }
 
     const right=element('div',null,'tool-right');
+    const orderBox=element('div',null,'order-btns');
+    const upBtn=button('',()=>moveToolOrder(client,-1),'order-btn');
+    upBtn.append(svgIcon('icon-up'));
+    upBtn.title='上移优先级';upBtn.disabled=index===0;
+    const downBtn=button('',()=>moveToolOrder(client,1),'order-btn');
+    downBtn.append(svgIcon('icon-down'));
+    downBtn.title='下移优先级';downBtn.disabled=index===orderedItems.length-1;
+    orderBox.append(upBtn,downBtn);
+    right.append(orderBox);
+
     if(available){
       const toggleLabel=element('label',null,'switch');
-      toggleLabel.title=cfg.paused?'恢复使用':'暂时停用（额度用尽时可一键关闭）';
+      toggleLabel.title=cfg.paused?'恢复使用':'暂时停用';
       const input=document.createElement('input');
       input.type='checkbox';
       input.checked=!cfg.paused;
       input.onchange=async()=>{
         await saveToolConfig(client,{paused:!input.checked});
-        renderHostCards(hostsData,install);
+        if(health)renderHostCards(health,lastInstall);
       };
       toggleLabel.append(input,element('i'));
       right.append(toggleLabel);
@@ -1025,7 +1068,18 @@ function renderHostCards(hostsData,install){
     top.append(right);
     card.append(top);
 
-    // Remaining quota percentage — ONLY rendered when actually supported!
+    // 24-hour automatic cooldown banner with manual override.
+    if(available&&inCooldown){
+      const cd=element('div',null,'cooldown-bar');
+      const until=new Date(cooldownUntil).toLocaleString('zh-CN',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'});
+      cd.append(
+        element('span',`上次执行不可用，已自动顺延至下一顺位（冷却至 ${until}）`),
+        button('立即恢复',()=>act({action:'settings',id:crypto.randomUUID(),value:{clearCooldown:client}}),'btn-soft')
+      );
+      card.append(cd);
+    }
+
+    // Remaining quota percentage — ONLY rendered when supported (Codex & Antigravity).
     if(available&&quota&&typeof quota.remainingPercent==='number'){
       const qRow=element('div',null,'quota-row');
       const pct=quota.remainingPercent;
@@ -1034,21 +1088,67 @@ function renderHostCards(hostsData,install){
       fill.style.width=pct+'%';
       bar.append(fill);
       qRow.append(element('span','剩余额度 '+pct+'%','quota-text'),bar);
+      if(quota.detail)qRow.append(element('span',quota.detail,'quota-detail'));
       const resetText=formatReset(quota.resetsAt);
       if(resetText)qRow.append(element('span',resetText,'quota-reset'));
       card.append(qRow);
     }
 
-    if(available&&client!=='agy'){
+    // Uninstalled -> One-click install; Installed but logged out -> One-click browser login.
+    if(!available){
+      const actBar=element('div',null,'tool-action-bar');
+      if(invoke&&(client==='codex'||client==='claude')){
+        const installBtn=button(`一键安装 ${names[client]}`,async()=>{
+          installBtn.disabled=true;installBtn.textContent='正在安装…';
+          showSettingsError('');
+          try{
+            const res=await invoke('install_cli',{provider:client});
+            if(res?.ok){
+              showToast(`${names[client]} 安装完成，请点击登录`);
+              await diagnose(true);
+            }else{
+              showSettingsError(`${names[client]} 安装未完成：${(res?.output||'请检查网络与 npm').slice(0,120)}`);
+            }
+          }catch(err){
+            showSettingsError(typeof err==='string'?err:`无法安装 ${names[client]}`);
+          }finally{installBtn.disabled=false;installBtn.textContent=`一键安装 ${names[client]}`;}
+        },'btn-primary');
+        actBar.append(installBtn);
+      }else{
+        actBar.append(element('span',client==='agy'?'请先通过官方客户端安装 Antigravity CLI，完成后点「重新检测」。':`请先在本机安装 ${names[client]} CLI，完成后点「重新检测」。`,'sub'));
+      }
+      card.append(actBar);
+      container.append(card);
+      return;
+    }
+
+    if(login==='missing'){
+      const loginBar=element('div',null,'tool-action-bar');
+      const loginBtn=button(`前往浏览器登录 ${names[client]}`,async()=>{
+        loginBtn.disabled=true;loginBtn.textContent='正在打开浏览器…';
+        try{
+          await request({action:'login',client});
+          showToast(`已打开 ${names[client]} 官方登录页，完成后点「重新检测」`);
+          setTimeout(()=>diagnose(true),6000);
+        }catch{
+          showSettingsError(`无法启动 ${names[client]} 登录命令，请在终端手动登录。`);
+        }finally{loginBtn.disabled=false;loginBtn.textContent=`前往浏览器登录 ${names[client]}`;}
+      },'btn-primary');
+      loginBar.append(loginBtn);
+      card.append(loginBar);
+    }
+
+    if(client!=='agy'){
       const controls=element('div',null,'tool-controls');
       const modelField=element('label',null,'mini-field');
       modelField.append(element('span','默认模型'));
-      const modelInput=document.createElement('input');
-      modelInput.placeholder='跟随工具默认';
-      modelInput.maxLength=80;
-      modelInput.value=cfg.model||'';
-      modelInput.onchange=()=>saveToolConfig(client,{model:modelInput.value.trim()});
-      modelField.append(modelInput);
+      const modelSelect=document.createElement('select');
+      populateModelSelect(modelSelect,client,cfg.model||'');
+      const triggerLoad=()=>ensureModelsLoaded(client,modelSelect,cfg.model||'');
+      modelSelect.addEventListener('pointerdown',triggerLoad);
+      modelSelect.addEventListener('focus',triggerLoad);
+      modelSelect.onchange=()=>saveToolConfig(client,{model:modelSelect.value});
+      modelField.append(modelSelect);
 
       const effortField=element('label',null,'mini-field');
       effortField.append(element('span','思考深度'));
@@ -1062,56 +1162,50 @@ function renderHostCards(hostsData,install){
       controls.append(modelField,effortField);
       card.append(controls);
     }
-    if(available){
-      // Collapsible Craft plugins status
-      const details=element('details',null,'plugin-box');
-      const summaryLine=element('summary');
-      const pluginStatus=error?'插件清单检查失败':plugins?`Craft 插件 · ${plugins.enabled.length}/6 已启用`:'插件状态未知';
-      summaryLine.append(element('span',pluginStatus));
-      if(plugins?.missing?.length){
-        summaryLine.append(element('span',`缺 ${plugins.missing.length} 个`,'status-chip warn'));
-      }else if(plugins&&plugins.enabled.length===6){
-        summaryLine.append(element('span','完整','status-chip ok'));
+
+    // Collapsible Craft plugins status
+    const details=element('details',null,'plugin-box');
+    const summaryLine=element('summary');
+    const pluginStatus=error?'插件清单检查失败':plugins?`Craft 插件 · ${plugins.enabled.length}/6 已启用`:'插件状态未知';
+    summaryLine.append(element('span',pluginStatus));
+    if(plugins?.missing?.length)summaryLine.append(element('span',`缺 ${plugins.missing.length} 个`,'status-chip warn'));
+    else if(plugins&&plugins.enabled.length===6)summaryLine.append(element('span','完整','status-chip ok'));
+    details.append(summaryLine);
+    if(plugins){
+      const grid=element('div',null,'plugin-list');
+      for(const [name,ver] of Object.entries(plugins.versions)){
+        grid.append(element('div',`${name} · ${ver}${plugins.disabled.includes(name)?'（停用）':''}`,'plugin-item'));
       }
-      details.append(summaryLine);
-      if(plugins){
-        const grid=element('div',null,'plugin-list');
-        for(const [name,ver] of Object.entries(plugins.versions)){
-          grid.append(element('div',`${name} · ${ver}${plugins.disabled.includes(name)?'（停用）':''}`,'plugin-item'));
-        }
-        for(const miss of plugins.missing){
-          grid.append(element('div',`${miss} · 未安装`,'plugin-item'));
-        }
-        details.append(grid);
-        const foot=element('div',null,'plugin-foot');
-        if(client==='codex'&&hooks?.untrustedCount){
-          foot.append(element('small',`检测到 ${hooks.untrustedCount} 项未持久化信任的 Hook，工作台执行时自动放行。`));
-        }else foot.append(element('span'));
-        if(plugins.missing.length&&!installing){
-          foot.append(button('补齐 '+plugins.missing.length+' 个插件',async()=>{
-            if(!await confirmAction(`为 ${names[client]} 安装缺失插件？`,plugins.missing.join('、')))return;
-            try{await request({action:'install',client,names:plugins.missing,confirm:true});await diagnose();}
-            catch{warn('插件安装未确认，请检查网络与客户端。');}
-          },'btn-soft'));
-        }
-        details.append(foot);
+      for(const miss of plugins.missing){
+        grid.append(element('div',`${miss} · 未安装`,'plugin-item'));
       }
-      if(install?.client===client){
-        details.open=true;
-        details.append(element('p',installing?'正在安装插件…':install.state==='ready'?'已安装完成。':'安装未确认，请重试。','sub'));
+      details.append(grid);
+      const foot=element('div',null,'plugin-foot');
+      if(client==='codex'&&hooks?.untrustedCount){
+        foot.append(element('small',`检测到 ${hooks.untrustedCount} 项未持久化信任的 Hook，工作台执行时自动放行。`));
+      }else foot.append(element('span'));
+      if(plugins.missing.length&&!installing){
+        foot.append(button('补齐 '+plugins.missing.length+' 个插件',async()=>{
+          if(!await confirmAction(`为 ${names[client]} 安装缺失插件？`,plugins.missing.join('、')))return;
+          try{await request({action:'install',client,names:plugins.missing,confirm:true});await diagnose(true);}
+          catch{showSettingsError('插件安装未确认，请检查网络与客户端。');}
+        },'btn-soft'));
       }
-      card.append(details);
-    }else{
-      card.append(element('p','未在本机检测到该命令，安装并登录后点「重新检测」即可接入。','sub'));
+      details.append(foot);
     }
+    if(install?.client===client){
+      details.open=true;
+      details.append(element('p',installing?'正在安装插件…':install.state==='ready'?'已安装完成。':'安装未确认，请重试。','sub'));
+    }
+    card.append(details);
     container.append(card);
-  }
+  });
 }
 
 function showRuleEditor(rule){
   editingRuleId=rule?.id||'';
   el('ruleScenario').value=rule?.scenario||'';
-  el('ruleClient').value=rule?.client||'codex';
+  el('ruleClient').value=rule?.client||defaultPilot||'codex';
   el('ruleNote').value=rule?.note||'';
   el('ruleError').textContent='';
   el('ruleEditor').hidden=false;
@@ -1128,42 +1222,38 @@ function renderRoutingPane(){
   const list=el('ruleList');
   list.replaceChildren();
   if(!routingRules.length){
-    list.append(element('div','当前全部由系统自动分配。使用中会逐步沉淀偏好，你也可以点右上角「添加偏好」手动指定。','empty-state'));
-  }else{
-    for(const rule of routingRules){
-      const row=element('div',null,'rule-row');
-      const main=element('div',null,'rule-main');
-      main.append(element('div',rule.scenario,'rule-title'));
-      if(rule.note)main.append(element('div',rule.note,'rule-note'));
-      const targetTag=element('span',names[rule.client]||'自动','rule-target');
-      const toggleLabel=element('label',null,'switch');
-      const chk=document.createElement('input');
-      chk.type='checkbox';chk.checked=!!rule.active;
-      chk.onchange=()=>act({action:'routing',id:crypto.randomUUID(),op:'toggle',rule:{id:rule.id}});
-      toggleLabel.append(chk,element('i'));
-      row.append(
-        main,targetTag,toggleLabel,
-        button('编辑',()=>showRuleEditor(rule),'btn-ghost'),
-        button('删除',()=>act({action:'routing',id:crypto.randomUUID(),op:'remove',rule:{id:rule.id}}),'btn-danger')
-      );
-      list.append(row);
-    }
+    list.append(element('div','当前全部按「AI 工具」顺序自动分配。使用中会逐步沉淀偏好，也可以点右上角「添加偏好」手动指定。','empty-state'));
+    return;
   }
-  el('rolloverToggle').checked=settings.rollover!==false;
-  el('crossReviewToggle').checked=!!settings.crossReview?.enabled;
-  el('crossReviewer').hidden=!settings.crossReview?.enabled;
-  el('crossReviewer').value=settings.crossReview?.reviewer||'claude';
+  for(const rule of routingRules){
+    const row=element('div',null,'rule-row');
+    const main=element('div',null,'rule-main');
+    main.append(element('div',rule.scenario,'rule-title'));
+    if(rule.note)main.append(element('div',rule.note,'rule-note'));
+    const targetTag=element('span',names[rule.client]||'自动','rule-target');
+    const toggleLabel=element('label',null,'switch');
+    const chk=document.createElement('input');
+    chk.type='checkbox';chk.checked=!!rule.active;
+    chk.onchange=()=>act({action:'routing',id:crypto.randomUUID(),op:'toggle',rule:{id:rule.id}});
+    toggleLabel.append(chk,element('i'));
+    row.append(
+      main,targetTag,toggleLabel,
+      button('编辑',()=>showRuleEditor(rule),'btn-ghost'),
+      button('删除',()=>act({action:'routing',id:crypto.randomUUID(),op:'remove',rule:{id:rule.id}}),'btn-danger')
+    );
+    list.append(row);
+  }
 }
 
-/* ---------- Network / Polling / Actions ---------- */
-async function diagnose(){
+/* ---------- Network / Polling / Background Notifications ---------- */
+async function diagnose(force=false){
   if(diagnosing)return;
   diagnosing=true;el('refreshHosts').disabled=true;
   try{
-    const {hosts:hostsData,install}=await request({action:'hosts'});
+    const {hosts:hostsData,install}=await request({action:'hosts',force});
     health=hostsData;lastInstall=install;
     if(el('settingsModal').open)renderHostCards(hostsData,install);
-    if(install?.state==='busy')setTimeout(diagnose,2500);
+    if(install?.state==='busy')setTimeout(()=>diagnose(true),2500);
     updateHealth();
   }catch{
     if(el('settingsModal').open)el('hostCards').textContent='检测失败，请点击「重新检测」。';
@@ -1185,11 +1275,8 @@ function maybeNotify(nextJobs){
     if(prevKey===key)continue;
     notifiedStates.set(j.id,key);
     if(!prevKey||!inBackground)continue;
-    if(attention(j)){
-      invoke('notify',{title:'Craft · 需要你决定',body:j.title}).catch(()=>{});
-    }else if(j.state==='review'){
-      invoke('notify',{title:'Craft · 工作已完成',body:j.title}).catch(()=>{});
-    }
+    if(attention(j))invoke('notify',{title:'Craft · 需要你决定',body:j.title}).catch(()=>{});
+    else if(j.state==='review')invoke('notify',{title:'Craft · 工作已完成',body:j.title}).catch(()=>{});
   }
 }
 
@@ -1219,7 +1306,6 @@ function render(data){
     }
   }
   if(selected&&!current()&&!prompt.value&&!busy)openWork('',false);
-  showAgenda();
   drawThread();
   sync();
   if(el('historyModal').open)renderHistoryModal();
@@ -1249,7 +1335,7 @@ async function act(body){
         showToast(`已交给 ${names[createdJob.client]||'AI'} ${where}处理`);
       }
       resetDraft();
-      showAgenda();drawThread(true);prompt.focus();
+      showHomeState();drawThread(true);prompt.focus();
     }
     return true;
   }catch(error){
@@ -1275,7 +1361,7 @@ prompt.oninput=()=>{
   }
   if(uncertain.has(selected)&&prompt.value!==uncertain.get(selected).text)uncertain.delete(selected);
   if(!prompt.value){
-    choice='';anchor=null;planning=false;planningProject=-1;
+    choice='';anchor=null;
     if(selected&&!current()){openWork('');return;}
   }else if(!anchor)bindDraft();
   sync();
@@ -1284,14 +1370,14 @@ prompt.onkeydown=e=>{
   if(e.key==='Enter'&&(e.metaKey||e.ctrlKey)&&!e.isComposing){e.preventDefault();el('composer').requestSubmit();}
 };
 
-el('home').onclick=el('quick').onclick=el('historyNew').onclick=quick;
+el('home').onclick=el('quick').onclick=quick;
 el('context').onclick=()=>{
   choice=conflict()||parent()?'new':'continue';
   if(choice==='continue')bindDraft();
   sync();prompt.focus();
 };
 
-el('historyBtn').onclick=()=>openHistoryModal('all');
+el('historyBtn').onclick=()=>openHistoryModal();
 el('archiveBtn').onclick=()=>openArchiveModal('folder');
 el('settingsBtn').onclick=()=>openSettingsModal('tools');
 
@@ -1300,10 +1386,6 @@ for(const btn of document.querySelectorAll('[data-close]')){
 }
 for(const dialog of document.querySelectorAll('dialog.wide-modal')){
   dialog.addEventListener('click',e=>{if(e.target===dialog)dialog.close();});
-}
-
-for(const btn of document.querySelectorAll('[data-history-tab]')){
-  btn.onclick=()=>{historyTab=btn.dataset.historyTab;openHistoryModal(historyTab);};
 }
 el('historySearch').oninput=renderHistoryModal;
 
@@ -1325,13 +1407,16 @@ el('saveNoteBtn').onclick=async()=>{
   const target=el('noteTarget').value.trim();
   const description=el('noteDesc').value.trim();
   if(!name){el('noteError').textContent='请填写名称。';return;}
-  if(archiveTab==='folder'&&!target){el('noteError').textContent='请填写文件夹路径。';return;}
+  if((archiveTab==='folder'||archiveTab==='web')&&!target){
+    el('noteError').textContent=archiveTab==='web'?'请填写完整网址。':'请填写文件夹路径。';
+    return;
+  }
   const ok=await act({
     action:'notes',id:crypto.randomUUID(),op:'upsert',
     note:{id:editingNoteId||undefined,kind:archiveTab,name,target,description,status:'confirmed'}
   });
   if(ok){hideNoteEditor();renderArchiveModal();}
-  else el('noteError').textContent='保存失败，请核对路径是否存在且不含凭据信息。';
+  else el('noteError').textContent='保存失败，请检查路径/网址格式（worktree 与含凭据文本会被自动跳过）。';
 };
 el('discoverNotes').onclick=async()=>{
   await act({action:'notes',id:crypto.randomUUID(),op:'discover'});
@@ -1341,7 +1426,7 @@ el('discoverNotes').onclick=async()=>{
 for(const btn of document.querySelectorAll('[data-settings-tab]')){
   btn.onclick=()=>{settingsTab=btn.dataset.settingsTab;hideRuleEditor();renderSettingsTabs();if(settingsTab==='routing')renderRoutingPane();};
 }
-el('refreshHosts').onclick=()=>diagnose();
+el('refreshHosts').onclick=()=>diagnose(true);
 el('addRuleBtn').onclick=()=>showRuleEditor();
 el('cancelRuleBtn').onclick=hideRuleEditor;
 el('saveRuleBtn').onclick=async()=>{
@@ -1357,15 +1442,6 @@ el('saveRuleBtn').onclick=async()=>{
   if(ok){hideRuleEditor();renderRoutingPane();}
   else el('ruleError').textContent='保存失败，请检查输入。';
 };
-el('rolloverToggle').onchange=()=>act({action:'settings',id:crypto.randomUUID(),value:{rollover:el('rolloverToggle').checked}});
-async function saveCrossReview(){
-  const enabled=el('crossReviewToggle').checked;
-  const reviewer=el('crossReviewer').value||'claude';
-  el('crossReviewer').hidden=!enabled;
-  await act({action:'settings',id:crypto.randomUUID(),value:{crossReview:{enabled,reviewer}}});
-}
-el('crossReviewToggle').onchange=saveCrossReview;
-el('crossReviewer').onchange=saveCrossReview;
 
 el('dismissWork').onclick=()=>el('workOptions').close();
 el('manage').onclick=()=>{
@@ -1388,6 +1464,16 @@ el('manage').onclick=()=>{
   dialog.showModal();
 };
 
+el('quitCancel').onclick=()=>el('quitModal').close();
+el('quitHide').onclick=()=>{
+  el('quitModal').close();
+  if(invoke)invoke('hide_main_window').catch(()=>{});
+};
+el('quitForce').onclick=()=>{
+  el('quitModal').close();
+  if(invoke)invoke('confirm_app_exit').catch(()=>{});
+};
+
 document.addEventListener('keydown',event=>{
   if(event.isComposing)return;
   if(event.key==='Escape'&&pendingClarify&&!modal()){
@@ -1399,7 +1485,7 @@ document.addEventListener('keydown',event=>{
   const map={
     l:()=>prompt.focus(),
     j:quick,
-    b:()=>openHistoryModal('all'),
+    b:()=>openHistoryModal(),
     k:()=>openArchiveModal('folder'),
     ',':()=>openSettingsModal('tools')
   };
@@ -1415,16 +1501,6 @@ async function poll(){
   setTimeout(poll,document.hidden?6000:1100);
 }
 
-el('quitCancel').onclick=()=>el('quitModal').close();
-el('quitHide').onclick=()=>{
-  el('quitModal').close();
-  if(invoke)invoke('hide_main_window').catch(()=>{});
-};
-el('quitForce').onclick=()=>{
-  el('quitModal').close();
-  if(invoke)invoke('confirm_app_exit').catch(()=>{});
-};
-
 async function boot(){
   if(invoke){
     const error=await invoke('workbench_startup_error');
@@ -1439,7 +1515,10 @@ async function boot(){
   el('shortcut').textContent=mod+'Enter 发送';
   resizePrompt();
   await poll();
-  // Silently probe host availability once at boot so defaultPilot & health dot are accurate immediately.
-  diagnose();
+  // Silently pre-warm host status, quotas (Codex & Antigravity), and initial Craft Notes discovery in background!
+  diagnose(false);
+  if(!notes.length){
+    act({action:'notes',id:crypto.randomUUID(),op:'discover'}).then(ok=>{if(ok)autoDiscovered=true;});
+  }
 }
 boot().catch(()=>warn('无法连接本机工作台，请重启应用。'));

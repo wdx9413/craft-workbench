@@ -8,8 +8,10 @@ import {executable} from './pilot.mjs';
 const execute=promisify(execFile);
 const market='craft-marketplace';
 const source='https://github.com/wdx9413/craft-marketplace.git';
-export const hosts=['codex','claude','agy'];
+// Default priority order: Codex -> Antigravity -> Claude.
+export const hosts=['codex','agy','claude'];
 export const plugins=['craft-context','craft-super-code','craft-datasec','craft-slim','craft-codebase','craft-usage'];
+export const CLAUDE_MODELS=['opus','sonnet','haiku'];
 
 export function pluginReport(client,data){
   const items=client==='codex'?data.installed:data;
@@ -76,8 +78,49 @@ export function parseCodexHooks(payload){
   return {untrustedCount,craftOnly:nonCraftUntrusted===0};
 }
 
+export function parseCodexModels(payload){
+  const list=Array.isArray(payload?.data)?payload.data:Array.isArray(payload?.models)?payload.models:[];
+  const seen=new Set();
+  const out=[];
+  for(const item of list){
+    const id=typeof item==='string'?item:(item?.id||item?.slug||item?.model);
+    if(typeof id==='string'&&id.trim()&&!seen.has(id.trim())){
+      seen.add(id.trim());
+      out.push(id.trim());
+    }
+  }
+  return out;
+}
+
 export function parseAgyQuota(payload){
   if(!payload||typeof payload!=='object')return null;
+  // Official `agy usage --json` format: TSV lines in `response` (e.g. "Gemini Models\tFive Hour Limit Remaining\t73%\t2026-12-30T08:06:16Z").
+  if(typeof payload.response==='string'&&payload.response.includes('%')){
+    const rows=[];
+    for(const line of payload.response.split(/\r?\n/u)){
+      const cols=line.split('\t').map(s=>s.trim());
+      if(cols.length<3)continue;
+      const match=/(\d+(?:\.\d+)?)\s*%/.exec(cols[2]);
+      if(!match)continue;
+      const pct=clampPercent(Number(match[1]));
+      if(pct===null)continue;
+      const reset=cols[3]||null;
+      rows.push({group:cols[0],label:cols[1],remainingPercent:pct,resetsAt:reset});
+    }
+    if(rows.length){
+      // Prioritize primary Gemini 5-hour/weekly pool if present; otherwise lowest remaining pool.
+      const gemini=rows.filter(r=>/gemini/i.test(r.group));
+      const pool=gemini.length?gemini:rows;
+      pool.sort((a,b)=>a.remainingPercent-b.remainingPercent);
+      const primary=pool[0];
+      const summaryParts=rows.slice(0,2).map(r=>`${/five hour/i.test(r.label)?'5h':/weekly/i.test(r.label)?'周':r.label} ${r.remainingPercent}%`);
+      return {
+        remainingPercent:primary.remainingPercent,
+        resetsAt:primary.resetsAt||rows.find(r=>r.resetsAt)?.resetsAt||null,
+        detail:summaryParts.join(' · ')
+      };
+    }
+  }
   const directRemain=payload.remainingPercent??payload.remaining_percent??payload.quota?.remainingPercent??payload.quota?.remaining_percent;
   if(typeof directRemain==='number'){
     const pct=clampPercent(directRemain<=1&&directRemain>=0?directRemain*100:directRemain);
@@ -108,7 +151,7 @@ export function parseAgyQuota(payload){
 
 export function defaultCodexProbe(bin,env,cwd,timeoutMs=4500,spawnFn=spawn){
   return new Promise(resolve=>{
-    let settled=false,buf='',quota=null,hooks=null,got=0;
+    let settled=false,buf='',quota=null,hooks=null,models=[],got=0;
     let child;
     const finish=()=>{
       if(settled)return;
@@ -116,7 +159,7 @@ export function defaultCodexProbe(bin,env,cwd,timeoutMs=4500,spawnFn=spawn){
       clearTimeout(timer);
       try{child?.stdin?.end();}catch{ /* already closed */ }
       try{child?.kill();}catch{ /* already exited */ }
-      resolve({quota,hooks});
+      resolve({quota,hooks,models});
     };
     const timer=setTimeout(finish,timeoutMs);
     timer.unref?.();
@@ -141,12 +184,16 @@ export function defaultCodexProbe(bin,env,cwd,timeoutMs=4500,spawnFn=spawn){
             child.stdin.write(JSON.stringify({jsonrpc:'2.0',method:'initialized'})+'\n');
             child.stdin.write(JSON.stringify({jsonrpc:'2.0',id:2,method:'account/rateLimits/read',params:{}})+'\n');
             child.stdin.write(JSON.stringify({jsonrpc:'2.0',id:3,method:'hooks/list',params:{}})+'\n');
+            child.stdin.write(JSON.stringify({jsonrpc:'2.0',id:4,method:'model/list',params:{}})+'\n');
           }else if(msg.id===2){
             quota=parseCodexQuota(msg.result);
-            if(++got>=2)finish();
+            if(++got>=3)finish();
           }else if(msg.id===3){
             hooks=parseCodexHooks(msg.result);
-            if(++got>=2)finish();
+            if(++got>=3)finish();
+          }else if(msg.id===4){
+            models=parseCodexModels(msg.result);
+            if(++got>=3)finish();
           }
         }catch{ /* ignore malformed frame */ }
       }
@@ -160,20 +207,27 @@ export function defaultCodexProbe(bin,env,cwd,timeoutMs=4500,spawnFn=spawn){
 export function hostManager(bins,env,invoke=execute,probe) {
   let checking,installing;
   const cwd=tmpdir();
+  const modelCache=new Map();
+  const quotaCache=new Map();
+  const QUOTA_TTL_MS=60000;
   const run=async(bin,args,timeout=10000)=>{
     const result=await invoke(bin,args,{cwd,env:childEnvironment(env,cwd),windowsHide:true,timeout,maxBuffer:4*1024*1024});
     return result.stdout;
   };
-  const codexProbe=probe?.codex||(invoke===execute?(bin)=>defaultCodexProbe(bin,env,cwd):async()=>({quota:null,hooks:null}));
+  const codexProbe=probe?.codex||(invoke===execute?(bin)=>defaultCodexProbe(bin,env,cwd):async()=>({quota:null,hooks:null,models:[]}));
   const agyQuotaProbe=probe?.agy||(async(bin)=>{
+    const cached=quotaCache.get('agy');
+    if(cached&&Date.now()-cached.at<QUOTA_TTL_MS)return cached.value;
     try{
-      const raw=await run(bin,['usage','--json'],3500);
-      return parseAgyQuota(JSON.parse(raw));
-    }catch{return null;}
+      const raw=await run(bin,['usage','--json'],15000);
+      const parsed=parseAgyQuota(JSON.parse(raw));
+      quotaCache.set('agy',{at:Date.now(),value:parsed});
+      return parsed;
+    }catch{return cached?.value??null;}
   });
   async function inspect(client){
     const bin=bins[client];
-    if(!bin)return {client,available:false};
+    if(!bin)return {client,available:false,quota:null};
     const report={client,available:true,login:'unknown',quota:null};
     const cli=(...argv)=>run(bin,argv);
     try{
@@ -183,19 +237,47 @@ export function hostManager(bins,env,invoke=execute,probe) {
     try{
       if(client==='claude')report.login=JSON.parse(await cli('auth','status','--json')).loggedIn?'ready':'missing';
       if(client==='codex'){await cli('login','status');report.login='ready';}
+      if(client==='agy'){await cli('login','--status');report.login='ready';}
     }catch(error){
-      if(/not logged in|not signed in/i.test(String(error.stderr)+String(error.stdout)))report.login='missing';
+      if(client==='agy'||/not logged in|not signed in/i.test(String(error.stderr)+String(error.stdout)))report.login='missing';
     }
     if(client==='codex'&&report.login!=='missing'){
-      const extra=await codexProbe(bin).catch(()=>({quota:null,hooks:null}));
+      const extra=await codexProbe(bin).catch(()=>({quota:null,hooks:null,models:[]}));
       if(extra?.quota)report.quota=extra.quota;
       if(extra?.hooks)report.hooks=extra.hooks;
+      if(Array.isArray(extra?.models)&&extra.models.length)modelCache.set('codex',extra.models);
     }else if(client==='agy'&&report.login!=='missing'){
       report.quota=await agyQuotaProbe(bin).catch(()=>null);
     }
     return report;
   }
-  const status=()=>checking??=Promise.all(hosts.map(inspect)).finally(()=>{checking=null;});
+  const status=(force=false)=>{
+    if(force)quotaCache.clear();
+    return checking??=Promise.all(hosts.map(inspect)).finally(()=>{checking=null;});
+  };
+  async function models(client){
+    if(!hosts.includes(client))throw Error('不支持的工具');
+    if(client==='claude')return CLAUDE_MODELS;
+    if(modelCache.has(client))return modelCache.get(client);
+    const bin=bins[client];
+    if(!bin)return [];
+    if(client==='codex'){
+      const extra=await codexProbe(bin).catch(()=>({models:[]}));
+      const list=Array.isArray(extra?.models)?extra.models:[];
+      if(list.length)modelCache.set('codex',list);
+      return list;
+    }
+    return [];
+  }
+  function launchLogin(client,spawnFn=spawn){
+    if(!hosts.includes(client))throw Error('不支持的工具');
+    const bin=bins[client];
+    if(!bin)throw Error('该工具尚未安装');
+    const args=client==='claude'?['auth','login']:['login'];
+    const child=spawnFn(bin,args,{cwd,env:childEnvironment(env,cwd),detached:true,windowsHide:true,stdio:'ignore'});
+    child.unref?.();
+    return {started:true,client};
+  }
   async function install(client,names) {
     if(installing || !hosts.includes(client) || !Array.isArray(names) || !names.length ||
        names.some(n=>!plugins.includes(n)) || new Set(names).size!==names.length)throw Error('安装请求无效');
@@ -233,5 +315,5 @@ export function hostManager(bins,env,invoke=execute,probe) {
       return after;
     } finally{installing=false;}
   }
-  return {status,install};
+  return {status,models,launchLogin,install};
 }
