@@ -25,6 +25,7 @@ const prompt=el('prompt');
 
 let rev=-1,busy=false,online=false,selected='',anchor,health,lastInstall,diagnosing=false;
 let jobs=[],projects=[],clients=[],defaultPilot='',settings,notes=[],routingRules=[],configPath='';
+let cachedQuotas={},historySummaries={};
 let groups=[],choice='',summary=false;
 let pendingClarify=null,handoffTarget=null,toastTimer=0;
 let attachedImages=[],draftSteps=[],openModelPicker='',openStepPicker=-1;
@@ -988,6 +989,12 @@ function openHistoryModal(){
   renderHistoryModal();
   if(!el('historyModal').open)el('historyModal').showModal();
   requestAnimationFrame(()=>el('historySearch').focus());
+  request({action:'summaries'}).then(({summaries})=>{
+    if(summaries&&typeof summaries==='object'){
+      historySummaries=summaries;
+      if(el('historyModal').open)renderHistoryModal();
+    }
+  }).catch(()=>{});
 }
 
 function renderHistoryModal(){
@@ -1025,6 +1032,8 @@ function renderHistoryModal(){
       const dot=element('i',null,'dot '+key);
       const main=element('div',null,'history-main');
       main.append(element('div',g.title,'history-title'));
+      const sumText=historySummaries[j.id]||'';
+      if(sumText&&sumText!==g.title)main.append(element('div',sumText,'history-summary'));
       const proj=projects[j.project]?.inbox?'':projects[j.project]?.name;
       const chainTools=[];
       for(const turn of g.turns){
@@ -1040,10 +1049,11 @@ function renderHistoryModal(){
   }
 }
 
-/* ---------- Wide Modal 2: Archive (Craft Notes: 文件夹 / 常用网页 / 设备) ---------- */
+/* ---------- Wide Modal 2: Archive (Craft Notes: 文件夹 / 常用网页 / 应用 / 设备) ---------- */
 const ARCHIVE_META={
   folder:{title:'文件夹',sub:'只记录主项目目录（自动排除 Git worktree 并按仓库去重），对话提到名称时自动匹配。',targetLabel:'文件夹路径',placeholder:'/Users/你的项目目录'},
-  web:{title:'常用网页',sub:'记录高频工作的网站或内部产品入口（如评测平台、文档库、GitHub），方便对话直接定位。',targetLabel:'网址',placeholder:'https://...'},
+  web:{title:'常用网页',sub:'记录高频工作的网站或内部产品入口（如评测平台、文档库、GitHub），对话提到会自动沉淀。',targetLabel:'网址',placeholder:'https://...'},
+  app:{title:'应用',sub:'只收录对 AI 协作真正有用的工具与入口（如浏览器、知识库、办公协同 CLI），不扫无关默认软件。',targetLabel:'命令或路径',placeholder:'例如：ego-browser 或 obsidian'},
   device:{title:'设备',sub:'记录本机与常用远程开发机说明，方便跨设备理解工作环境。',targetLabel:'设备标识',placeholder:'local 或 ssh-dev-01'}
 };
 
@@ -1085,6 +1095,7 @@ function renderArchiveModal(){
   const byKind=k=>notes.filter(n=>n.kind===k);
   el('countFolder').textContent=String(byKind('folder').length);
   el('countWeb').textContent=String(byKind('web').length);
+  if(el('countApp'))el('countApp').textContent=String(byKind('app').length);
   el('countDevice').textContent=String(byKind('device').length);
   for(const b of document.querySelectorAll('[data-archive-tab]')){
     b.classList.toggle('active',b.dataset.archiveTab===archiveTab);
@@ -1157,13 +1168,24 @@ function renderArchiveModal(){
 }
 
 /* ---------- Wide Modal 3: Settings (AI 工具 / 任务分工 / 实验室) ---------- */
+function buildCachedHostPreview(){
+  return toolOrder().map(client=>({
+    client,
+    available:clients.includes(client),
+    login:'ready',
+    quota:cachedQuotas[client]||null,
+    modelCatalog:modelCatalogs.get(client)||[],
+    cached:true
+  }));
+}
+
 function openSettingsModal(tab='tools'){
   settingsTab=tab;
   openModelPicker='';
   hideRuleEditor();
   showSettingsError('');
   renderSettingsTabs();
-  if(health)renderHostCards(health,lastInstall);
+  renderHostCards(health||buildCachedHostPreview(),lastInstall);
   renderRoutingPane();
   renderLabsPane();
   if(!el('settingsModal').open)el('settingsModal').showModal();
@@ -1972,12 +1994,15 @@ function render(data){
   if(typeof data.configPath==='string')configPath=data.configPath;
   notes=data.notes||[];
   routingRules=data.routing?.rules||[];
-  if(data.quotas&&Array.isArray(health)){
-    for(const h of health){
-      const q=data.quotas[h.client];
-      if(q&&typeof q.remainingPercent==='number'){
-        h.quota=q;
-        if(h.login==='unknown')h.login='ready';
+  if(data.quotas&&typeof data.quotas==='object'){
+    cachedQuotas={...cachedQuotas,...data.quotas};
+    if(Array.isArray(health)){
+      for(const h of health){
+        const q=data.quotas[h.client];
+        if(q&&typeof q.remainingPercent==='number'){
+          h.quota=q;
+          if(h.login==='unknown')h.login='ready';
+        }
       }
     }
   }

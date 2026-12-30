@@ -72,3 +72,26 @@ export function openConfigStore(filePath,{onChange}={}){
 
   return {path:filePath,read,write,startWatching,close};
 }
+
+export function openHostCache(filePath){
+  if(!filePath)return null;
+  function read(){
+    if(!existsSync(filePath))return null;
+    try{
+      const raw=readFileSync(filePath,'utf8');
+      const parsed=JSON.parse(raw);
+      return parsed&&typeof parsed==='object'?parsed:null;
+    }catch{return null;}
+  }
+  function write(doc){
+    if(!doc||typeof doc!=='object')return;
+    try{
+      const dir=dirname(filePath);
+      mkdirSync(dir,{recursive:true,mode:0o700});
+      const tmp=join(dir,`.host-cache.${process.pid}.${Date.now()}.tmp`);
+      writeFileSync(tmp,JSON.stringify({updatedAt:Date.now(),...doc},null,2)+'\n',{mode:0o600});
+      renameSync(tmp,filePath);
+    }catch{ /* best-effort cache */ }
+  }
+  return {read,write};
+}

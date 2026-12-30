@@ -11,8 +11,8 @@ import {
   openLedger,outcomes,correction,learn,preferences,styleFor,
   defaultRoutingState,normalizeRoutingRule,detectRoutingInstruction,recordRoutingEvidence,matchRoutingRule
 } from './ledger.mjs';
-import {normalizeNote,discoverEnvironment,mergeDiscoveredNotes,isGitWorktree,gitRepoIdentity,summarizeFolderDescription} from './notes.mjs';
-import {defaultConfigPath,openConfigStore} from './config.mjs';
+import {normalizeNote,discoverEnvironment,mergeDiscoveredNotes,isGitWorktree,gitRepoIdentity,summarizeFolderDescription,extractNoteSignals,NOTE_KINDS} from './notes.mjs';
+import {defaultConfigPath,openConfigStore,openHostCache} from './config.mjs';
 
 export const COOLDOWN_MS=24*60*60*1000;
 export const STALE_SESSION_MS=24*60*60*1000;
@@ -211,11 +211,26 @@ export function staleSessionRotation(prev,currentGitHead='',now=Date.now()){
   });
 }
 
-export function queue(dirs,{env=process.env,launch=spawn,find=executable,notify=()=>{},timeout=900000,ledger,desktop=false,inbox,discover=discoverEnvironment,attachmentsDir,configPath}={}){
+function summarizeReply(j){
+  if(j.brief?.headline)return clean(String(j.brief.headline)).trim().slice(0,90);
+  const raw=String(j.output||'');
+  if(!raw.trim())return '';
+  for(const line of raw.split(/\r?\n/u)){
+    const t=clean(line).trim();
+    if(!t||/^(?:```|~~~|【|#|[-*]{3,})/.test(t))continue;
+    const plain=t.replace(/[*_`~]/g,'').replace(/\s+/g,' ').trim();
+    if(plain.length>=4)return plain.length>88?plain.slice(0,87)+'…':plain;
+  }
+  return '';
+}
+
+export function queue(dirs,{env=process.env,launch=spawn,find=executable,notify=()=>{},timeout=900000,ledger,desktop=false,inbox,discover=discoverEnvironment,attachmentsDir,configPath,hostCachePath}={}){
   if(dirs.length>12 || (!desktop&&!dirs.length))throw Error('可指定 1 至 12 个工作区');
   const projects=[];
   const attachments=new Map();
   const pendingFollowups=new Map();
+  const noteCandidates=new Map();
+  const suppressedNoteKeys=new Set();
   if(inbox)projects.push({...workspace(inbox),inbox:true});
   let settings=personal(ledger?.guidance?.()||{});
   let routingState=ledger?.routingState?.()||defaultRoutingState();
@@ -233,7 +248,7 @@ export function queue(dirs,{env=process.env,launch=spawn,find=executable,notify=
         candidates:routingState.candidates||[],
         suppressed:routingState.suppressed||[]
       },
-      notes:[...envNotes.values()].filter(n=>n.status!=='revoked'&&['folder','web','device'].includes(n.kind))
+      notes:[...envNotes.values()].filter(n=>n.status!=='revoked'&&NOTE_KINDS.includes(n.kind))
     };
   }
   function applyExternalConfig(doc,emit=true){
@@ -339,6 +354,24 @@ export function queue(dirs,{env=process.env,launch=spawn,find=executable,notify=
   let signedOut=new Set();
   const quotas=new Map();
   const modelCatalogs=new Map();
+  const hostCache=hostCachePath?openHostCache(hostCachePath):null;
+  const cachedHostData=hostCache?.read();
+  if(cachedHostData?.quotas&&typeof cachedHostData.quotas==='object'){
+    for(const [c,q] of Object.entries(cachedHostData.quotas)){
+      if(hosts.includes(c)&&q&&typeof q.remainingPercent==='number')quotas.set(c,q);
+    }
+  }
+  if(cachedHostData?.modelCatalogs&&typeof cachedHostData.modelCatalogs==='object'){
+    for(const [c,cat] of Object.entries(cachedHostData.modelCatalogs)){
+      if(hosts.includes(c)&&Array.isArray(cat)&&cat.length)modelCatalogs.set(c,cat);
+    }
+  }
+  function saveHostCache(){
+    hostCache?.write({
+      quotas:Object.fromEntries(quotas),
+      modelCatalogs:Object.fromEntries(modelCatalogs)
+    });
+  }
   const manager=hostManager(bins,env,undefined,undefined,update=>{
     if(!update?.client)return;
     if(update.login==='ready')signedOut.delete(update.client);
@@ -348,6 +381,7 @@ export function queue(dirs,{env=process.env,launch=spawn,find=executable,notify=
     if(Array.isArray(update.modelCatalog)&&update.modelCatalog.length){
       modelCatalogs.set(update.client,update.modelCatalog);
     }
+    saveHostCache();
     changed();
   });
   function refreshBins(){
@@ -362,11 +396,16 @@ export function queue(dirs,{env=process.env,launch=spawn,find=executable,notify=
     const results=await manager.status(force);
     signedOut=new Set(results.filter(h=>h.login==='missing').map(h=>h.client));
     for(const h of results){
+      if(h.login==='missing'){
+        quotas.delete(h.client);
+        continue;
+      }
       if(h.quota&&typeof h.quota.remainingPercent==='number')quotas.set(h.client,h.quota);
-      else if(h.client==='claude'&&quotas.has('claude'))h.quota=quotas.get('claude');
-      else quotas.delete(h.client);
+      else if(quotas.has(h.client))h.quota=quotas.get(h.client);
       if(Array.isArray(h.modelCatalog)&&h.modelCatalog.length)modelCatalogs.set(h.client,h.modelCatalog);
+      else if(modelCatalogs.has(h.client))h.modelCatalog=modelCatalogs.get(h.client);
     }
+    saveHostCache();
     changed();
     return results;
   }
@@ -623,7 +662,10 @@ export function queue(dirs,{env=process.env,launch=spawn,find=executable,notify=
         j.reason='未收到完整的结果和核验说明，没有自动转交验收。';
       }
       j.ended=Date.now();
-      if(j.state==='review'&&!dir.inbox)j.gitHead=gitHeadSignature(j.root);
+      if(j.state==='review'){
+        if(!dir.inbox)j.gitHead=gitHeadSignature(j.root);
+        j.summary=summarizeReply(j);
+      }
       delete j.child;delete j.timer;delete j.force;j.requests=[];
       save(j);
       // Auto-dispatch queued follow-up for this task if the turn finished cleanly.
@@ -691,7 +733,7 @@ export function queue(dirs,{env=process.env,launch=spawn,find=executable,notify=
       quota:payload=>{
         if(j.client!=='claude')return;
         const parsed=parseClaudeQuota(payload,quotas.get('claude'));
-        if(parsed){quotas.set('claude',parsed);changed();}
+        if(parsed){quotas.set('claude',parsed);saveHostCache();changed();}
       },
       activity:label=>{
         j.activity={label:clean(String(label)).slice(0,80),count:(j.activity?.count||0)+1};
@@ -758,6 +800,7 @@ export function queue(dirs,{env=process.env,launch=spawn,find=executable,notify=
       if(op==='remove'){
         const existing=envNotes.get(note?.id);
         if(!existing)throw Error('找不到该档案条目');
+        suppressedNoteKeys.add(existing.kind+':'+(existing.target||existing.name).toLowerCase());
         envNotes.delete(existing.id);
         ledger?.deleteNote?.(existing.id);
         syncConfigFile();
@@ -941,6 +984,26 @@ export function queue(dirs,{env=process.env,launch=spawn,find=executable,notify=
       resolveAttachments(attachmentIds);
       if(typeof briefing!=='boolean'||typeof planning!=='boolean'||(refs.length||planning)&&(permission!=='read'||prev))throw Error('引用只用于新工作分析');
       if(prev)kind=prev.kind;
+      // Conversational Craft Notes extraction (explicit "记住" promotes immediately; implicit mentions promote after 2 distinct tasks).
+      if(settings.labs.autoEvolve&&!reviewOf){
+        for(const sig of extractNoteSignals(text)){
+          if(suppressedNoteKeys.has(sig.key))continue;
+          const already=[...envNotes.values()].some(n=>n.kind===sig.kind&&((n.target&&n.target.toLowerCase()===sig.target.toLowerCase())||n.name.toLowerCase()===sig.name.toLowerCase()));
+          if(already)continue;
+          if(sig.explicit){
+            try{saveNoteRecord(normalizeNote({kind:sig.kind,name:sig.name,target:sig.target,description:sig.description,status:'confirmed'}));}catch{ /* ignore invalid */ }
+            noteCandidates.delete(sig.key);
+          }else{
+            let seenTasks=noteCandidates.get(sig.key);
+            if(!seenTasks){seenTasks=new Set();noteCandidates.set(sig.key,seenTasks);}
+            seenTasks.add(prev?.task||handoffSource?.task||id);
+            if(seenTasks.size>=2){
+              try{saveNoteRecord(normalizeNote({kind:sig.kind,name:sig.name,target:sig.target,description:sig.description,status:'confirmed'}));}catch{ /* ignore invalid */ }
+              noteCandidates.delete(sig.key);
+            }
+          }
+        }
+      }
       // Compute candidate routing evolution updates without persisting until all validations pass.
       let nextRouting=routingState;
       if(settings.labs.autoEvolve){
@@ -1072,7 +1135,7 @@ export function queue(dirs,{env=process.env,launch=spawn,find=executable,notify=
       configPath:configStore?.path||'',
       quotas:Object.fromEntries(quotas),
       modelCatalogs:Object.fromEntries(modelCatalogs),
-      notes:[...envNotes.values()].filter(n=>n.status!=='revoked'&&['folder','web','device'].includes(n.kind)),
+      notes:[...envNotes.values()].filter(n=>n.status!=='revoked'&&NOTE_KINDS.includes(n.kind)),
       routing:{rules:routingState.rules},
       projects:projects.map(p=>({name:p.inbox?'':clean(basename(p.root)),
         inbox:!!p.inbox,card:card(p),path:clean(p.root),locked:locked(p),learning:preferences(profile(p))})),
@@ -1097,8 +1160,9 @@ export function queue(dirs,{env=process.env,launch=spawn,find=executable,notify=
     requireFiles(job);
     return {root:job.root};
   }
+  const summaries=()=>Object.fromEntries([...jobs.values()].filter(j=>visible(j)&&j.summary).map(j=>[j.id,j.summary]));
   const hasFolderNote=dir=>typeof dir==='string'&&[...envNotes.values()].some(n=>n.kind==='folder'&&n.status!=='revoked'&&n.target.toLowerCase()===dir.toLowerCase());
-  return {apply,snapshot,suggest,add,hasFolderNote,saveAttachment,manager,diagnose,reference,resultRoot,brief:id=>jobs.get(id)?.brief,output:id=>jobs.get(id)?.output||'',close(){
+  return {apply,snapshot,summaries,suggest,add,hasFolderNote,saveAttachment,manager,diagnose,reference,resultRoot,brief:id=>jobs.get(id)?.brief,output:id=>jobs.get(id)?.output||'',close(){
     if(closing)return;
     closing=true;
     configStore?.close();
@@ -1118,7 +1182,8 @@ export async function start(dirs,options={}){
     if(inbox)mkdirSync(inbox,{recursive:true,mode:0o700});
     const attachmentsDir=ledger?join(data,'attachments'):options.attachmentsDir;
     const configPath=options.configPath!==undefined?options.configPath:(options.persistent?defaultConfigPath(options.env||process.env):'');
-    tasks=queue(dirs.length||desktop?dirs:[process.cwd()],{...options,ledger,inbox,attachmentsDir,configPath});
+    const hostCachePath=options.hostCachePath!==undefined?options.hostCachePath:(options.persistent?join(data,'host-cache.json'):'');
+    tasks=queue(dirs.length||desktop?dirs:[process.cwd()],{...options,ledger,inbox,attachmentsDir,configPath,hostCachePath});
   }
   catch(e){ledger?.close();throw e;}
   const assets=desktop?new Map():new Map(['index.html','desk.js','work.js','links.js','desk.css','icon.svg'].map(name=>[name,readFileSync(new URL('../desk/'+name,import.meta.url))]));
@@ -1151,6 +1216,7 @@ export async function start(dirs,options={}){
       if(r.action==='reference')return json(tasks.reference(r.id,r.project));
       if(desktop&&r.action==='resultRoot')return json(tasks.resultRoot(r.id));
       if(r.action==='output')return json({text:tasks.output(r.id),brief:tasks.brief(r.id)});
+      if(r.action==='summaries')return json({summaries:tasks.summaries()});
       if(r.action==='hosts')return json({hosts:await tasks.diagnose(!!r.force),install});
       if(r.action==='models'){
         const catalog=await tasks.manager.modelCatalog(r.client);

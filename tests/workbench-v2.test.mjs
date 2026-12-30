@@ -9,7 +9,7 @@ import {PassThrough} from 'node:stream';
 
 import {
   normalizeNote,discoverEnvironment,mergeDiscoveredNotes,
-  isGitWorktree,gitRepoIdentity,summarizeFolderDescription
+  isGitWorktree,gitRepoIdentity,summarizeFolderDescription,extractNoteSignals
 } from '../scripts/notes.mjs';
 import {
   parseCodexQuota,parseCodexHooks,parseCodexModels,parseCodexModelCatalog,
@@ -104,13 +104,13 @@ test('Craft Notes validates folder/web/device records, skips git worktrees, dedu
 
   const discovered=discoverEnvironment({
     env:{CRAFT_WORKSPACES_FILE:wsFile},
-    osPlatform:'darwin',osArch:'arm64',osHost:'dev-mac',osRelease:'24.0'
+    osPlatform:'darwin',osArch:'arm64',osHost:'dev-mac',osRelease:'24.0',
+    find:()=>undefined
   });
   const folders=discovered.filter(i=>i.kind==='folder');
   assert.deepEqual(folders.map(f=>f.name),['craft-workbench','eval-central']);
   assert.equal(folders[0].description,'Craft 桌面领航员应用');
   assert.equal(folders[1].description,'评测中心核心服务，提供指标统计与任务调度。');
-  assert.equal(discovered.some(i=>i.kind==='app'),false);
 
   // Web notes validation.
   const webNote=normalizeNote({kind:'web',name:'OmniBench',target:'https://omnibench.example.com/tasks',description:'评测任务平台'});
@@ -330,9 +330,9 @@ test('minimalist UI contract: greeting + starters, single-list history, 3-tab wo
   // Topbar icons: Book for Archive, Gear for Settings, with tooltips.
   assert.match(html,/<use href="#icon-book"\/>/);
   assert.match(html,/<use href="#icon-gear"\/>/);
-  // Archive tabs: folder, web, device.
+  // Archive tabs: folder, web, app, device.
   const archiveTabs=[...html.matchAll(/data-archive-tab="([^"]+)"/g)].map(m=>m[1]);
-  assert.deepEqual(archiveTabs,['folder','web','device']);
+  assert.deepEqual(archiveTabs,['folder','web','app','device']);
   // Settings tabs: tools, routing, and bottom labs.
   const settingsTabs=[...html.matchAll(/data-settings-tab="([^"]+)"/g)].map(m=>m[1]);
   assert.deepEqual(settingsTabs,['tools','routing','labs']);
@@ -767,4 +767,52 @@ test('readable workbench.json config persists, hot-reloads edits, stale coding s
   assert.match(html,/id="followupBanner"/);
   assert.match(html,/id="configPathHint"/);
   assert.doesNotMatch(html,/Craft 领航员|id="context"/);
+});
+
+test('Craft Notes curated AI-native app discovery, conversational auto-extraction, host cache, and 1-line history summaries',t=>{
+  const root=makeDir(t);
+  const dirA=join(root,'proj');mkdirSync(dirA);
+  const cacheFile=join(root,'host-cache.json');
+
+  // 1. Curated AI-native app discovery only includes whitelisted tools found locally.
+  const discovered=discoverEnvironment({
+    env:{},home:root,osPlatform:'darwin',
+    exists:p=>p==='/Applications/Obsidian.app',
+    find:name=>name==='dws'?'/usr/local/bin/dws':undefined
+  });
+  const appNames=discovered.filter(n=>n.kind==='app').map(n=>n.name);
+  assert.deepEqual(appNames.sort(),['Obsidian','SmartWork / D-Chat (dws)']);
+
+  // 2. Conversational extraction: explicit "记住" promotes immediately, implicit promotes on 2nd task, secrets skipped.
+  assert.equal(extractNoteSignals('记住我的 api_key=sk-1234567890abcdef123456').length,0);
+  const sigs=extractNoteSignals('记住常用网页 https://eval.example.com/dashboard 和 Obsidian');
+  assert.ok(sigs.some(s=>s.kind==='web'&&s.target==='https://eval.example.com/dashboard'&&s.explicit));
+  assert.ok(sigs.some(s=>s.kind==='app'&&s.name==='Obsidian'&&s.explicit));
+
+  // Pre-seed host cache and verify queue() immediately restores cached quotas & model catalogs at boot (0ms).
+  writeFileSync(cacheFile,JSON.stringify({
+    quotas:{agy:{remainingPercent:42,windows:[{label:'5 小时额度',window:'5h',remainingPercent:42}]}},
+    modelCatalogs:{agy:[{id:'gemini-4-neon',label:'Gemini Neon',isDefault:true,efforts:['low','medium','high','xhigh']}]}
+  }));
+  const {calls,launch}=mockRunner();
+  const q=queue([dirA],{env:{},find:n=>n,launch,hostCachePath:cacheFile});
+  t.after(()=>q.close());
+  assert.equal(q.snapshot().quotas.agy.remainingPercent,42);
+  assert.equal(q.snapshot().modelCatalogs.agy[0].id,'gemini-4-neon');
+
+  // Explicit remember promotes web & app immediately; implicit promotes after 2 distinct tasks; reply generates in-memory 1-line summary without leaking into status polling.
+  const sumId=randomUUID();
+  q.apply({id:sumId,action:'submit',project:0,kind:'research',briefing:true,text:'记住这个平台 https://eval.example.com/home'});
+  calls.at(-1).child.finish('已经查看平台首页并梳理完核心指标\n\n【结果】平台指标正常\n【核验】已核对接口');
+  assert.ok(q.snapshot().notes.some(n=>n.kind==='web'&&n.target==='https://eval.example.com/home'));
+  assert.equal(q.summaries()[sumId],'平台指标正常');
+  assert.equal(JSON.stringify(q.snapshot()).includes('平台指标正常'),false);
+
+  // Implicit mention of Figma across 2 distinct tasks auto-promotes to notes.
+  q.apply({id:randomUUID(),action:'submit',project:0,kind:'research',text:'看看 Figma 里的设计稿'});
+  calls.at(-1).child.finish('第一轮查看完成');
+  assert.equal(q.snapshot().notes.some(n=>n.kind==='app'&&n.name==='Figma'),false);
+  q.apply({id:randomUUID(),action:'submit',project:0,kind:'research',text:'对照 Figma 再核对一下按钮间距'});
+  calls.at(-1).child.finish('间距核对完毕');
+  assert.ok(q.snapshot().notes.some(n=>n.kind==='app'&&n.name==='Figma'));
 });
