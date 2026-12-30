@@ -26,6 +26,7 @@ import {
 import {decide} from '../scripts/pilot.mjs';
 import {queue,start,COOLDOWN_MS,STALE_SESSION_MS,ROLLOVER_COMPACTIONS,ROLLOVER_CONTEXT_PCT,staleSessionRotation} from '../scripts/desk.mjs';
 import {matchFolderNotes,needsFolderIntent,writeIntent,related,conversations} from '../desk/work.js';
+import {LOCALES,DICT,initLocale,getLocale,setLocale,t} from '../desk/i18n.js';
 
 function makeDir(t,name='wb-v2-'){
   const root=realpathSync(mkdtempSync(join(tmpdir(),name)));
@@ -1416,4 +1417,39 @@ test('P0 task identity separation and P1 first-pass denominator alignment with p
   },[],['codex','claude']);
   assert.equal(plan.client,'claude');
   assert.match(plan.reason,/2\/3/);
+});
+
+test('trilingual i18n (zh/en/ja) has full key parity, interpolation, storage persistence, and full 4-permission banner gating',()=>{
+  assert.deepEqual(LOCALES,['zh','en','ja']);
+  const zhKeys=Object.keys(DICT.zh).sort();
+  assert.deepEqual(Object.keys(DICT.en).sort(),zhKeys,'en dictionary keys must match zh');
+  assert.deepEqual(Object.keys(DICT.ja).sort(),zhKeys,'ja dictionary keys must match zh');
+
+  const store=new Map();
+  const mockStorage={getItem:k=>store.get(k)??null,setItem:(k,v)=>store.set(k,String(v))};
+
+  assert.equal(initLocale(mockStorage,'ja-JP'),'ja');
+  assert.equal(t('settings.title'),'設定');
+  assert.equal(t('perm.bannerTitle',{n:3}),'最初に以下の 3 件のシステム権限を有効にしてください');
+
+  assert.equal(setLocale('en',mockStorage),'en');
+  assert.equal(getLocale(),'en');
+  assert.equal(store.get('craft.locale'),'en');
+  assert.equal(t('settings.title'),'Settings');
+  assert.equal(t('perm.bannerTitle',{n:2}),'Enable 2 macOS system permissions up front');
+
+  assert.equal(initLocale(mockStorage,'zh-CN'),'en');
+  assert.equal(setLocale('zh',mockStorage),'zh');
+  assert.equal(t('settings.title'),'设置');
+
+  // Verify desk.js checks all ungranted permissions (`granted !== true`), does not filter out optional permissions,
+  // and persists explicit banner dismissal in localStorage.
+  const js=readFileSync(new URL('../desk/desk.js',import.meta.url),'utf8');
+  assert.match(js,/filter\(i=>i\.granted!==true\)/);
+  assert.doesNotMatch(js,/missingCore/);
+  assert.match(js,/craft\.permBannerDismissed/);
+  const html=readFileSync(new URL('../desk/index.html',import.meta.url),'utf8');
+  assert.match(html,/data-lang="zh"/);
+  assert.match(html,/data-lang="en"/);
+  assert.match(html,/data-lang="ja"/);
 });

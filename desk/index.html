@@ -44,18 +44,18 @@
       <button type="button" class="win-dot min" data-win="min" aria-label="最小化"><svg viewBox="0 0 12 12"><path d="M2.8 6h6.4"/></svg></button>
       <button type="button" class="win-dot max" data-win="max" aria-label="进入或退出全屏（按住 Option 缩放）"><svg viewBox="0 0 12 12"><path d="M3.2 8.8 8.8 3.2M5.2 3.2h3.6v3.6M6.8 8.8H3.2V5.2"/></svg></button>
     </div>
-    <button id="home" aria-label="返回首页"><img class="logo" src="./icon.svg" alt="">Craft</button>
+    <button id="home" aria-label="返回首页" data-i18n-aria="nav.home"><img class="logo" src="./icon.svg" alt="">Craft</button>
     <span id="heading"></span>
-    <button id="manage" class="icon-btn" aria-label="管理这件工作" data-tip-title="管理工作" data-tip-desc="重命名、标为优先或稍后再看" hidden>
+    <button id="manage" class="icon-btn" aria-label="管理这件工作" data-i18n-aria="nav.manage" data-tip-title="管理工作" data-i18n-tip-title="nav.manage" data-tip-desc="重命名、标为优先或稍后再看" data-i18n-tip-desc="nav.manage.desc" hidden>
       <svg viewBox="0 0 24 24"><circle cx="5" cy="12" r="1.5" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.5" fill="currentColor" stroke="none"/><circle cx="19" cy="12" r="1.5" fill="currentColor" stroke="none"/></svg>
     </button>
     <div class="spacer"></div>
     <button id="pending" hidden></button>
     <div class="toolbar" role="toolbar" aria-label="工作台工具栏">
       <button id="quick" class="icon-btn" aria-label="新建工作" data-tip-title="新建工作" data-tip-desc="回到首页交代一件新工作" data-tip-key="J" hidden><svg><use href="#icon-plus"/></svg></button>
-      <button id="historyBtn" class="icon-btn" aria-label="历史" data-tip-title="历史" data-tip-desc="查看和搜索全部工作记录" data-tip-key="B"><svg><use href="#icon-history"/></svg></button>
-      <button id="archiveBtn" class="icon-btn" aria-label="档案" data-tip-title="档案" data-tip-desc="管理工作文件夹、常用网页与设备" data-tip-key="K"><svg><use href="#icon-book"/></svg></button>
-      <button id="settingsBtn" class="icon-btn" aria-label="设置" data-tip-title="设置" data-tip-desc="管理 AI 工具顺序、额度与任务分工" data-tip-key=","><svg><use href="#icon-gear"/></svg><i id="healthDot" hidden></i></button>
+      <button id="historyBtn" class="icon-btn" aria-label="历史" data-i18n-aria="nav.history" data-tip-title="历史" data-i18n-tip-title="nav.history" data-tip-desc="查看和搜索全部工作记录" data-i18n-tip-desc="nav.history.desc" data-tip-key="B"><svg><use href="#icon-history"/></svg></button>
+      <button id="archiveBtn" class="icon-btn" aria-label="档案" data-i18n-aria="nav.archive" data-tip-title="档案" data-i18n-tip-title="nav.archive" data-tip-desc="管理工作文件夹、常用网页与设备" data-i18n-tip-desc="nav.archive.desc" data-tip-key="K"><svg><use href="#icon-book"/></svg></button>
+      <button id="settingsBtn" class="icon-btn" aria-label="设置" data-i18n-aria="nav.settings" data-tip-title="设置" data-i18n-tip-title="nav.settings" data-tip-desc="管理 AI 工具顺序、额度与任务分工" data-i18n-tip-desc="nav.settings.desc" data-tip-key=","><svg><use href="#icon-gear"/></svg><i id="healthDot" hidden></i></button>
     </div>
     <div id="winControlsWin" class="win-win" hidden aria-label="窗口控制">
       <i class="win-divider" aria-hidden="true"></i>
@@ -70,8 +70,8 @@
   <div id="dock">
     <div id="welcome">
       <div id="greeting">
-        <h1 id="greetTitle">今天想推进什么？</h1>
-        <p>说出目标，剩下的交给我推进。</p>
+        <h1 id="greetTitle" data-i18n="greet.morning">今天想推进什么？</h1>
+        <p data-i18n="greet.sub">说出目标，剩下的交给我推进。</p>
       </div>
       <section id="agenda" aria-label="工作动态" hidden></section>
     </div>
@@ -83,11 +83,11 @@
       <div id="handoffBar" class="handoff-bar" hidden></div>
       <div id="followupBanner" class="followup-banner" hidden></div>
       <div id="attachments" class="attach-strip"></div>
-      <textarea rows="3" id="prompt" maxlength="6000" aria-label="交代工作" placeholder="说说你想推进的事…" autofocus></textarea>
+      <textarea rows="3" id="prompt" maxlength="6000" aria-label="交代工作" placeholder="说说你想推进的事…" data-i18n-placeholder="composer.placeholder" autofocus></textarea>
       <div id="matches"></div>
       <div class="controls">
         <span id="route"></span>
-        <button id="send" aria-label="发送"><svg viewBox="0 0 24 24"><path d="M12 19V5m-6 6 6-6 6 6"/></svg></button>
+        <button id="send" aria-label="发送" data-i18n-aria="composer.send"><svg viewBox="0 0 24 24"><path d="M12 19V5m-6 6 6-6 6 6"/></svg></button>
       </div>
     </form>
     <div id="starters" aria-label="快捷开始"></div>
@@ -104,21 +104,21 @@
 <dialog id="historyModal" class="wide-modal history-modal" aria-labelledby="historyHeading">
   <div class="modal-shell">
     <aside class="modal-nav history-rail">
-      <div class="modal-title" id="historyHeading">历史</div>
-      <label class="search-box history-search"><svg><use href="#icon-search"/></svg><input id="historySearch" type="search" placeholder="搜索工作标题或文件夹…" aria-label="搜索工作"></label>
+      <div class="modal-title" id="historyHeading" data-i18n="history.title">历史</div>
+      <label class="search-box history-search"><svg><use href="#icon-search"/></svg><input id="historySearch" type="search" placeholder="搜索工作标题或文件夹…" data-i18n-placeholder="history.search" aria-label="搜索工作"></label>
       <div id="historyContent" class="modal-scroll history-list"></div>
     </aside>
     <section class="modal-body history-pane">
       <div class="modal-head">
         <div class="detail-head-copy">
-          <h2 id="historyDetailTitle">历史对话</h2>
+          <h2 id="historyDetailTitle" data-i18n="history.detailTitle">历史对话</h2>
           <span id="historyDetailSub" class="sub"></span>
         </div>
         <div class="head-actions">
-          <button type="button" id="historyManageBtn" class="icon-btn" aria-label="管理这件工作" title="重命名、标为优先或稍后再看" hidden>
+          <button type="button" id="historyManageBtn" class="icon-btn" aria-label="管理这件工作" data-i18n-aria="nav.manage" title="重命名、标为优先或稍后再看" data-i18n-title="nav.manage.desc" hidden>
             <svg viewBox="0 0 24 24"><circle cx="5" cy="12" r="1.5" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.5" fill="currentColor" stroke="none"/><circle cx="19" cy="12" r="1.5" fill="currentColor" stroke="none"/></svg>
           </button>
-          <button type="button" class="icon-btn close-btn" data-close="historyModal" aria-label="关闭"><svg><use href="#icon-close"/></svg></button>
+          <button type="button" class="icon-btn close-btn" data-close="historyModal" aria-label="关闭" data-i18n-aria="nav.close"><svg><use href="#icon-close"/></svg></button>
         </div>
       </div>
       <div id="historyThread" class="modal-scroll history-thread"></div>
@@ -126,8 +126,8 @@
         <div id="historyHandoffBar" class="handoff-bar" hidden></div>
         <div id="historyFollowupBanner" class="followup-banner" hidden></div>
         <div class="history-composer-box">
-          <textarea rows="2" id="historyPrompt" maxlength="6000" aria-label="继续对话" placeholder="继续追问，或告诉我哪里需要调整…"></textarea>
-          <button type="submit" id="historySend" aria-label="发送"><svg viewBox="0 0 24 24"><path d="M12 19V5m-6 6 6-6 6 6"/></svg></button>
+          <textarea rows="2" id="historyPrompt" maxlength="6000" aria-label="继续对话" placeholder="继续追问，或告诉我哪里需要调整…" data-i18n-placeholder="history.composerPlaceholder"></textarea>
+          <button type="submit" id="historySend" aria-label="发送" data-i18n-aria="composer.send"><svg viewBox="0 0 24 24"><path d="M12 19V5m-6 6 6-6 6 6"/></svg></button>
         </div>
       </form>
     </section>
@@ -138,13 +138,13 @@
 <dialog id="archiveModal" class="wide-modal" aria-labelledby="archiveHeading">
   <div class="modal-shell">
     <aside class="modal-nav">
-      <div class="modal-title" id="archiveHeading">档案</div>
-      <button type="button" class="nav-tab active" data-archive-tab="folder"><svg><use href="#icon-folder"/></svg>文件夹<span class="badge" id="countFolder">0</span></button>
-      <button type="button" class="nav-tab" data-archive-tab="web"><svg><use href="#icon-globe"/></svg>常用网页<span class="badge" id="countWeb">0</span></button>
-      <button type="button" class="nav-tab" data-archive-tab="app"><svg><use href="#icon-app"/></svg>应用<span class="badge" id="countApp">0</span></button>
-      <button type="button" class="nav-tab" data-archive-tab="device"><svg><use href="#icon-device"/></svg>设备<span class="badge" id="countDevice">0</span></button>
+      <div class="modal-title" id="archiveHeading" data-i18n="archive.title">档案</div>
+      <button type="button" class="nav-tab active" data-archive-tab="folder"><svg><use href="#icon-folder"/></svg><span data-i18n="archive.folder">文件夹</span><span class="badge" id="countFolder">0</span></button>
+      <button type="button" class="nav-tab" data-archive-tab="web"><svg><use href="#icon-globe"/></svg><span data-i18n="archive.web">常用网页</span><span class="badge" id="countWeb">0</span></button>
+      <button type="button" class="nav-tab" data-archive-tab="app"><svg><use href="#icon-app"/></svg><span data-i18n="archive.app">应用</span><span class="badge" id="countApp">0</span></button>
+      <button type="button" class="nav-tab" data-archive-tab="device"><svg><use href="#icon-device"/></svg><span data-i18n="archive.device">设备</span><span class="badge" id="countDevice">0</span></button>
       <div class="nav-foot">
-        <button type="button" id="discoverNotes" class="btn-ghost full">重新发现工作区</button>
+        <button type="button" id="discoverNotes" class="btn-ghost full" data-i18n="archive.discover">重新发现工作区</button>
       </div>
     </aside>
     <section class="modal-body">
@@ -154,29 +154,29 @@
           <p class="sub" id="archiveSectionSub">只记录主项目目录（自动忽略 Git worktree），对话提到名称时会自动匹配。</p>
         </div>
         <div class="head-actions">
-          <button type="button" id="addNoteBtn" class="btn-primary"><svg><use href="#icon-plus"/></svg>添加</button>
-          <button type="button" class="icon-btn close-btn" data-close="archiveModal" aria-label="关闭"><svg><use href="#icon-close"/></svg></button>
+          <button type="button" id="addNoteBtn" class="btn-primary"><svg><use href="#icon-plus"/></svg><span data-i18n="archive.add">添加</span></button>
+          <button type="button" class="icon-btn close-btn" data-close="archiveModal" aria-label="关闭" data-i18n-aria="nav.close"><svg><use href="#icon-close"/></svg></button>
         </div>
       </div>
       <div id="noteEditor" class="editor-card" hidden>
         <div class="editor-grid">
-          <label class="field"><span>名称</span><input id="noteName" maxlength="80" placeholder="例如：craft-workbench"></label>
+          <label class="field"><span data-i18n="archive.name">名称</span><input id="noteName" maxlength="80" placeholder="例如：craft-workbench"></label>
           <label class="field"><span id="noteTargetLabel">文件夹路径</span>
             <div class="input-row">
               <input id="noteTarget" maxlength="400" placeholder="/Users/...">
-              <button type="button" id="pickFolderBtn" class="btn-soft" hidden>选择…</button>
+              <button type="button" id="pickFolderBtn" class="btn-soft" data-i18n="archive.pick" hidden>选择…</button>
             </div>
           </label>
-          <label class="field full"><span>说明</span><input id="noteDesc" maxlength="800" placeholder="一句话说明这个项目或产品的用途"></label>
+          <label class="field full"><span data-i18n="archive.desc">说明</span><input id="noteDesc" maxlength="800" placeholder="一句话说明这个项目或产品的用途" data-i18n-placeholder="archive.descPlaceholder"></label>
         </div>
         <div class="editor-foot">
           <span id="noteError" class="error-text"></span>
-          <button type="button" id="cancelNoteBtn" class="btn-ghost">取消</button>
-          <button type="button" id="saveNoteBtn" class="btn-primary">保存</button>
+          <button type="button" id="cancelNoteBtn" class="btn-ghost" data-i18n="clarify.cancel">取消</button>
+          <button type="button" id="saveNoteBtn" class="btn-primary" data-i18n="archive.save">保存</button>
         </div>
       </div>
       <div id="archiveSearchWrap" class="inline-search" hidden>
-        <label class="search-box"><svg><use href="#icon-search"/></svg><input id="archiveSearch" type="search" placeholder="筛选名称、路径或说明…" aria-label="筛选档案"></label>
+        <label class="search-box"><svg><use href="#icon-search"/></svg><input id="archiveSearch" type="search" placeholder="筛选名称、路径或说明…" data-i18n-placeholder="archive.searchPlaceholder" aria-label="筛选档案"></label>
       </div>
       <div id="archiveList" class="modal-scroll"></div>
     </section>
@@ -187,81 +187,86 @@
 <dialog id="settingsModal" class="wide-modal" aria-labelledby="settingsHeading">
   <div class="modal-shell">
     <aside class="modal-nav">
-      <div class="modal-title" id="settingsHeading">设置</div>
-      <button type="button" class="nav-tab active" data-settings-tab="tools"><svg><use href="#icon-cpu"/></svg>AI 工具</button>
-      <button type="button" class="nav-tab" data-settings-tab="routing"><svg><use href="#icon-split"/></svg>任务分工</button>
+      <div class="modal-title" id="settingsHeading" data-i18n="settings.title">设置</div>
+      <button type="button" class="nav-tab active" data-settings-tab="tools"><svg><use href="#icon-cpu"/></svg><span data-i18n="settings.tools">AI 工具</span></button>
+      <button type="button" class="nav-tab" data-settings-tab="routing"><svg><use href="#icon-split"/></svg><span data-i18n="settings.routing">任务分工</span></button>
       <div class="nav-foot">
-        <button type="button" class="nav-tab" data-settings-tab="labs"><svg><use href="#icon-flask"/></svg>实验室</button>
+        <button type="button" class="nav-tab" data-settings-tab="labs"><svg><use href="#icon-flask"/></svg><span data-i18n="settings.labs">实验室</span></button>
+        <div class="lang-switch" role="group" aria-label="Language" data-i18n-aria="settings.language">
+          <button type="button" class="lang-pill active" data-lang="zh">中文</button>
+          <button type="button" class="lang-pill" data-lang="en">EN</button>
+          <button type="button" class="lang-pill" data-lang="ja">日本語</button>
+        </div>
         <button type="button" id="configPathHint" class="config-hint" hidden title="点击复制配置文件路径"></button>
       </div>
     </aside>
     <section class="modal-body">
       <div class="modal-head">
         <div>
-          <h2 id="settingsSectionTitle">AI 工具</h2>
-          <p class="sub" id="settingsSectionSub">按从上到下的顺序自动选用工具，第一位可用工具即默认首选；额度不足或异常会自动顺延。</p>
+          <h2 id="settingsSectionTitle" data-i18n="settings.tools">AI 工具</h2>
+          <p class="sub" id="settingsSectionSub" data-i18n="settings.toolsSub">按从上到下的顺序自动选用工具，第一位可用工具即默认首选；额度不足或异常会自动顺延。</p>
         </div>
         <div class="head-actions">
-          <button type="button" id="refreshHosts" class="btn-soft">重新检测</button>
-          <button type="button" id="addRuleBtn" class="btn-primary" hidden><svg><use href="#icon-plus"/></svg>添加分工</button>
-          <button type="button" class="icon-btn close-btn" data-close="settingsModal" aria-label="关闭"><svg><use href="#icon-close"/></svg></button>
+          <button type="button" id="refreshHosts" class="btn-soft" data-i18n="settings.refresh">重新检测</button>
+          <button type="button" id="addRuleBtn" class="btn-primary" hidden><svg><use href="#icon-plus"/></svg><span data-i18n="settings.addRule">添加分工</span></button>
+          <button type="button" class="icon-btn close-btn" data-close="settingsModal" aria-label="关闭" data-i18n-aria="nav.close"><svg><use href="#icon-close"/></svg></button>
         </div>
       </div>
       <div id="settingsToolsPane" class="modal-scroll">
         <p id="settingsError" class="modal-error" role="alert" hidden></p>
-        <div id="hostCards" class="card-stack">正在检测本机工具…</div>
+        <div id="hostCards" class="card-stack" data-i18n="settings.detecting">正在检测本机工具…</div>
         <section id="systemPermSection" class="perm-section" hidden></section>
       </div>
       <div id="settingsRoutingPane" class="modal-scroll" hidden>
         <div id="ruleEditor" class="editor-card rule-composer" hidden>
           <div class="composer-head">
-            <strong id="ruleEditorTitle">新建任务分工</strong>
-            <span class="sub">匹配到场景关键词时，自动按步骤分配或接力执行</span>
+            <strong id="ruleEditorTitle" data-i18n="routing.editorNew">新建任务分工</strong>
+            <span class="sub" data-i18n="routing.editorSub">匹配到场景关键词时，自动按步骤分配或接力执行</span>
           </div>
           <label class="field full">
-            <span>适用场景或关键词</span>
-            <input id="ruleScenario" maxlength="40" placeholder="例如：写方案、代码开发、修 Bug、接口评审">
+            <span data-i18n="routing.scenarioLabel">适用场景或关键词</span>
+            <input id="ruleScenario" maxlength="40" placeholder="例如：写方案、代码开发、修 Bug、接口评审" data-i18n-placeholder="routing.scenarioPlaceholder">
           </label>
           <div id="scenePresets" class="chip-strip"></div>
           <div class="field full">
-            <span>执行流程</span>
+            <span data-i18n="routing.flowLabel">执行流程</span>
             <div id="ruleSteps" class="step-stack"></div>
-            <button type="button" id="addStepBtn" class="btn-dashed"><svg><use href="#icon-plus"/></svg>添加下一步接力（最多 3 步）</button>
+            <button type="button" id="addStepBtn" class="btn-dashed"><svg><use href="#icon-plus"/></svg><span data-i18n="routing.addStep">添加下一步接力（最多 3 步）</span></button>
           </div>
           <label class="field full">
-            <span>备注（可选）</span>
-            <input id="ruleNote" maxlength="160" placeholder="一句话补充适用条件或注意事项">
+            <span data-i18n="routing.noteLabel">备注（可选）</span>
+            <input id="ruleNote" maxlength="160" placeholder="一句话补充适用条件或注意事项" data-i18n-placeholder="routing.notePlaceholder">
           </label>
           <div class="editor-foot">
             <span id="ruleError" class="error-text"></span>
-            <button type="button" id="cancelRuleBtn" class="btn-ghost">取消</button>
-            <button type="button" id="saveRuleBtn" class="btn-primary">保存分工</button>
+            <button type="button" id="cancelRuleBtn" class="btn-ghost" data-i18n="clarify.cancel">取消</button>
+            <button type="button" id="saveRuleBtn" class="btn-primary" data-i18n="routing.saveRule">保存分工</button>
           </div>
         </div>
         <div id="ruleList" class="card-stack"></div>
         <div id="routingPresets" class="preset-section"></div>
       </div>
       <div id="settingsLabsPane" class="modal-scroll" hidden>
-        <div class="info-banner">探索中的前沿能力。开关可随时切换，不影响已有历史记录和档案。</div>
+        <div class="info-banner" data-i18n="settings.labsBanner">探索中的前沿能力。开关可随时切换，不影响已有历史记录和档案。</div>
         <div class="setting-group">
           <div class="setting-row">
             <div>
-              <strong>多工具接力协作</strong>
-              <p class="sub">允许在任务分工里配置 2–3 步接力（如 Agy 写方案 → Codex 评审并修改），并在对话中一键换工具继续。</p>
+              <strong data-i18n="settings.labMultiStep">多工具接力协作</strong>
+              <p class="sub" data-i18n="settings.labMultiStepSub">允许在任务分工里配置 2–3 步接力（如 Agy 写方案 → Codex 评审并修改），并在对话中一键换工具继续。</p>
             </div>
             <label class="switch"><input type="checkbox" id="labMultiStep"><i></i></label>
           </div>
           <div class="setting-row">
             <div>
-              <strong>分工偏好自动演进</strong>
-              <p class="sub">根据口头交代与重复改派自动沉淀分配偏好，成熟后无需手动维护规则。</p>
+              <strong data-i18n="settings.labAutoEvolve">分工偏好自动演进</strong>
+              <p class="sub" data-i18n="settings.labAutoEvolveSub">根据口头交代与重复改派自动沉淀分配偏好，成熟后无需手动维护规则。</p>
             </div>
             <label class="switch"><input type="checkbox" id="labAutoEvolve"><i></i></label>
           </div>
           <div class="setting-row">
             <div>
-              <strong>极速免审批执行模式</strong>
-              <p class="sub">三端默认以全放行模式直接连续完成分析与执行（由 Craft Hook 守住边界）；关闭后切回受控沙箱。</p>
+              <strong data-i18n="settings.labFastExec">极速免审批执行模式</strong>
+              <p class="sub" data-i18n="settings.labFastExecSub">三端默认以全放行模式直接连续完成分析与执行（由 Craft Hook 守住边界）；关闭后切回受控沙箱。</p>
             </div>
             <label class="switch"><input type="checkbox" id="labFastExec"><i></i></label>
           </div>
@@ -273,10 +278,10 @@
 
 <dialog id="workOptions" class="compact-modal">
   <form method="dialog">
-    <div class="bar"><h2>管理这件工作</h2><button aria-label="关闭" value="cancel" type="button" id="dismissWork" class="icon-btn"><svg><use href="#icon-close"/></svg></button></div>
-    <label class="field"><span>工作名称</span><input id="nickname" maxlength="48" placeholder="取个名字，下次更好找"></label>
+    <div class="bar"><h2 data-i18n="work.manageTitle">管理这件工作</h2><button aria-label="关闭" data-i18n-aria="nav.close" value="cancel" type="button" id="dismissWork" class="icon-btn"><svg><use href="#icon-close"/></svg></button></div>
+    <label class="field"><span data-i18n="work.nameLabel">工作名称</span><input id="nickname" maxlength="48" placeholder="取个名字，下次更好找" data-i18n-placeholder="work.namePlaceholder"></label>
     <div id="priorities" class="pill-row"></div>
-    <div class="editor-foot"><button class="btn-ghost" value="cancel">取消</button><button class="btn-primary" value="save">保存</button></div>
+    <div class="editor-foot"><button class="btn-ghost" value="cancel" data-i18n="confirm.no">取消</button><button class="btn-primary" value="save" data-i18n="archive.save">保存</button></div>
   </form>
 </dialog>
 
@@ -284,18 +289,18 @@
   <h2 id="confirmTitle"></h2>
   <p id="confirmBody" class="sub"></p>
   <form method="dialog" class="editor-foot">
-    <button class="btn-ghost" value="no" autofocus>取消</button>
-    <button class="btn-primary" value="yes">确认</button>
+    <button class="btn-ghost" value="no" data-i18n="confirm.no" autofocus>取消</button>
+    <button class="btn-primary" value="yes" data-i18n="confirm.yes">确认</button>
   </form>
 </dialog>
 
 <dialog id="quitModal" class="compact-modal">
-  <h2 id="quitTitle">还有工作正在后台执行</h2>
-  <p id="quitBody" class="sub">退出应用会停止底层正在运行的 AI 任务。建议隐藏窗口到后台继续执行。</p>
+  <h2 id="quitTitle" data-i18n="quit.title">还有工作正在后台执行</h2>
+  <p id="quitBody" class="sub" data-i18n="quit.body">退出应用会停止底层正在运行的 AI 任务。建议隐藏窗口到后台继续执行。</p>
   <div class="editor-foot">
-    <button type="button" id="quitCancel" class="btn-ghost">取消</button>
-    <button type="button" id="quitForce" class="btn-danger">仍要退出并停止</button>
-    <button type="button" id="quitHide" class="btn-primary">隐藏到后台</button>
+    <button type="button" id="quitCancel" class="btn-ghost" data-i18n="quit.cancel">取消</button>
+    <button type="button" id="quitForce" class="btn-danger" data-i18n="quit.force">仍要退出并停止</button>
+    <button type="button" id="quitHide" class="btn-primary" data-i18n="quit.hide">隐藏到后台</button>
   </div>
 </dialog>
 

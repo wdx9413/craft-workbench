@@ -575,6 +575,20 @@ dialog.compact-modal h2{margin:0 0 8px;font-size:16px;font-weight:620}
 }
 .nav-tab.active .badge{background:var(--tint);color:var(--blue)}
 .nav-foot{margin-top:auto;padding-top:12px;border-top:1px solid var(--line)}
+.lang-switch{
+  display:grid;grid-template-columns:repeat(3,1fr);gap:3px;
+  margin-top:10px;padding:3px;border-radius:10px;
+  background:var(--canvas);border:1px solid var(--line);
+}
+.lang-pill{
+  padding:4px 6px;border-radius:7px;font-size:11.5px;font-weight:540;color:var(--muted);
+  text-align:center;transition:background .12s,color .12s,box-shadow .12s;
+}
+.lang-pill:hover{color:var(--ink)}
+.lang-pill.active{
+  background:var(--paper);color:var(--blue);font-weight:620;
+  box-shadow:0 1px 2px rgba(15,23,42,.08);
+}
 
 .modal-body{flex:1;min-width:0;display:flex;flex-direction:column;background:var(--paper)}
 .modal-head{
@@ -708,7 +722,7 @@ dialog.compact-modal h2{margin:0 0 8px;font-size:16px;font-weight:620}
 /* Sleek Model Combobox & Per-Model Segmented Effort Control */
 .tool-config-stack{display:flex;flex-direction:column;gap:11px;margin-top:13px}
 .config-row{display:flex;align-items:center;gap:12px}
-.config-label{width:64px;flex:none;font-size:12px;font-weight:540;color:var(--muted)}
+.config-label{width:92px;flex:none;font-size:12px;font-weight:540;color:var(--muted)}
 .model-picker{position:relative;flex:1;min-width:0}
 .model-trigger{
   width:100%;display:flex;align-items:center;gap:8px;padding:7px 11px;border-radius:10px;
@@ -836,7 +850,7 @@ dialog.compact-modal h2{margin:0 0 8px;font-size:16px;font-weight:620}
   display:flex;flex-direction:column;gap:8px;padding-top:6px;border-top:1px dashed var(--line);
 }
 .step-config .config-row{gap:10px}
-.step-config .config-label{width:56px;font-size:11.5px}
+.step-config .config-label{width:84px;font-size:11.5px}
 .step-config .model-trigger{padding:5px 10px;font-size:12.5px}
 .step-config .effort-pill{padding:3px 8px;font-size:11.5px}
 .flow-meta{
