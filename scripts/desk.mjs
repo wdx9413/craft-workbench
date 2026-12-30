@@ -836,6 +836,14 @@ export function queue(dirs,{env=process.env,launch=spawn,find=executable,notify=
       // Pass Workbench's own work ID separately so it never collides with
       // craft-super-code / craft-context managed SC_TASK_ID leases.
       envChild.CRAFT_WORKBENCH_TASK_ID=j.task;
+      if(j.permission==='ask'){
+        envChild.CRAFT_TRACE_HOST=j.client==='agy'?'antigravity':j.client;
+        envChild.CRAFT_GOAL_ID=j.task;
+        envChild.CRAFT_RUN_ID=j.id;
+      }else{
+        envChild.CRAFT_CTX_READ_ONLY='1';
+        envChild.CRAFT_TRACE='off';
+      }
       const toolCfg=settings.tools[j.client]||{};
       const effectiveModel=j.modelOverride||toolCfg.model||'';
       const effectiveEffort=j.effortOverride||toolCfg.effort||'';
@@ -1419,7 +1427,7 @@ export function queue(dirs,{env=process.env,launch=spawn,find=executable,notify=
       if(action==='accept')requireFiles(old);
       const dir=projects.find(p=>same(old,p));
       const updated=action==='accept'&&old.signals?.length?learn(profile(dir),old):undefined;
-      const result={filed:false,feedback:action,state:action==='accept'?'accepted':'revise'};
+      const result={filed:false,feedback:action,feedbackAt:Date.now(),state:action==='accept'?'accepted':'revise'};
       if(settings.labs.autoEvolve&&action==='accept'&&!old.parent&&!old.checkOf){
         const dirJobs=[...jobs.values()].filter(j=>same(j,dir)&&j.kind===old.kind);
         const otherProjects=[...jobs.values()].some(j=>!same(j,dir)&&j.kind===old.kind&&j.feedback==='accept'&&j.client!==old.client);

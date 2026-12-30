@@ -71,8 +71,8 @@ export function openLedger(root) {
           writeProfile.run(scope(dir),JSON.stringify(value));
         });
       },
-      save({id,root,client,kind,session,state,parent,task,created,decisions,feedback,archived,ended,device,inode,lock,nickname,pinned,deferUntil,signals,load,renewed,checkOf,outcome,filed,hasFiles,gitHead,extraDirs},profile) {
-        const row={id,root,client,kind,session,state,parent,task,created,decisions,feedback,archived,ended,device,inode,lock,nickname,pinned,deferUntil,load,renewed,checkOf,outcome,filed,hasFiles,gitHead};
+      save({id,root,client,kind,session,state,parent,task,created,decisions,feedback,feedbackAt,archived,ended,device,inode,lock,nickname,pinned,deferUntil,signals,load,renewed,checkOf,outcome,filed,hasFiles,gitHead,extraDirs},profile) {
+        const row={id,root,client,kind,session,state,parent,task,created,decisions,feedback,feedbackAt,archived,ended,device,inode,lock,nickname,pinned,deferUntil,load,renewed,checkOf,outcome,filed,hasFiles,gitHead};
         if(Array.isArray(extraDirs)&&extraDirs.length&&!archived){
           row.extraDirs=extraDirs.filter(d=>typeof d==='string'&&d).slice(0,12);
         }
@@ -97,34 +97,53 @@ export function openLedger(root) {
 export function outcomes(rows, now=Date.now()) {
   const routing={}, tasks=new Map();
   let choices=0,blocks=0,repeatChoices=0;
+  // Same seven UTC calendar dates as personal-agent-kit week().
+  const dayMs=86400000;
+  const start=(Math.floor(now/dayMs)-6)*dayMs;
   for(const row of rows) {
-    if(!row.created || now-row.created>7*86400000 || row.created>now)continue;
-    if(row.outcome==='blocked')blocks++;
+    if(!row.created || row.created>now)continue;
     const key=row.task||row.id;
     let item=tasks.get(key);
-    if(!item)tasks.set(key,item={...row,decisions:0,asked:0});
-    if(row.outcome==='choice'){
-      choices++;
-      if(++item.asked===2)repeatChoices++;
+    if(!item)tasks.set(key,item={kind:row.kind,client:row.client,decisions:0,asked:0,reviews:0,last:0});
+    if(row.client!==item.client||row.kind!==item.kind)item.mixed=true;
+    if(row.created>=start){
+      item.active=true;
+      if(row.outcome==='blocked')blocks++;
+      if(row.outcome==='choice'){
+        choices++;
+        if(++item.asked===2)repeatChoices++;
+      }
+      item.decisions+=row.decisions||0;
     }
-    item.decisions+=row.decisions||0;
-    if(row.feedback==='revise')item.revised=true;
-    if(row.feedback==='accept')item.accepted=true;
+    // Historical decisions affect first pass, never this week's workload.
+    const at=row.feedbackAt??row.created;
+    if(!['accept','revise'].includes(row.feedback)||at>now)continue;
+    item.reviews++;
+    if(at>=item.last){
+      item.last=at;
+      item.accepted=row.feedback==='accept';
+    }
+    if(at>=start&&row.feedback==='revise')item.revised=true;
   }
-  let corrections=0,decisions=0,accepted=0,first=0,reviewed=0;
+  let corrections=0,decisions=0,accepted=0,first=0,reviewed=0,active=0;
   for(const item of tasks.values()) {
     decisions+=item.decisions;
+    if(item.active||(item.reviews&&item.last>=start))active++;
+    if(!item.reviews||item.last<start)continue;
     if(item.revised)corrections++;
-    if(!item.accepted&&!item.revised)continue;
     reviewed++;
+    const passedFirst=item.accepted&&item.reviews===1;
+    if(item.accepted)accepted++;
+    if(passedFirst)first++;
+    if(item.mixed)continue;
     const group=routing[item.kind]??={};
     const score=group[item.client]??={accepted:0,reviewed:0,first:0,tokens:0,measured:0};
     score.reviewed++;
     if(!item.accepted)continue;
-    accepted++;score.accepted++;
-    if(!item.revised){first++;score.first++;}
+    score.accepted++;
+    if(passedFirst)score.first++;
   }
-  return {routing,accepted,reviewed,first,firstPass:[first,reviewed],decisions,choices,repeatChoices,blocks,corrections,tasks:tasks.size};
+  return {routing,accepted,reviewed,first,firstPass:[first,reviewed],decisions,choices,repeatChoices,blocks,corrections,tasks:active};
 }
 
 // Experience-based routing state (aligned with craft-experience promotion lifecycle).

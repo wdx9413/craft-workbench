@@ -401,9 +401,11 @@ test('multi-step pipeline handoff, manual tool handoff, labs toggles, image atta
 
   // 3. Manual one-click handoff (换工具继续) from completed turn to Claude.
   const handoffId=randomUUID();
-  q.apply({id:handoffId,action:'submit',project:0,kind:'writing',client:'claude',handoffFrom:step2Job.id,text:'再润色一下摘要'});
+  q.apply({id:handoffId,action:'submit',project:0,kind:'writing',client:'claude',permission:'ask',handoffFrom:step2Job.id,text:'再润色一下摘要'});
   assert.equal(calls.at(-1).bin,'claude');
   assert.equal(q.snapshot().jobs.find(j=>j.id===handoffId).task,firstId);
+  assert.equal(calls.at(-1).options.env.CRAFT_GOAL_ID,firstId);
+  assert.equal(calls.at(-1).options.env.CRAFT_RUN_ID,handoffId);
   calls.at(-1).child.finish('润色完成');
 
   // 4. Image attachment upload passes -i to Codex and rejects invalid MIME.
@@ -1383,7 +1385,7 @@ test('P0 task identity separation and P1 first-pass denominator alignment with p
   const root=makeDir(t,'wb-p0p1-');
   const dirA=join(root,'proj');mkdirSync(dirA);
   const {calls,launch}=mockRunner();
-  const q=queue([dirA],{env:{SC_TASK_ID:'foreign-sc-task',CRAFT_WORKBENCH_TASK_ID:'stale-wb'},find:n=>n,launch});
+  const q=queue([dirA],{env:{CRAFT_TRACE_HOST:'old',CRAFT_GOAL_ID:'old',CRAFT_RUN_ID:'old',CRAFT_TASK_GROUP:'old',SC_TASK_ID:'foreign-sc-task',CRAFT_WORKBENCH_TASK_ID:'stale-wb'},find:n=>n,launch});
   t.after(()=>q.close());
 
   // P0: Workbench passes its own CRAFT_WORKBENCH_TASK_ID and never pollutes SC_TASK_ID across clients.
@@ -1392,6 +1394,10 @@ test('P0 task identity separation and P1 first-pass denominator alignment with p
     q.apply({id,action:'submit',project:0,client,kind:'code',permission:'ask',text:`run on ${client}`});
     const env=calls.at(-1).options.env;
     assert.equal(env.CRAFT_WORKBENCH_TASK_ID,id);
+    assert.equal(env.CRAFT_TRACE_HOST,client==='agy'?'antigravity':client);
+    assert.equal(env.CRAFT_GOAL_ID,id);
+    assert.equal(env.CRAFT_RUN_ID,id);
+    assert.equal(env.CRAFT_TASK_GROUP,undefined);
     assert.equal(env.SC_TASK_ID,undefined);
     calls.at(-1).child.finish('done');
   }

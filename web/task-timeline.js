@@ -4,7 +4,7 @@ export function mountTimeline(root) {
   const select = root.querySelector('[data-trace-run]');
   const status = root.querySelector('[data-trace-status]');
   const list = root.querySelector('[data-trace-list]');
-  let runs = [], sequence = 0;
+  let runs = [], goals = [], sequence = 0;
   const node = (kind,text) => {
     const element = document.createElement(kind);
     element.textContent = text;
@@ -22,6 +22,11 @@ export function mountTimeline(root) {
     if (run.funnel) {
       const f=run.funnel;
       list.append(node('p','展示 '+count(f.displayed)+' 次 · 关联采用 '+count(f.adopted)+' 条 · 专项验证 '+count(f.verified)+' 条 · 反馈 '+count(f.feedback)+' 条'));
+    }
+    const goal=run.rows[0]?.goal;
+    if(run.run && typeof goal==='string' && /^[a-f0-9]{24}$/.test(goal) && run.rows.every(row=>row.goal===goal)) {
+      const work=goals.find(item=>item?.task===run.task && item.goal===goal);
+      if(work) list.append(node('p','同一工作 · '+count(work.runs)+' 轮 · 召回 '+count(work.displayed)+' 次 · 采用 '+count(work.adopted)+' 条 · 验证 '+count(work.verified)+' 条 · 反馈 '+count(work.feedback)+' 条'));
     }
     const items=node('ol','');
     for (const row of run.rows.slice(0,500)) {
@@ -55,6 +60,7 @@ export function mountTimeline(root) {
       status.textContent='事件 '+count(q.total)+' · 绑定任务 '+count(q.bound)+' · 绑定轮次 '+count(q.withRun)+
         ' · 跨插件轮次 '+count(q.multiPlugin)+' · 冲突 '+count(q.conflicts)+' · 损坏 '+count(q.malformed)+
         ' · 不可读 '+count(q.unavailable)+' · 重复 '+count(q.duplicates)+'。仅供诊断，不代表验收通过。';
+      goals=Array.isArray(data.goals)?data.goals:[];
       runs=data.runs;
       runs.forEach((run,index)=>{
         const option=node('option',run.task.slice(0,12)+' / '+(run.run?label(run.run).slice(0,10):'未知轮次')+' · '+run.rows.length+' 个事件');

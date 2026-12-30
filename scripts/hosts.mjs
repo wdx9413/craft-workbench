@@ -33,7 +33,7 @@ export function pluginReport(client,data){
 export function childEnvironment(env,cwd) {
   const clean={...env};
   for(const key of Object.keys(clean)) {
-    if(/^(?:GIT_.*|SC_.*|CRAFT_WORKBENCH_TASK_ID|CODEX_THREAD_ID|CLAUDE_CODE_SESSION_ID|CRAFT_CTX_PROJECT_BINDING|CRAFT_PILOT_BRIEF|NODE_OPTIONS|NODE_PATH|ELECTRON_RUN_AS_NODE)$/i.test(key))delete clean[key];
+    if(/^(?:GIT_.*|SC_.*|CRAFT_WORKBENCH_TASK_ID|CRAFT_GOAL_ID|CRAFT_RUN_ID|CRAFT_TASK_GROUP|CRAFT_TRACEPARENT|CRAFT_TRACE_HOST|CRAFT_ENV_DIGEST|CODEX_THREAD_ID|CLAUDE_CODE_SESSION_ID|CRAFT_CTX_PROJECT_BINDING|CRAFT_PILOT_BRIEF|NODE_OPTIONS|NODE_PATH|ELECTRON_RUN_AS_NODE)$/i.test(key))delete clean[key];
   }
   clean.PWD=cwd;
   const pathKey=Object.keys(clean).find(k=>k.toLowerCase()==='path');

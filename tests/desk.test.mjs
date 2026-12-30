@@ -63,7 +63,7 @@ test('one operation per click, isolated roots run in parallel, same checkout wai
   assert.equal(calls[0].options.env.CRAFT_WORKBENCH_TASK_ID,a.id);
   assert.equal(calls[0].options.env.SC_TASK_ID,undefined);
   assert.equal(calls[0].options.env.CODEX_THREAD_ID,undefined);
-  assert.deepEqual(calls[0].options.env,{PWD:dirs[3],CRAFT_WORKBENCH_TASK_ID:a.id});
+  assert.deepEqual(calls[0].options.env,{PWD:dirs[3],CRAFT_WORKBENCH_TASK_ID:a.id,CRAFT_CTX_READ_ONLY:'1',CRAFT_TRACE:'off'});
   assert.equal(calls[0].child.lines.at(-1),a.text);
   assert.equal(calls[0].args.includes(a.text),false);
   assert.equal(calls[0].options.shell,false);

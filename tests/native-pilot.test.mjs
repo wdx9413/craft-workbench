@@ -170,3 +170,20 @@ test('desktop uses authenticated IPC with no browser origin and supports adding 
   assert.equal((await send({action:'submit',id:randomUUID(),text:'read',project:0,kind:'review'})).status,409);
   assert.equal((await send({action:'status',text:'x'.repeat(32500)})).status,413);
 });
+
+test('weekly decisions retain older attempts and exclude mixed clients from routing',()=>{
+  const now=10*86400000, old=1, recent=now-10;
+  const row=(feedback,created,extra={})=>({task:'one',kind:'code',client:'codex',created,feedback,...extra});
+  const accepted=row('accept',recent), earlier=row('revise',old);
+  const utcStart=4*86400000;
+  assert.deepEqual(outcomes([row('accept',utcStart-1)],now).firstPass,[0,0]);
+  assert.deepEqual(outcomes([row('accept',utcStart)],now).firstPass,[1,1]);
+  assert.deepEqual(outcomes([accepted,earlier],now).firstPass,[0,1]);
+  assert.deepEqual(outcomes([earlier],now).firstPass,[0,0]);
+  assert.deepEqual(outcomes([row('accept',old,{feedbackAt:recent})],now).firstPass,[1,1]);
+  assert.deepEqual(outcomes([row('accept',old),accepted],now).firstPass,[0,1]);
+  assert.deepEqual(outcomes([row('accept',old),row('revise',recent)],now).accepted,0);
+  assert.deepEqual(outcomes([earlier,{...accepted,client:'claude'}],now).routing,{});
+  assert.deepEqual(outcomes([earlier,row(undefined,recent)],now).firstPass,[0,0]);
+  assert.deepEqual(outcomes([accepted,row('revise',now+1)],now).firstPass,[1,1]);
+});
