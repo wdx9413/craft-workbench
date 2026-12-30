@@ -1,0 +1,21 @@
+desk/desk.js
+  s_ea1291847b1674::t_e0bb5f6a139bd0 1190-1195,1197-1198,1348
+desk/desk.css
+  s_ea1291847b1674::t_9abd2541829a8f 965-968,971
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.10",
+  "base_commit_sha": "fcfc46008419956024b35046b692ecc7b79f44b4",
+  "prompts": {},
+  "sessions": {
+    "s_ea1291847b1674": {
+      "agent_id": {
+        "tool": "antigravity",
+        "id": "775617ed-9b0b-4f3d-a874-7966770fecdc",
+        "model": "gemini-4-neon-high"
+      },
+      "human_author": "weidongxuan <weidongxuan@didiglobal.com>"
+    }
+  }
+}
