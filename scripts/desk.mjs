@@ -499,17 +499,17 @@ export function queue(dirs,{env=process.env,launch=spawn,find=executable,notify=
   const unbound=j=>!visible(j)&&projects.some(dir=>blocks(j,dir));
   let rev=0,closing=false;
   const changed=()=>notify(++rev);
-  function add(dir,{description='',status='confirmed'}={}){
+  function add(dir,{description='',status='confirmed',recordNote=true}={}){
     if(typeof dir!=='string'||!isAbsolute(dir))throw Error('需要项目绝对路径');
     const entry=workspace(dir);
     const index=projects.findIndex(p=>same(p,entry));
     if(index!==-1){
-      ensureFolderNote(entry,status,description);
+      if(recordNote)ensureFolderNote(entry,status,description);
       return index;
     }
     if(projects.length>=(inbox?25:24))throw Error('本次工作区数量已达上限');
     projects.push(entry);
-    ensureFolderNote(entry,status,description);
+    if(recordNote)ensureFolderNote(entry,status,description);
     changed();
     return projects.length-1;
   }
@@ -1443,6 +1443,7 @@ export function queue(dirs,{env=process.env,launch=spawn,find=executable,notify=
     const parents=new Set([...jobs.values()].map(j=>j.parent));
     return {
       rev,clients,defaultPilot:defaultPilot(),settings,stats:stats(),
+      homeDir:clean(env.HOME||env.USERPROFILE||homedir()),
       configPath:configStore?.path||'',
       tracePath:trace.path||'',
       quotas:Object.fromEntries(quotas),
@@ -1632,7 +1633,8 @@ export async function start(dirs,options={}){
         tasks.manager.install(r.client,r.names).then(()=>install.state='ready',()=>install.state='failed');
         return json(install);
       }
-      if(r.action==='add'&&(desktop||tasks.hasFolderNote(r.path)))return json({project:tasks.add(r.path,{description:r.description||''}),...tasks.snapshot()});
+      if(r.action==='add'&&(desktop||tasks.hasFolderNote(r.path)||(r.recordNote===false&&r.path===clean(options.env?.HOME||options.env?.USERPROFILE||homedir()))))
+        return json({project:tasks.add(r.path,{description:r.description||'',recordNote:r.recordNote!==false}),...tasks.snapshot()});
       if(r.action!=='status'){
         try{tasks.apply(r);}
         catch(err){return json({error:err?.message||'未能处理请求，请核对登录、原会话和项目状态。'},409);}

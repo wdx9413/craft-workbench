@@ -24,7 +24,7 @@ const mod=/mac/i.test(navigator.platform)?'⌘':'Ctrl+';
 const prompt=el('prompt');
 
 let rev=-1,busy=false,online=false,selected='',anchor,health,lastInstall,diagnosing=false;
-let jobs=[],projects=[],clients=[],defaultPilot='',settings,notes=[],routingRules=[],configPath='';
+let jobs=[],projects=[],clients=[],defaultPilot='',settings,notes=[],routingRules=[],configPath='',homeDir='';
 let cachedQuotas={},historySummaries={},quotaRefreshing=new Set(),lastQuotaAutoRefresh=0;
 const manualRefreshing=new Set();
 const isQuotaSpinning=client=>quotaRefreshing.has(client)||manualRefreshing.has(client);
@@ -876,12 +876,21 @@ function showRelatedMatches(){
 }
 
 /* ---------- Conversational Clarification & Execution Confirmation ---------- */
-async function ensureWorkspaceForPath(folderPath,description=''){
+async function ensureWorkspaceForPath(folderPath,description='',{recordNote=true}={}){
   const existingIdx=projects.findIndex(p=>!p.inbox&&p.path?.toLowerCase()===folderPath.toLowerCase());
   if(existingIdx>=0)return existingIdx;
-  const result=await request({action:'add',path:folderPath,description});
+  const result=await request({action:'add',path:folderPath,description,recordNote});
   render(result);
   return result.project;
+}
+
+async function ensureDefaultExecWorkspace(){
+  if(homeDir){
+    try{return await ensureWorkspaceForPath(homeDir,'',{recordNote:false});}
+    catch{ /* fall back to existing non-inbox workspace or inbox */ }
+  }
+  const nonInbox=projects.findIndex(p=>!p.inbox);
+  return nonInbox>=0?nonInbox:inboxIndex();
 }
 
 async function addClarifyFolderPath(rawPath){
@@ -1076,11 +1085,14 @@ function renderClarify(){
     }else{
       foot.append(button('去档案添加目录',()=>{pendingClarify=null;renderClarify();openArchiveModal('folder',true);},'btn-soft'));
     }
-    if(inboxIndex()>=0){
-      foot.append(button('不绑定目录，直接回答',async()=>{
+    if(homeDir||inboxIndex()>=0){
+      foot.append(button('不限目录，直接开始',async()=>{
         if(busy)return;
         const q=text;pendingClarify=null;renderClarify();
-        await dispatchSubmit({text:q,project:inboxIndex(),permission:'read'});
+        const idx=await ensureDefaultExecWorkspace();
+        if(idx<0){warn('未找到可用工作目录。');return;}
+        const perm=projects[idx]?.inbox?'read':'ask';
+        await dispatchSubmit({text:q,project:idx,permission:perm});
       },'btn-ghost'));
     }
     foot.append(button('取消',()=>{pendingClarify=null;renderClarify();prompt.focus();},'btn-ghost'));
@@ -1225,13 +1237,13 @@ async function submitAsNewWithoutRelated(text){
     renderClarify();
     return;
   }
-  const idx=inboxIndex()>=0?inboxIndex():0;
-  if(!projects[idx]){
+  const idx=await ensureDefaultExecWorkspace();
+  if(idx<0||!projects[idx]){
     pendingClarify={type:'folder',text,matched:[],discovered:[],unresolved:[],fallback:[],selectedPaths:new Set()};
     renderClarify();
     return;
   }
-  await dispatchSubmit({text,project:idx,permission:'read'});
+  await dispatchSubmit({text,project:idx,permission:projects[idx].inbox?'read':'ask'});
 }
 
 /* ---------- Thread Rendering ---------- */
@@ -2702,6 +2714,7 @@ function render(data){
   settings=data.settings;
   clients=data.clients||[];
   defaultPilot=data.defaultPilot||'';
+  if(typeof data.homeDir==='string')homeDir=data.homeDir;
   if(typeof data.configPath==='string')configPath=data.configPath;
   notes=data.notes||[];
   routingRules=data.routing?.rules||[];
