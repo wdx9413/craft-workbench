@@ -11,7 +11,7 @@ import {
   normalizeNote,discoverEnvironment,mergeDiscoveredNotes,
   isGitWorktree,gitRepoIdentity,repoNameFromId,normalizeAliases,
   isStaleTempFolder,isContainerRootDir,extractFolderQueries,resolveFoldersForPrompt,
-  summarizeFolderDescription,extractNoteSignals
+  windowsDevRoots,summarizeFolderDescription,extractNoteSignals
 } from '../scripts/notes.mjs';
 import {
   parseCodexQuota,parseCodexHooks,parseCodexModels,parseCodexModelCatalog,
@@ -1452,4 +1452,40 @@ test('trilingual i18n (zh/en/ja) has full key parity, interpolation, storage per
   assert.match(html,/data-lang="zh"/);
   assert.match(html,/data-lang="en"/);
   assert.match(html,/data-lang="ja"/);
+});
+
+test('Windows multi-drive workspace discovery, forward-slash path parsing, and cross-platform CI build contract',t=>{
+  // 1. Forward-slash and backslash Windows paths are extracted cleanly.
+  const q1=extractFolderQueries('看看 D:/work/my-service 和 E:\\repos\\billing-app 的区别');
+  assert.ok(q1.some(q=>q.kind==='path'&&q.value==='D:/work/my-service'));
+  assert.ok(q1.some(q=>q.kind==='path'&&q.value==='E:\\repos\\billing-app'));
+
+  // 2. windowsDevRoots only activates on win32 and returns existing common dev directories across drives.
+  assert.deepEqual(windowsDevRoots({platform:'darwin',exists:()=>true}),[]);
+  const foundRoots=windowsDevRoots({
+    platform:'win32',
+    drives:['C:','D:'],
+    exists:p=>p==='D:\\work'||p==='D:\\code'
+  });
+  assert.deepEqual(foundRoots,['D:\\work','D:\\code']);
+
+  // 3. resolveFoldersForPrompt discovers repos inside simulated Windows data-drive root.
+  const fakeDrive=makeDir(t,'wb-win-drive-');
+  const winWork=join(fakeDrive,'work');
+  const winRepo=join(winWork,'win-data-svc');
+  mkdirSync(join(winRepo,'.git'),{recursive:true});
+  const emptyHome=makeDir(t,'wb-win-home-');
+  const winRes=resolveFoldersForPrompt({
+    text:'分析一下 win-data-svc 的结构',
+    notes:[],projects:[],home:emptyHome,env:{USERPROFILE:emptyHome},
+    platform:'win32',drives:[fakeDrive+'/']
+  });
+  assert.ok(winRes.discovered.some(d=>d.name==='win-data-svc'&&d.path===winRepo));
+
+  // 4. CI workflow passes --bundles/--target directly to build:tauri (never to post-build macOS signer).
+  const wf=readFileSync(new URL('../.github/workflows/pilot-desktop.yml',import.meta.url),'utf8');
+  const pkg=readFileSync(new URL('../desktop/package.json',import.meta.url),'utf8');
+  assert.match(pkg,/"build:tauri"\s*:\s*"tauri build"/);
+  assert.match(wf,/run build:tauri -- --bundles/);
+  assert.match(wf,/run build:tauri -- --target aarch64-apple-darwin --bundles dmg/);
 });

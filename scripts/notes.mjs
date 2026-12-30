@@ -425,8 +425,8 @@ export function extractFolderQueries(text){
     out.push(item);
   };
 
-  // 1. Explicit inline local paths (~/... or /Users/... or /home/... or C:\...).
-  for(const m of normalized.matchAll(/(?:~[\\/]|\/(?:Users|home|Volumes|opt|srv|workspace|private)[\\/]|[A-Za-z]:\\)[^\s"'<>()（）【】]+/g)){
+  // 1. Explicit inline local paths (~/... or /Users/... or /home/... or C:\... or D:/...).
+  for(const m of normalized.matchAll(/(?:~[\\/]|\/(?:Users|home|Volumes|opt|srv|workspace|private)[\\/]|[A-Za-z]:[\\/])[^\s"'<>()（）【】]+/g)){
     const raw=m[0].replace(/[.,;!?，。；！？]+$/,'');
     if(raw.length>=3)push({kind:'path',raw,value:raw,strict:true});
   }
@@ -509,8 +509,23 @@ function isSafeParentRoot(dirPath,resolvedHome){
   return true;
 }
 
+const WINDOWS_DEV_ROOT_NAMES=['work','code','dev','projects','repos','src','workspace','github','gitlab'];
+
+export function windowsDevRoots({platform=process.platform,drives=['C:','D:','E:','F:','G:'],exists=existsSync}={}){
+  if(platform!=='win32')return [];
+  const roots=[];
+  for(const drive of drives){
+    const prefix=drive.endsWith('\\')||drive.endsWith('/')?drive:drive+'\\';
+    for(const name of WINDOWS_DEV_ROOT_NAMES){
+      const candidate=prefix+name;
+      try{if(exists(candidate))roots.push(candidate);}catch{ /* ignore unavailable drive */ }
+    }
+  }
+  return roots;
+}
+
 function scanSafeLocalRepos({
-  notes=[],env=process.env,home,
+  notes=[],env=process.env,home,platform=process.platform,drives,
   exists=existsSync,readdir=readdirSync,readFile=readFileSync,realpath=realpathSync,stat=statSync,lstat=lstatSync
 }={}){
   const resolvedHome=home??env.HOME??env.USERPROFILE??homedir();
@@ -653,13 +668,17 @@ function scanSafeLocalRepos({
         }
       };
       walkHome(resolvedHome,1);
+      for(const winRoot of windowsDevRoots({platform,drives,exists})){
+        if(visited>=MAX_SCAN_DIRS)break;
+        scanRoot(winRoot,2,false);
+      }
       return found;
     }
   };
 }
 
 export function resolveFoldersForPrompt({
-  text,notes=[],projects=[],env=process.env,home,
+  text,notes=[],projects=[],env=process.env,home,platform=process.platform,drives,
   exists=existsSync,readdir=readdirSync,readFile=readFileSync,realpath=realpathSync,stat=statSync,lstat=lstatSync
 }={}){
   const input=String(text||'').trim();
@@ -785,7 +804,7 @@ export function resolveFoldersForPrompt({
       }catch{ /* path does not exist -> remains unresolved */ }
     }
 
-    const scanner=scanSafeLocalRepos({notes,env,home:resolvedHome,exists,readdir,readFile,realpath,stat,lstat});
+    const scanner=scanSafeLocalRepos({notes,env,home:resolvedHome,platform,drives,exists,readdir,readFile,realpath,stat,lstat});
     const collectMatches=list=>{
       for(const cand of list){
         const key=cand.path.toLowerCase();

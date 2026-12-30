@@ -23,14 +23,14 @@ pub struct PermissionSnapshot {
 pub fn macos_settings_url(key: &str) -> Option<&'static str> {
     match key {
         "full_disk_access" => {
-            Some("x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles")
+            Some("x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Privacy_AllFiles")
         }
         "notifications" => Some("x-apple.systempreferences:com.apple.preference.notifications"),
         "accessibility" => {
-            Some("x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")
+            Some("x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Privacy_Accessibility")
         }
         "screen_recording" => {
-            Some("x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture")
+            Some("x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Privacy_ScreenCapture")
         }
         _ => None,
     }
@@ -38,18 +38,39 @@ pub fn macos_settings_url(key: &str) -> Option<&'static str> {
 
 #[cfg(target_os = "macos")]
 mod macos {
+    use std::ffi::c_void;
     use std::fs::File;
     use std::io::ErrorKind;
     use std::path::PathBuf;
+    use std::ptr;
+
+    #[link(name = "CoreFoundation", kind = "framework")]
+    extern "C" {
+        static kCFBooleanTrue: *const c_void;
+        static kCFTypeDictionaryKeyCallBacks: c_void;
+        static kCFTypeDictionaryValueCallBacks: c_void;
+        fn CFDictionaryCreate(
+            allocator: *const c_void,
+            keys: *const *const c_void,
+            values: *const *const c_void,
+            num_values: isize,
+            key_callbacks: *const c_void,
+            value_callbacks: *const c_void,
+        ) -> *const c_void;
+        fn CFRelease(cf: *const c_void);
+    }
 
     #[link(name = "ApplicationServices", kind = "framework")]
     extern "C" {
+        static kAXTrustedCheckOptionPrompt: *const c_void;
         fn AXIsProcessTrusted() -> bool;
+        fn AXIsProcessTrustedWithOptions(options: *const c_void) -> bool;
     }
 
     #[link(name = "CoreGraphics", kind = "framework")]
     extern "C" {
         fn CGPreflightScreenCaptureAccess() -> bool;
+        fn CGRequestScreenCaptureAccess() -> bool;
     }
 
     /// Zero-popup Full Disk Access probe: checking read-open on user TCC.db (or
@@ -82,9 +103,38 @@ mod macos {
         unsafe { AXIsProcessTrusted() }
     }
 
+    /// Registers the running signed app bundle with macOS Accessibility TCC and
+    /// prompts the native grant sheet when not yet trusted.
+    pub fn request_accessibility_prompt() -> bool {
+        // SAFETY: Creates a 1-entry CFDictionary { kAXTrustedCheckOptionPrompt: kCFBooleanTrue },
+        // passes it to AXIsProcessTrustedWithOptions, and releases it before returning.
+        unsafe {
+            let keys = [kAXTrustedCheckOptionPrompt];
+            let values = [kCFBooleanTrue];
+            let dict = CFDictionaryCreate(
+                ptr::null(),
+                keys.as_ptr(),
+                values.as_ptr(),
+                1,
+                &kCFTypeDictionaryKeyCallBacks as *const c_void,
+                &kCFTypeDictionaryValueCallBacks as *const c_void,
+            );
+            let trusted = AXIsProcessTrustedWithOptions(dict);
+            if !dict.is_null() {
+                CFRelease(dict);
+            }
+            trusted
+        }
+    }
+
     pub fn check_screen_recording() -> bool {
         // SAFETY: Standard CoreGraphics C API (macOS 10.15+) with no pointer arguments.
         unsafe { CGPreflightScreenCaptureAccess() }
+    }
+
+    pub fn request_screen_recording_prompt() -> bool {
+        // SAFETY: Standard CoreGraphics C API (macOS 10.15+) with no pointer arguments.
+        unsafe { CGRequestScreenCaptureAccess() }
     }
 }
 
@@ -171,6 +221,11 @@ pub fn open_settings_pane(key: &str) -> Result<(), String> {
     #[cfg(target_os = "macos")]
     {
         let url = macos_settings_url(key).ok_or_else(|| "不支持的系统权限项".to_owned())?;
+        if key == "accessibility" {
+            let _ = macos::request_accessibility_prompt();
+        } else if key == "screen_recording" {
+            let _ = macos::request_screen_recording_prompt();
+        }
         let status = std::process::Command::new("/usr/bin/open")
             .arg(url)
             .status()
@@ -196,7 +251,7 @@ mod tests {
     fn whitelists_only_known_macos_permission_keys() {
         assert_eq!(
             macos_settings_url("full_disk_access"),
-            Some("x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles")
+            Some("x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Privacy_AllFiles")
         );
         assert_eq!(
             macos_settings_url("notifications"),
@@ -204,11 +259,11 @@ mod tests {
         );
         assert_eq!(
             macos_settings_url("accessibility"),
-            Some("x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")
+            Some("x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Privacy_Accessibility")
         );
         assert_eq!(
             macos_settings_url("screen_recording"),
-            Some("x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture")
+            Some("x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Privacy_ScreenCapture")
         );
         assert_eq!(macos_settings_url("arbitrary"), None);
         assert_eq!(macos_settings_url("https://evil.example"), None);

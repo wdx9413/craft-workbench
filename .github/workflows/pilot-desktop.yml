@@ -8,6 +8,7 @@ on:
         default: true
   push:
     branches: ['feat/csc-*-native-pilot']
+    tags: ['v*']
 permissions:
   contents: read
 jobs:
@@ -35,11 +36,11 @@ jobs:
           node-version: '24'
       - run: npm --prefix desktop install --no-save --no-package-lock --ignore-scripts --registry=https://registry.npmjs.org @tauri-apps/cli@2.11.5
       - run: npm run test:desk
-      - run: node --test tests/tauri-desktop-contract.test.ts
+      - run: node --experimental-strip-types --test tests/tauri-desktop-contract.test.ts
       - run: node desktop/scripts/prepare-sidecar.mjs
       - run: cargo test --locked --release --manifest-path desktop/src-tauri/Cargo.toml
       - if: runner.os == 'Windows'
-        run: npm --prefix desktop run build -- --bundles ${{ matrix.format }}
+        run: npm --prefix desktop run build:tauri -- --bundles ${{ matrix.format }}
       - name: Prepare matching Apple Silicon runtime
         if: runner.os == 'macOS' && runner.arch == 'X64'
         working-directory: ${{ runner.temp }}
@@ -61,7 +62,7 @@ jobs:
         run: |
           set -euo pipefail
           rustup target add aarch64-apple-darwin
-          npm --prefix desktop run build -- --target aarch64-apple-darwin --bundles dmg
+          npm --prefix desktop run build:tauri -- --target aarch64-apple-darwin --bundles dmg
           bundle=desktop/src-tauri/target/aarch64-apple-darwin/release/bundle
           # A dmg-only build may remove the staging app. Verify the shipped copy.
           hdiutil verify "$bundle"/dmg/*.dmg

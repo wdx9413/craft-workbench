@@ -1833,7 +1833,7 @@ async function openSystemPermission(key,restartRequired){
   trackUi('permission_open',{permissionId:key});
   try{
     await invoke('open_system_permission',{key});
-    showToast(restartRequired?t('perm.openedRestart'):t('perm.openedLive'));
+    showToast(key==='accessibility'?t('perm.openedAccessibility'):restartRequired?t('perm.openedRestart'):t('perm.openedLive'));
   }catch{
     warn(t('perm.openFailed'));
   }
@@ -1894,7 +1894,7 @@ function renderSystemPermissions(){
     head.append(button(t('perm.recheck'),()=>refreshSystemPermissions(),'btn-ghost'));
   }
   section.append(head);
-  const noteText=systemPerms.platform==='macos'?t('perm.note.macos'):systemPerms.note;
+  const noteText=systemPerms.platform==='macos'?t('perm.note.macos'):systemPerms.platform==='windows'?t('perm.note.windows'):systemPerms.note;
   if(noteText)section.append(element('p',noteText,'perm-section-note'));
   if(!systemPerms.items?.length)return;
   const list=element('div',null,'perm-list');
