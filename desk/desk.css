@@ -915,12 +915,31 @@ dialog.wide-modal.history-modal{width:min(1080px,94vw);height:min(86dvh,760px)}
 .search-box.history-search:focus-within{border-color:var(--blue)}
 .search-box.history-search svg{width:15px;height:15px}
 .modal-scroll.history-list{flex:1;min-height:0;padding:2px 2px 8px}
+.history-item{position:relative;margin-bottom:8px}
 .history-rail .history-row{
-  flex-direction:column;align-items:stretch;gap:5px;padding:10px 12px;border-radius:11px;
+  flex-direction:column;align-items:stretch;gap:5px;padding:10px 12px;border-radius:11px;margin-bottom:0;
 }
 .history-rail .history-row[aria-current="true"]{background:var(--tint);border-color:var(--blue)}
 .history-row-top{display:flex;align-items:center;gap:7px;min-width:0}
 .history-row-top .history-title{flex:1;min-width:0}
+.history-archive-btn{
+  position:absolute;right:8px;bottom:8px;
+  width:26px;height:26px;border-radius:7px;
+  display:inline-flex;align-items:center;justify-content:center;
+  color:var(--muted);background:var(--paper);border:1px solid var(--line);
+  opacity:0;pointer-events:none;transition:opacity .12s,color .12s,border-color .12s,background .12s;
+}
+.history-archive-btn svg{width:14px;height:14px}
+.history-item:hover .history-archive-btn,.history-item:focus-within .history-archive-btn{opacity:1;pointer-events:auto}
+.history-archive-btn:hover{color:var(--red);border-color:rgba(198,55,55,.28);background:var(--red-soft)}
+.copy-icon-btn{
+  width:28px;height:28px;padding:0!important;border-radius:7px!important;
+  display:inline-flex;align-items:center;justify-content:center;
+  color:var(--muted)!important;transition:background .12s,color .12s;
+}
+.copy-icon-btn svg{width:15px;height:15px}
+.copy-icon-btn:hover{background:var(--hover)!important;color:var(--ink)!important}
+.copy-icon-btn.copied{color:var(--green)!important;background:var(--green-soft)!important}
 .history-pane{display:flex;flex-direction:column;min-width:0}
 .detail-head-copy{display:flex;flex-direction:column;gap:2px;min-width:0;flex:1}
 .detail-head-copy h2{margin:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:15.5px}
@@ -932,14 +951,22 @@ dialog.wide-modal.history-modal{width:min(1080px,94vw);height:min(86dvh,760px)}
   display:flex;flex-direction:column;gap:8px;
 }
 .history-composer-box{
-  display:flex;align-items:flex-end;gap:10px;
-  padding:8px 10px 8px 13px;border-radius:14px;
+  display:flex;flex-direction:column;gap:6px;
+  padding:9px 10px 8px 13px;border-radius:14px;
   border:1px solid var(--line-strong);background:var(--side);
 }
 .history-composer-box:focus-within{border-color:var(--blue);background:var(--paper)}
 .history-composer-box textarea{
-  flex:1;min-width:0;border:0;background:transparent;resize:none;outline:none;
+  width:100%;min-width:0;border:0;background:transparent;resize:none;outline:none;
   font:13.5px/1.55 inherit;color:var(--ink);max-height:140px;
+}
+.history-composer-foot{display:flex;align-items:center;justify-content:flex-end;gap:8px}
+.history-tool-select{
+  margin-right:auto;padding:3px 9px;border-radius:8px;font-size:12px;color:var(--muted);
+  background:transparent;border:1px solid transparent;transition:background .12s,color .12s,border-color .12s;
+}
+.history-tool-select:hover,.history-tool-select:focus{
+  background:var(--paper);border-color:var(--line-strong);color:var(--ink);outline:none;
 }
 .history-composer-box button[type="submit"]{
   width:30px;height:30px;flex:none;border-radius:999px;border:0;

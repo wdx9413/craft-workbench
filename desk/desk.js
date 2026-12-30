@@ -545,6 +545,27 @@ function syncHistoryComposer(){
     :(active(prev)?'随时输入追问，本轮完成后自动继续…':needsReply(prev)?'直接回复这件事…':'继续追问，或告诉我哪里需要调整…');
   input.readOnly=busy;
   sendBtn.disabled=busy||!online||!input.value.trim();
+  const toolSel=el('historyToolSelect');
+  if(toolSel){
+    const avail=availableActiveClients();
+    const allowSwitch=!active(prev)&&['review','accepted','revise'].includes(prev.state)&&settings?.labs?.multiStep!==false&&avail.length>1;
+    toolSel.hidden=!allowSwitch;
+    if(allowSwitch){
+      const opts=avail.includes(prev.client)?avail:[prev.client,...avail];
+      const sig=opts.join(',');
+      if(toolSel.dataset.sig!==sig){
+        toolSel.dataset.sig=sig;
+        toolSel.replaceChildren(...opts.map(c=>{
+          const o=document.createElement('option');
+          o.value=c;
+          o.textContent=c===prev.client?`${names[c]||c}（原会话）`:`换由 ${names[c]||c}`;
+          return o;
+        }));
+      }
+      toolSel.value=handoffTarget?.client||prev.client;
+      toolSel.disabled=busy;
+    }
+  }
   renderFollowupBanner();
   const hb=el('historyHandoffBar');
   if(hb){
@@ -553,8 +574,8 @@ function syncHistoryComposer(){
     else{
       hb.hidden=false;
       hb.append(
-        element('span',`换由 ${names[handoffTarget.client]} 继续`),
-        button('取消',()=>{handoffTarget=null;syncHistoryComposer();})
+        element('span',`本条将携带结论切换至 ${names[handoffTarget.client]} 继续`),
+        button('改回原会话',()=>{handoffTarget=null;syncHistoryComposer();})
       );
     }
   }
@@ -1242,32 +1263,26 @@ function drawThread(reset=false){
       next.append(answer,element('div',null,'deliverables'));
       const actions=element('div',null,'actions');
       if(!active(j)&&['review','accepted','revise','failed'].includes(j.state)){
-        actions.append(button('复制回复',async()=>{
+        const copyBtn=button('',async()=>{
           try{
             const {text}=await request({action:'output',id:j.id});
-            if(text){await navigator.clipboard.writeText(text);showToast('已复制回复内容');}
-            else showToast('暂无可复制的回复正文');
+            if(!text){showToast('暂无可复制的回复正文');return;}
+            await navigator.clipboard.writeText(text);
+            copyBtn.classList.add('copied');
+            copyBtn.replaceChildren(svgIcon('icon-check'));
+            showToast('已复制回复内容');
+            setTimeout(()=>{
+              if(copyBtn.isConnected){
+                copyBtn.classList.remove('copied');
+                copyBtn.replaceChildren(svgIcon('icon-copy'));
+              }
+            },1500);
           }catch{warn('复制失败，请手动选中复制。');}
-        }));
-      }
-      if(last&&j.state==='review'&&!needsReply(j)){
-        actions.append(
-          button('符合预期',()=>send('accept')),
-          button('需要调整',async()=>{if(await send('revise'))el('historyPrompt')?.focus();})
-        );
-      }
-      if(last&&!active(j)&&['review','accepted','revise'].includes(j.state)&&settings?.labs?.multiStep!==false&&availableActiveClients().length>1){
-        actions.append(button('换工具继续',()=>{
-          const nextClient=availableActiveClients().find(c=>c!==j.client)||j.client;
-          handoffTarget={fromId:j.id,project:j.project,client:nextClient};
-          syncHistoryComposer();
-          el('historyPrompt')?.focus();
-        }));
-      }
-      if(last&&['review','revise','failed'].includes(j.state)){
-        actions.append(button(j.filed?'恢复到待看':'移到历史',async()=>{
-          await act({action:'file',id:j.id,allow:!j.filed});
-        }));
+        },'copy-icon-btn');
+        copyBtn.setAttribute('aria-label','复制回复');
+        copyBtn.title='复制回复';
+        copyBtn.append(svgIcon('icon-copy'));
+        actions.append(copyBtn);
       }
       if(j.state==='unknown'){
         actions.append(button('核对中断的工作',async()=>{
@@ -1275,12 +1290,8 @@ function drawThread(reset=false){
             await act({action:'reconcile',id:j.id,allow:true});
           }
         }));
-      }else if(!active(j)){
-        actions.append(button('归档本轮',async()=>{
-          if(await confirmAction('归档这轮对话？','归档后这轮正文会从工作台清除。'))await send('archive');
-        }));
       }
-      next.append(actions);
+      if(actions.children.length)next.append(actions);
       if(row)row.replaceWith(next);else thread.append(next);
       row=next;
       updateOutput(j,answer);
@@ -1342,6 +1353,7 @@ function renderHistoryModal(){
       const j=g.last;
       const key=statusKey(j);
       const chipStyle=attention(j)?'warn':active(j)?'run':['review','accepted'].includes(key)?'ok':'';
+      const itemWrap=element('div',null,'history-item');
       const row=button('',()=>{
         openWork(g.id,true);
       },'history-row');
@@ -1363,7 +1375,40 @@ function renderHistoryModal(){
       const time=new Date(j.created).toLocaleString('zh-CN',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'});
       main.append(element('div',[proj,toolSummary,time].filter(Boolean).join(' · '),'history-meta'));
       row.append(topRow,main);
-      box.append(row);
+      itemWrap.append(row);
+      const canArchive=!g.turns.some(t=>active(t)||t.state==='unknown');
+      if(canArchive){
+        const archBtn=button('',async ev=>{
+          ev.stopPropagation();
+          if(busy)return;
+          if(!await confirmAction('归档这条对话？','归档后会从历史列表中移除，不影响本机代码与原生会话记录。'))return;
+          try{
+            busy=true;sync();
+            let latestSnap=null;
+            for(const turn of [...g.turns].reverse()){
+              latestSnap=await request({action:'archive',id:turn.id});
+            }
+            busy=false;
+            if(latestSnap)render(latestSnap);
+            if(selected===g.id){
+              selected=groups[0]?.id||'';
+              drawThread(true);
+            }
+            if(el('historyModal').open)renderHistoryModal();
+            showToast('已归档对话');
+            sync();
+          }catch{
+            busy=false;
+            warn('归档未能完成，请稍后重试。');
+            sync();
+          }
+        },'history-archive-btn');
+        archBtn.setAttribute('aria-label','归档对话');
+        archBtn.title='归档对话';
+        archBtn.append(svgIcon('icon-archive'));
+        itemWrap.append(archBtn);
+      }
+      box.append(itemWrap);
     }
   }
 }
@@ -2626,6 +2671,16 @@ el('historyModal').addEventListener('close',()=>{
   sync();
 });
 if(el('historyManageBtn'))el('historyManageBtn').onclick=()=>el('manage').onclick();
+if(el('historyToolSelect')){
+  el('historyToolSelect').onchange=e=>{
+    const prev=current()?.last;
+    if(!prev)return;
+    const chosen=e.target.value;
+    handoffTarget=chosen&&chosen!==prev.client?{fromId:prev.id,project:prev.project,client:chosen}:null;
+    syncHistoryComposer();
+    el('historyPrompt')?.focus();
+  };
+}
 if(el('historyPrompt')){
   const hp=el('historyPrompt');
   hp.oninput=()=>syncHistoryComposer();
