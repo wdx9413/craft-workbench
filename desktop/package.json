@@ -7,7 +7,7 @@
     "prepare-sidecar": "node scripts/prepare-sidecar.mjs",
     "version-manager": "node scripts/fixed-version-manager-cli.mjs",
     "dev": "tauri dev",
-    "build": "tauri build",
+    "build": "tauri build && node scripts/sign-local-macos.mjs",
     "build:pilot": "tauri build --config src-tauri/tauri.pilot.json"
   },
   "devDependencies": {
