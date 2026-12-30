@@ -294,20 +294,21 @@ function greetingHeadline(){
 function showHomeState(){
   const rows=homeStatus(groups);
   const onHome=!selected;
-  const idle=onHome&&!rows.length&&!pendingClarify&&!prompt.value.trim();
+  const showGreeting=onHome&&!rows.length&&!pendingClarify;
+  const typing=!!prompt.value.trim();
 
   el('welcome').hidden=!onHome;
-  el('greeting').hidden=!idle;
-  if(idle)el('greetTitle').textContent=greetingHeadline();
+  el('greeting').hidden=!showGreeting;
+  if(showGreeting)el('greetTitle').textContent=greetingHeadline();
 
-  // Dynamic contextual starters (only shown on empty idle home screen).
+  // Dynamic contextual starters stay anchored while drafting (zero layout jump on typing).
   const startersBox=el('starters');
   const folderNames=notes.filter(n=>n.kind==='folder').slice(0,2).map(n=>n.name);
-  const starterSig=JSON.stringify([idle,folderNames]);
+  const starterSig=JSON.stringify([showGreeting,folderNames]);
   if(startersBox.dataset.signature!==starterSig){
     startersBox.dataset.signature=starterSig;
     startersBox.replaceChildren();
-    if(idle){
+    if(showGreeting){
       const suggestions=[];
       if(folderNames[0])suggestions.push(`看看 ${folderNames[0]} 最近的进展`);
       if(folderNames[1])suggestions.push(`帮我梳理 ${folderNames[1]} 的结构`);
@@ -321,6 +322,7 @@ function showHomeState(){
       }
     }
   }
+  startersBox.classList.toggle('dimmed',showGreeting&&typing);
 
   // Agenda rows (decisions / active / fresh result).
   const pane=el('agenda');
@@ -356,6 +358,28 @@ function showHomeState(){
   }
 }
 
+function liveRouteHint(){
+  const text=prompt.value.trim();
+  const avail=availableActiveClients();
+  const lead=names[defaultPilot]||names[avail[0]]||'';
+  if(!text)return lead?`默认领航员：${lead} · 支持 ${mod}V 粘贴截图`:'';
+  const parts=[];
+  const folderMatches=matchFolderNotes(notes,projects,text);
+  if(folderMatches.length===1)parts.push(`目录：${folderMatches[0].name}`);
+  else if(folderMatches.length>1)parts.push(`匹配 ${folderMatches.length} 个目录（发送后确认）`);
+  const lower=text.toLowerCase();
+  const kind=category(text);
+  const matchedRule=routingRules.find(r=>r.active&&avail.includes(r.client)&&!r.kind&&lower.includes(r.scenario.toLowerCase()))
+    ||routingRules.find(r=>r.active&&avail.includes(r.client)&&r.kind===kind);
+  if(matchedRule){
+    const steps=settings?.labs?.multiStep!==false&&matchedRule.steps?.length>1?matchedRule.steps:[{client:matchedRule.client}];
+    parts.push(`分工：${steps.map(s=>names[s.client]||s.client).join(' → ')}`);
+  }else if(lead){
+    parts.push(`领航员：${lead}`);
+  }
+  return parts.join(' · ');
+}
+
 function sync(){
   const prev=parent();
   const avail=availableActiveClients();
@@ -366,11 +390,14 @@ function sync(){
     prev&&!prev.resumable?'这次对话无法继续，可以另开一件工作。':
     !avail.length&&!local()?'暂无可用的 AI 工具，请点击右上角设置安装或登录。':'';
   el('send').disabled=busy||!prompt.value.trim()||(!local()&&!!reason);
-  el('route').textContent=local()?'本地查看，不调用模型':reason;
+  const routeEl=el('route');
+  const routeMsg=local()?'本地查看，不调用模型':(reason||(!prev?liveRouteHint():''));
+  routeEl.textContent=routeMsg;
+  routeEl.classList.toggle('warn',!!reason);
   el('context').hidden=(!current()||summary&&!!prev)&&!conflict();
   el('context').disabled=busy;
   el('context').textContent=conflict()?'保留草稿，改为新工作':prev?'继续当前对话 · 改为新工作':'作为新工作发送 · 改为追问';
-  prompt.placeholder=prev&&needsReply(prev)?'直接回复这件事…':prev?'继续问，或告诉我哪里需要调整…':'说说你的想法…';
+  prompt.placeholder=prev&&needsReply(prev)?'直接回复这件事…':prev?'继续问，或告诉我哪里需要调整…':'说说你想推进的事…';
   el('quick').hidden=!selected;
   el('manage').hidden=!current()||current().last.superseded||current().last.state==='unknown';
   el('manage').disabled=busy;
