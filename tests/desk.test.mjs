@@ -249,7 +249,7 @@ test('desk serves every imported UI module and no local sources',async t=>{
   const desk=await start(dirs,opts);t.after(desk.close);
   const {origin}=new URL(desk.url);
   const html=await (await fetch(origin)).text();
-  assert.equal(html.match(/<textarea/g).length,1);
+  assert.equal(html.split('<dialog')[0].match(/<textarea/g).length,1);
   assert.doesNotMatch(html.split('<dialog')[0],/Codex|Claude|Antigravity|id="client"/);
   const js=await (await fetch(origin+'/desk.js')).text();
   const modules=[...js.matchAll(/from '\.\/(.*?)'/g)];

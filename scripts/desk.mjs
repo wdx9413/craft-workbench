@@ -1263,7 +1263,7 @@ export function queue(dirs,{env=process.env,launch=spawn,find=executable,notify=
         modelOverride:resolvedModel,effortOverride:resolvedEffort,staleRotated,
         handoffContext,attachmentIds:[...attachmentIds],extraDirs:validatedExtraDirs,activity:null,
         expectBrief:briefing,briefing:briefing&&!strictReply.test(text.trim()),checkOf:reviewOf,transfer,renewed:!!transfer,goal:prev?.goal||handoffSource?.goal||prev?.nickname||text.trim().slice(0,360),load:transfer||handoffSource?0:prev?.load||0,
-        ...dir,refs,planning,signals,nickname:prev?.nickname||handoffSource?.nickname,pinned:prev?.pinned||handoffSource?.pinned,text,title:text.trim().slice(0,96),output:'',state:'queued',requests:[],decisions:0,created:Date.now()};
+        ...dir,refs,planning,signals,nickname:prev?.nickname||handoffSource?.nickname,pinned:prev?.pinned||handoffSource?.pinned,text,title:text.trim().length>96?text.trim().slice(0,95)+'…':text.trim(),output:'',state:'queued',requests:[],decisions:0,created:Date.now()};
       save(j);jobs.set(id,j);
       trace.record('job.submit',{
         jobId:id,taskId:j.task,client:j.client,kind:j.kind,permission:j.permission,

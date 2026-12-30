@@ -98,32 +98,37 @@
   <p id="tipDesc"></p>
 </div>
 
-<!-- 历史大弹窗（极简单一工作列表） -->
-<dialog id="historyModal" class="wide-modal" aria-labelledby="historyHeading">
-  <div class="modal-single">
-    <div class="modal-head">
-      <h2 id="historyHeading">历史</h2>
-      <label class="search-box"><svg><use href="#icon-search"/></svg><input id="historySearch" type="search" placeholder="搜索工作标题或文件夹…" aria-label="搜索工作"></label>
-      <button type="button" class="icon-btn close-btn" data-close="historyModal" aria-label="关闭"><svg><use href="#icon-close"/></svg></button>
-    </div>
-    <div id="historyContent" class="modal-scroll"></div>
-  </div>
-</dialog>
-
-<!-- 完整对话阅读弹窗（不改变页面层级） -->
-<dialog id="detailModal" class="wide-modal" aria-labelledby="detailHeading">
-  <div class="modal-single">
-    <div class="modal-head">
-      <div class="detail-head-copy">
-        <h2 id="detailHeading">完整对话</h2>
-        <span id="detailSub" class="sub"></span>
+<!-- 历史与会话大弹窗（左列表 + 右完整对话与直接追问，不切换主页面层级） -->
+<dialog id="historyModal" class="wide-modal history-modal" aria-labelledby="historyHeading">
+  <div class="modal-shell">
+    <aside class="modal-nav history-rail">
+      <div class="modal-title" id="historyHeading">历史</div>
+      <label class="search-box history-search"><svg><use href="#icon-search"/></svg><input id="historySearch" type="search" placeholder="搜索工作标题或文件夹…" aria-label="搜索工作"></label>
+      <div id="historyContent" class="modal-scroll history-list"></div>
+    </aside>
+    <section class="modal-body history-pane">
+      <div class="modal-head">
+        <div class="detail-head-copy">
+          <h2 id="historyDetailTitle">历史对话</h2>
+          <span id="historyDetailSub" class="sub"></span>
+        </div>
+        <div class="head-actions">
+          <button type="button" id="historyManageBtn" class="icon-btn" aria-label="管理这件工作" title="重命名、标为优先或稍后再看" hidden>
+            <svg viewBox="0 0 24 24"><circle cx="5" cy="12" r="1.5" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.5" fill="currentColor" stroke="none"/><circle cx="19" cy="12" r="1.5" fill="currentColor" stroke="none"/></svg>
+          </button>
+          <button type="button" class="icon-btn close-btn" data-close="historyModal" aria-label="关闭"><svg><use href="#icon-close"/></svg></button>
+        </div>
       </div>
-      <div class="head-actions">
-        <button type="button" id="detailCopyBtn" class="btn-soft">复制最新回复</button>
-        <button type="button" class="icon-btn close-btn" data-close="detailModal" aria-label="关闭"><svg><use href="#icon-close"/></svg></button>
-      </div>
-    </div>
-    <div id="detailContent" class="modal-scroll detail-scroll"></div>
+      <div id="historyThread" class="modal-scroll history-thread"></div>
+      <form id="historyComposer" class="history-composer" hidden>
+        <div id="historyHandoffBar" class="handoff-bar" hidden></div>
+        <div id="historyFollowupBanner" class="followup-banner" hidden></div>
+        <div class="history-composer-box">
+          <textarea rows="2" id="historyPrompt" maxlength="6000" aria-label="继续对话" placeholder="继续追问，或告诉我哪里需要调整…"></textarea>
+          <button type="submit" id="historySend" aria-label="发送"><svg viewBox="0 0 24 24"><path d="M12 19V5m-6 6 6-6 6 6"/></svg></button>
+        </div>
+      </form>
+    </section>
   </div>
 </dialog>
 

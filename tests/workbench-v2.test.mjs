@@ -1159,14 +1159,15 @@ test('structured trace log records lifecycle events and redacts secrets cleanly'
   assert.doesNotMatch(readFileSync(traceFile,'utf8'),/sk-1234567890/);
 });
 
-test('desk UI removes analyze-vs-execute confirmation gates, uses modal full-conversation reader, guards Escape, and wires macOS system permissions guidance',()=>{
+test('desk UI removes analyze-vs-execute confirmation gates, uses split-pane history+chat modal, guards Escape, and wires macOS system permissions guidance',()=>{
   const js=readFileSync(new URL('../desk/desk.js',import.meta.url),'utf8');
   const html=readFileSync(new URL('../desk/index.html',import.meta.url),'utf8');
   assert.doesNotMatch(js,/confirmWrite|仅先分析|允许执行|修改执行？|继续执行修改？|仅显示开头，可展开完整对话/);
   assert.match(js,/check_system_permissions/);
   assert.match(js,/open_system_permission/);
-  assert.match(js,/openDetailModal/);
+  assert.match(js,/syncHistoryComposer/);
   assert.match(html,/id="permBanner"/);
   assert.match(html,/id="systemPermSection"/);
-  assert.match(html,/id="detailModal"/);
+  assert.match(html,/id="historyThread"/);
+  assert.match(html,/id="historyComposer"/);
 });
