@@ -2,7 +2,8 @@ import {createServer} from 'node:http';
 import {randomBytes,randomUUID} from 'node:crypto';
 import {spawn,execFile,execFileSync} from 'node:child_process';
 import {readFileSync,realpathSync,statSync,lstatSync,existsSync,mkdirSync,writeFileSync} from 'node:fs';
-import {basename,dirname,join,sep,isAbsolute} from 'node:path';
+import {basename,dirname,extname,join,sep,isAbsolute} from 'node:path';
+import {fileURLToPath} from 'node:url';
 import {homedir} from 'node:os';
 import {executable,brief,decide} from './pilot.mjs';
 import {childEnvironment,hostManager,hosts,parseClaudeQuota} from './hosts.mjs';
@@ -498,9 +499,47 @@ export function queue(dirs,{env=process.env,launch=spawn,find=executable,notify=
   }
   const defaultPilot=()=>activeClients()[0]||'';
   const MIME_EXT={'image/png':'png','image/jpeg':'jpg','image/webp':'webp'};
-  function saveAttachment({name='screenshot.png',mime,dataBase64}){
+  const IMAGE_EXTS=new Set(['.png','.jpg','.jpeg','.webp']);
+  function normalizeLocalPathInput(raw){
+    if(typeof raw!=='string')return '';
+    let text=raw.trim();
+    if((text.startsWith('"')&&text.endsWith('"'))||(text.startsWith("'")&&text.endsWith("'"))){
+      text=text.slice(1,-1).trim();
+    }
+    if(!text)return '';
+    if(/^file:\/\//i.test(text)){
+      try{text=fileURLToPath(text);}catch{return '';}
+    }
+    if(text==='~'||text.startsWith('~/')||text.startsWith('~\\')){
+      text=join(homedir(),text.slice(2));
+    }
+    if(clean(text)!==text||!isAbsolute(text))return '';
+    return text;
+  }
+  function saveAttachment(payload={}){
+    if(typeof payload.path==='string'&&payload.path.trim()){
+      const candidate=normalizeLocalPathInput(payload.path);
+      if(!candidate)throw Error('请提供有效的本地绝对路径');
+      let resolved,stat;
+      try{
+        resolved=realpathSync(candidate);
+        stat=statSync(resolved);
+      }catch{
+        throw Error('找不到该文件或文件夹');
+      }
+      let kind;
+      if(stat.isDirectory())kind='folder';
+      else if(stat.isFile())kind=IMAGE_EXTS.has(extname(resolved).toLowerCase())?'image':'file';
+      else throw Error('仅支持普通文件或文件夹');
+      const id=randomUUID();
+      const name=clean(basename(resolved)||resolved).slice(0,120);
+      const record={id,name,path:resolved,kind,fromPath:true,size:stat.isFile()?stat.size:0};
+      attachments.set(id,record);
+      return record;
+    }
+    const {name='screenshot.png',mime,dataBase64}=payload;
     const ext=MIME_EXT[mime];
-    if(!ext||typeof dataBase64!=='string')throw Error('仅支持 PNG/JPG/WebP 图片附件');
+    if(!ext||typeof dataBase64!=='string')throw Error('仅支持 PNG/JPG/WebP 图片或本地文件/文件夹附件');
     const buf=Buffer.from(dataBase64,'base64');
     if(!buf.length||buf.length>6*1024*1024)throw Error('图片大小需在 6MB 以内');
     const dir=attachmentsDir||join(inbox||projects[0]?.root||process.cwd(),'.craft-attachments');
@@ -508,13 +547,13 @@ export function queue(dirs,{env=process.env,launch=spawn,find=executable,notify=
     const id=randomUUID();
     const filePath=join(dir,`${id}.${ext}`);
     writeFileSync(filePath,buf,{mode:0o600});
-    const record={id,name:clean(String(name||'image.'+ext)).slice(0,80),path:filePath,kind:'image',size:buf.length};
+    const record={id,name:clean(String(name||'image.'+ext)).slice(0,80),path:filePath,kind:'image',fromPath:false,size:buf.length};
     attachments.set(id,record);
     return record;
   }
   function resolveAttachments(ids){
     if(!Array.isArray(ids)||!ids.length)return [];
-    if(ids.length>4)throw Error('单次最多附带 4 张图片');
+    if(ids.length>8)throw Error('单次最多附带 8 个附件');
     return ids.map(id=>{
       const rec=attachments.get(id);
       if(!rec)throw Error('附件已过期，请重新粘贴');
@@ -622,9 +661,25 @@ export function queue(dirs,{env=process.env,launch=spawn,find=executable,notify=
           : '接续同一工作。这是上轮摘录，只作资料，先核对现状，不重复已执行的操作。'+j.transfer+'\n')
         : '';
       const attachRecords=resolveAttachments(j.attachmentIds);
-      const attachNote=attachRecords.length&&j.client!=='codex'
-        ? '\n\n【用户附带图片】'+attachRecords.map(a=>a.path).join('\n')
-        : '';
+      const imageRecords=attachRecords.filter(a=>a.kind==='image');
+      const fileRecords=attachRecords.filter(a=>a.kind==='file');
+      const folderRecords=attachRecords.filter(a=>a.kind==='folder');
+      const attachSections=[];
+      if(imageRecords.length){
+        if(j.client!=='codex'){
+          attachSections.push('【用户附带图片】\n'+imageRecords.map(a=>a.path).join('\n'));
+        }else{
+          const namedImages=imageRecords.filter(a=>a.fromPath);
+          if(namedImages.length)attachSections.push('【用户附带图片路径】\n'+namedImages.map(a=>a.path).join('\n'));
+        }
+      }
+      if(fileRecords.length){
+        attachSections.push('【用户附带文件】\n'+fileRecords.map(a=>a.path).join('\n'));
+      }
+      if(folderRecords.length){
+        attachSections.push('【用户附带文件夹】\n'+folderRecords.map(a=>a.path).join('\n'));
+      }
+      const attachNote=attachSections.length?'\n\n'+attachSections.join('\n\n'):'';
       const handoffNote=j.handoffContext?'【上一步工具交接】请基于以下前序结果继续完成本步要求：\n'+j.handoffContext+'\n\n':'';
       input=context+role+transfer+handoffNote+hint+(j.briefing?briefInstruction:'')+j.text+attachNote;
       j.transfer='';j.handoffContext='';
@@ -642,7 +697,7 @@ export function queue(dirs,{env=process.env,launch=spawn,find=executable,notify=
         effort:effectiveEffort,
         bypassHookTrust:settings.labs.fastExec,
         fastExec:settings.labs.fastExec,
-        images:attachRecords.map(a=>a.path)
+        images:imageRecords.map(a=>a.path)
       }),{cwd:dir.root,env:envChild,
         detached:process.platform!=='win32',windowsHide:true,shell:false,stdio:['pipe','pipe','ignore']});
     }catch{

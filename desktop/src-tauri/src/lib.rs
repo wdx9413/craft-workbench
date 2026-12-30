@@ -38,6 +38,78 @@ fn entry_window_mode(window: tauri::WebviewWindow, mode: String) -> Result<(), S
 }
 
 #[tauri::command]
+async fn read_clipboard_paths(window: tauri::WebviewWindow) -> Result<Vec<String>, String> {
+    require_main(&window)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        #[cfg(target_os = "macos")]
+        {
+            const SCRIPT: &str = r#"
+ObjC.import("AppKit");
+const pb = $.NSPasteboard.generalPasteboard;
+const urls = pb.readObjectsForClassesOptions($([$.NSURL]), $({NSPasteboardURLReadingFileURLsOnlyKey: true}));
+const out = [];
+if (urls && urls.count) {
+  for (let i = 0; i < urls.count; i++) {
+    const p = ObjC.unwrap(urls.objectAtIndex(i).path);
+    if (p) out.push(p);
+  }
+}
+out.join("\0");
+"#;
+            let output = Command::new("osascript")
+                .args(["-l", "JavaScript", "-e", SCRIPT])
+                .stdin(Stdio::null())
+                .output()
+                .map_err(|error| error.to_string())?;
+            if !output.status.success() {
+                return Ok(Vec::new());
+            }
+            let raw = String::from_utf8_lossy(&output.stdout);
+            let trimmed = raw.trim_end_matches(['\r', '\n']);
+            if trimmed.is_empty() {
+                return Ok(Vec::new());
+            }
+            return Ok(trimmed
+                .split('\0')
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToOwned::to_owned)
+                .collect());
+        }
+        #[cfg(target_os = "windows")]
+        {
+            use std::os::windows::process::CommandExt;
+            let mut cmd = Command::new("powershell");
+            cmd.args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-STA",
+                "-Command",
+                "Add-Type -AssemblyName System.Windows.Forms; $l = [System.Windows.Forms.Clipboard]::GetFileDropList(); if ($l) { [Console]::Out.Write(($l -join [char]0)) }",
+            ]);
+            cmd.creation_flags(0x0800_0000);
+            let output = cmd.stdin(Stdio::null()).output().map_err(|error| error.to_string())?;
+            if !output.status.success() {
+                return Ok(Vec::new());
+            }
+            let raw = String::from_utf8_lossy(&output.stdout);
+            return Ok(raw
+                .split('\0')
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToOwned::to_owned)
+                .collect());
+        }
+        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+        {
+            Ok(Vec::new())
+        }
+    })
+    .await
+    .map_err(|_| "无法读取剪贴板路径".to_owned())?
+}
+
+#[tauri::command]
 async fn choose_project_folder(window: tauri::WebviewWindow) -> Result<Option<String>, String> {
     require_main(&window)?;
     tauri::async_runtime::spawn_blocking(move || {
@@ -529,13 +601,33 @@ pub fn run() {
             }
             let main_window = window.build()?;
             let win_handle = main_window.clone();
-            main_window.on_window_event(move |event| {
-                if let WindowEvent::CloseRequested { api, .. } = event {
+            main_window.on_window_event(move |event| match event {
+                WindowEvent::CloseRequested { api, .. } => {
                     // Closing the window hides Craft to the background so running
                     // AI tasks continue uninterrupted. Explicit Quit handles exit.
                     api.prevent_close();
                     let _ = win_handle.hide();
                 }
+                WindowEvent::DragDrop(drop_event) => match drop_event {
+                    tauri::DragDropEvent::Enter { .. } | tauri::DragDropEvent::Over { .. } => {
+                        let _ = win_handle.emit("craft-drag-hover", true);
+                    }
+                    tauri::DragDropEvent::Leave => {
+                        let _ = win_handle.emit("craft-drag-hover", false);
+                    }
+                    tauri::DragDropEvent::Drop { paths, .. } => {
+                        let _ = win_handle.emit("craft-drag-hover", false);
+                        let list: Vec<String> = paths
+                            .iter()
+                            .filter_map(|p| p.to_str().map(ToOwned::to_owned))
+                            .collect();
+                        if !list.is_empty() {
+                            let _ = win_handle.emit("craft-files-dropped", list);
+                        }
+                    }
+                    _ => {}
+                },
+                _ => {}
             });
             // System tray / macOS menu bar icon for quiet background visibility.
             if let Ok(open_item) = MenuItem::with_id(app, "open", "打开 Craft", true, None::<&str>) {
@@ -582,7 +674,7 @@ pub fn run() {
             let _ = app.global_shortcut().register(shortcut);
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![open_embedded_page, open_external_url, install_cli, open_managed_browser, notify, hide_main_window, window_minimize, window_toggle_maximize, window_toggle_fullscreen, window_close, window_start_dragging, confirm_app_exit, update_tray_status, workbench_request, workbench_startup_error, entry_window_mode, choose_project_folder, choose_reference_files, open_result_path])
+        .invoke_handler(tauri::generate_handler![open_embedded_page, open_external_url, install_cli, open_managed_browser, notify, hide_main_window, window_minimize, window_toggle_maximize, window_toggle_fullscreen, window_close, window_start_dragging, confirm_app_exit, update_tray_status, workbench_request, workbench_startup_error, entry_window_mode, read_clipboard_paths, choose_project_folder, choose_reference_files, open_result_path])
         .build(tauri::generate_context!())
         .expect("error while building Craft Workbench")
         .run(|app, event| {

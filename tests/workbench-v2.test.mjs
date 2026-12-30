@@ -857,3 +857,47 @@ test('quotaWindowExpired detects past reset timestamps and refreshQuota pushes l
   assert.ok(updates.some(u=>u.client==='agy'&&u.quotaRefreshing===false));
   assert.ok(updates.some(u=>u.client==='agy'&&u.quota?.windows?.some(w=>w.window==='5h'&&w.remainingPercent===96)));
 });
+
+test('file and folder path attachments resolve real paths, display kind, and pass full paths to Codex and other clients',t=>{
+  const root=makeDir(t);
+  const proj=join(root,'workspace');mkdirSync(proj);
+  const subFolder=join(root,'docs-dir');mkdirSync(subFolder);
+  const xlsxFile=join(root,'报表-2026.xlsx');writeFileSync(xlsxFile,'dummy');
+  const pngFile=join(root,'preview.png');writeFileSync(pngFile,Buffer.from('89504e470d0a1a0a','hex'));
+  const {calls,launch}=mockRunner();
+  const q=queue([proj],{env:{},find:n=>n,launch});
+  t.after(()=>q.close());
+
+  const fRec=q.saveAttachment({path:xlsxFile});
+  assert.equal(fRec.kind,'file');
+  assert.equal(fRec.path,xlsxFile);
+  assert.equal(fRec.name,'报表-2026.xlsx');
+
+  const dRec=q.saveAttachment({path:`"${subFolder}"`});
+  assert.equal(dRec.kind,'folder');
+  assert.equal(dRec.path,subFolder);
+
+  const iRec=q.saveAttachment({path:'file://'+pngFile});
+  assert.equal(iRec.kind,'image');
+  assert.equal(iRec.path,pngFile);
+  assert.equal(iRec.fromPath,true);
+
+  assert.throws(()=>q.saveAttachment({path:join(root,'does-not-exist.txt')}),/找不到/);
+
+  q.apply({
+    id:randomUUID(),action:'submit',project:0,client:'codex',kind:'research',
+    text:'帮我分析一下这些资料',attachmentIds:[fRec.id,dRec.id,iRec.id]
+  });
+  const call=calls.at(-1);
+  // Codex only receives actual image paths via -i, never non-image files/folders.
+  assert.ok(call.args.includes('-i'));
+  assert.ok(call.args.includes(pngFile));
+  assert.ok(!call.args.includes(xlsxFile));
+  assert.ok(!call.args.includes(subFolder));
+  // Prompt carries full paths for files, folders, and named image files.
+  const sent=call.child.lines.join('');
+  assert.match(sent,new RegExp('【用户附带文件】\\n'+xlsxFile.replace(/[.*+?^${}()|[\]\\]/g,'\\$&')));
+  assert.match(sent,new RegExp('【用户附带文件夹】\\n'+subFolder.replace(/[.*+?^${}()|[\]\\]/g,'\\$&')));
+  assert.match(sent,new RegExp('【用户附带图片路径】\\n'+pngFile.replace(/[.*+?^${}()|[\]\\]/g,'\\$&')));
+  call.child.finish('分析完成');
+});
