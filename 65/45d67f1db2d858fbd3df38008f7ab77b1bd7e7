@@ -1,0 +1,37 @@
+desk/desk.css
+  s_84ec1d57822c51::t_0165bbb6ca4bc6 43,45,47,49-82
+desktop/src-tauri/src/lib.rs
+  s_84ec1d57822c51::t_9da3c6e5193a13 367-395,417,419,421,513-514,531,537,575
+tests/workbench-v2.test.mjs
+  s_84ec1d57822c51::t_14451aef1e789b 24-25,705-770
+scripts/desk.mjs
+  s_84ec1d57822c51::t_ac8d9f293a3235 3,15,18,190-214,218,224-294,303,378,560-564,626,629-650,763,817,829,840,850,874-886,889-894,979-982,984-986,1002,1054,1072,1084,1088,1104,1120-1121
+desk/desk.js
+  s_84ec1d57822c51::t_f1fc31d8724024 27,363,377-378,383-396,400,402,404,408,411-412,527,530,722-738,942-949,1029-1034,1036,1187,1191-1195,1251,1311,1972,2069-2096
+desk/index.html
+  s_84ec1d57822c51::t_26b128ece87791 7,28-30,35-40,54-59,68,77,79,165,172
+scripts/config.mjs
+  s_84ec1d57822c51::t_2490efce85144d 1-74
+desktop/scripts/prepare-sidecar.mjs
+  s_84ec1d57822c51::t_cab1a4a5d4ccba 24
+desk/work.js
+  s_84ec1d57822c51::t_847fa5de73fd42 104,108-110,115-119
+scripts/ledger.mjs
+  s_84ec1d57822c51::t_31eadb57e85bd4 72-73
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.10",
+  "base_commit_sha": "6545d67f1db2d858fbd3df38008f7ab77b1bd7e7",
+  "prompts": {},
+  "sessions": {
+    "s_84ec1d57822c51": {
+      "agent_id": {
+        "tool": "antigravity",
+        "id": "e8b20316-44e7-4c4f-af3a-2619bce43605",
+        "model": "gemini-4-neon-high"
+      },
+      "human_author": "weidongxuan <weidongxuan@didiglobal.com>"
+    }
+  }
+}
