@@ -18,7 +18,7 @@ export function sanitizeTraceValue(value,depth=0){
   if(typeof value==='object'){
     const out={};
     for(const [k,v] of Object.entries(value).slice(0,24)){
-      if(/token|secret|password|authorization|cookie|key/i.test(k)&&typeof v==='string'){
+      if(/(?:api[_-]?key|secret[_-]?key|access[_-]?key|private[_-]?key|token|secret|password|passwd|authorization|cookie)/i.test(k)&&typeof v==='string'){
         out[k]='[REDACTED]';
       }else{
         out[k]=sanitizeTraceValue(v,depth+1);

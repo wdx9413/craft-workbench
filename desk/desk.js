@@ -707,29 +707,31 @@ function renderClarify(){
       return pill;
     };
 
+    const bodyScroll=element('div',null,'clarify-scroll');
     if(matched.length){
-      if(discovered.length||unresolved.length)card.append(element('div','已在档案中','clarify-section-label'));
+      if(discovered.length||unresolved.length)bodyScroll.append(element('div','已在档案中','clarify-section-label'));
       const row=element('div',null,'pill-row');
       for(const item of matched)row.append(makeTogglePill(item));
-      card.append(row);
+      bodyScroll.append(row);
     }
     if(discovered.length){
-      card.append(element('div','为你找到的新目录（确认后记入档案）','clarify-section-label'));
+      bodyScroll.append(element('div','为你找到的新目录（确认后记入档案）','clarify-section-label'));
       const row=element('div',null,'pill-row');
       for(const item of discovered)row.append(makeTogglePill(item));
-      card.append(row);
+      bodyScroll.append(row);
     }
     if(!hasFound&&fallback.length){
       const row=element('div',null,'pill-row');
       for(const item of fallback)row.append(makeTogglePill(item));
-      card.append(row);
+      bodyScroll.append(row);
     }
     if(unresolved.length){
-      card.append(element('div','暂未找到以下目录（可补充具体目录或父级主目录）','clarify-section-label'));
+      bodyScroll.append(element('div','暂未找到以下目录（可补充具体目录或父级主目录）','clarify-section-label'));
       const uRow=element('div',null,'unresolved-row');
       for(const tokenName of unresolved)uRow.append(element('span',tokenName,'unresolved-chip'));
-      card.append(uRow);
+      bodyScroll.append(uRow);
     }
+    card.append(bodyScroll);
 
     if(unresolved.length||!hasFound){
       const pathRow=element('div',null,'clarify-path-row');
@@ -753,11 +755,13 @@ function renderClarify(){
         if(busy)return;
         try{
           busy=true;sync();
-          // Persist newly discovered folders (and learned aliases) into Craft Notes.
+          // Persist newly discovered folders (and learned aliases) directly via request()
+          // (avoiding act()'s busy re-entrancy guard while busy=true).
+          let latestSnap=null;
           for(const item of chosenItems){
             if(item.source==='discovered'){
               const learnedAliases=(item.matchedBy||[]).filter(q=>q&&!q.endsWith('*')&&!q.includes('/')&&!q.includes('\\'));
-              await act({
+              latestSnap=await request({
                 action:'notes',id:crypto.randomUUID(),op:'upsert',
                 note:{
                   kind:'folder',name:item.name,target:item.path,
@@ -767,6 +771,7 @@ function renderClarify(){
               });
             }
           }
+          if(latestSnap)render(latestSnap);
           const primary=chosenItems[0];
           const extraDirs=chosenItems.slice(1).map(x=>x.path);
           const idx=await ensureWorkspaceForPath(primary.path,primary.description);
@@ -1444,7 +1449,7 @@ async function refreshSystemPermissions(){
 
 async function openSystemPermission(key,restartRequired){
   if(!invoke)return;
-  trackUi('permission_open',{key});
+  trackUi('permission_open',{permissionId:key});
   try{
     await invoke('open_system_permission',{key});
     showToast(restartRequired?'已打开系统设置，开启后请重启 Craft 生效':'已打开系统设置，开启后切回 Craft 自动更新');
@@ -1470,7 +1475,10 @@ function renderSystemPermissions(){
       const actions=element('div',null,'perm-banner-actions');
       actions.append(
         button('去开启',()=>openSystemPermission('full_disk_access',true),'btn-primary'),
-        button('查看全部',()=>openSettingsModal('tools'),'btn-soft'),
+        button('查看全部',()=>{
+          openSettingsModal('tools');
+          requestAnimationFrame(()=>el('systemPermSection')?.scrollIntoView({behavior:'smooth',block:'start'}));
+        },'btn-soft'),
         button('暂不提示',()=>{permBannerDismissed=true;banner.hidden=true;},'btn-ghost')
       );
       banner.append(copy,actions);
@@ -2401,7 +2409,10 @@ async function act(body){
       if(selected)selected=createdJob?.task||body.id;
       else if(createdJob){
         const proj=projects[createdJob.project];
-        const where=proj&&!proj.inbox?`在「${proj.name}」中`:'';
+        const extraCount=createdJob.extraDirs?.length||0;
+        const where=proj&&!proj.inbox
+          ?(extraCount?`在「${proj.name}」等 ${extraCount+1} 个目录中`:`在「${proj.name}」中`)
+          :'';
         showToast(`已交给 ${names[createdJob.client]||'AI'} ${where}处理`);
       }
       resetDraft();

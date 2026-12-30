@@ -21,8 +21,10 @@ export function openLedger(root) {
   const lock=new DatabaseSync(join(root,'owner.sqlite'));
   let db;
   try {
+    lock.exec('PRAGMA busy_timeout = 3000');
     lock.exec('BEGIN EXCLUSIVE');
     db=new DatabaseSync(join(root,'tasks.sqlite'));
+    db.exec('PRAGMA busy_timeout = 3000');
     db.exec('CREATE TABLE IF NOT EXISTS turns (id TEXT PRIMARY KEY, data TEXT NOT NULL)');
     const write=db.prepare('INSERT INTO turns VALUES (?,?) ON CONFLICT(id) DO UPDATE SET data=excluded.data');
     db.exec('CREATE TABLE IF NOT EXISTS guidance (scope TEXT PRIMARY KEY, data TEXT NOT NULL)');

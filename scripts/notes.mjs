@@ -9,11 +9,13 @@ export const NOTE_STATUSES=['observed','confirmed','revoked'];
 export const FOLDER_ROLES=['project','root'];
 // Only skip OS internals, package caches, and build artifacts during home scanning
 // (never artificially block user directories like Desktop, Downloads, or Documents).
-const SKIP_HOME_ROOTS=new Set(['library','applications']);
+const SKIP_HOME_ROOTS=new Set(['library','applications','movies','music','pictures']);
+const SKIP_PACKAGE_EXT=/\.(?:app|bundle|framework|photoslibrary|musiclibrary|tvlibrary|localized|xcodeproj|xcworkspace|playground|dmg|sparsebundle)$/i;
 const SKIP_SCAN_DIRS=new Set([
   'node_modules','.git','.worktrees','worktrees','dist','build','target',
   'coverage','.pnpm-store','.next','.nuxt','.venv','venv','__pycache__',
-  'vendor','.archify','.scratch','.super-code','.idea','.vscode'
+  'vendor','.archify','.scratch','.super-code','.idea','.vscode',
+  'cloudstorage','parallels','virtualbox vms'
 ]);
 const COMPOUND_STOPWORDS=new Set([
   'ai-native','read-only','write-only','end-to-end','real-time','non-blocking',
@@ -539,7 +541,7 @@ function scanSafeLocalRepos({
         path:real,
         repoId,
         repoName,
-        description:summarizeFolderDescription(real,{exists,readFile}),
+        description:'',
         aliases:base.startsWith('.')&&repoName?[base,repoName]:[]
       });
       return true;
@@ -558,7 +560,7 @@ function scanSafeLocalRepos({
         if(!entry.isDirectory())continue;
         const name=entry.name;
         const lower=name.toLowerCase();
-        if(name.startsWith('.')||SKIP_SCAN_DIRS.has(lower))continue;
+        if(name.startsWith('.')||SKIP_SCAN_DIRS.has(lower)||SKIP_PACKAGE_EXT.test(name))continue;
         const full=join(cur,name);
         if(inspectRepo(full))continue;
         const beforeCount=found.length;
@@ -615,34 +617,45 @@ function scanSafeLocalRepos({
     scanRoot(item.dir,item.depth,item.allowNonGit);
   }
 
-  // Tier 2: Bounded depth-4 scan across $HOME (including Desktop/Downloads/Documents/etc.,
-  // skipping only OS internals like Library/Applications, caches, and build artifacts;
-  // checks level-1 hidden dot-dirs like ~/.agents for .git without recursing into dot-dir caches).
+  // Tier 2a: Always check level-1 hidden dot-git repos directly under $HOME (e.g. ~/.agents -> my-agents) — instant (~1ms).
   if(resolvedHome&&exists(resolvedHome)){
-    const walkHome=(cur,depth)=>{
-      if(visited>=MAX_SCAN_DIRS||depth>4)return;
-      visited++;
-      let entries=[];
-      try{entries=readdir(cur,{withFileTypes:true});}catch{return;}
-      for(const entry of entries){
-        if(visited>=MAX_SCAN_DIRS)return;
-        if(!entry.isDirectory())continue;
-        const name=entry.name;
-        const lower=name.toLowerCase();
-        if(SKIP_SCAN_DIRS.has(lower))continue;
-        if(depth===1&&SKIP_HOME_ROOTS.has(lower))continue;
-        const full=join(cur,name);
-        if(name.startsWith('.')){
-          if(depth===1)inspectRepo(full);
-          continue;
-        }
-        if(inspectRepo(full))continue;
-        if(depth<4)walkHome(full,depth+1);
-      }
-    };
-    walkHome(resolvedHome,1);
+    let topEntries=[];
+    try{topEntries=readdir(resolvedHome,{withFileTypes:true});}catch{topEntries=[];}
+    for(const entry of topEntries){
+      if(!entry.isDirectory())continue;
+      if(entry.name.startsWith('.'))inspectRepo(join(resolvedHome,entry.name));
+    }
   }
-  return found;
+
+  return {
+    tier1:found,
+    scanHomeFull(){
+      if(!resolvedHome||!exists(resolvedHome))return found;
+      const walkHome=(cur,depth)=>{
+        if(visited>=MAX_SCAN_DIRS||depth>4)return;
+        visited++;
+        let entries=[];
+        try{entries=readdir(cur,{withFileTypes:true});}catch{return;}
+        for(const entry of entries){
+          if(visited>=MAX_SCAN_DIRS)return;
+          if(!entry.isDirectory())continue;
+          const name=entry.name;
+          const lower=name.toLowerCase();
+          if(SKIP_SCAN_DIRS.has(lower)||SKIP_PACKAGE_EXT.test(name))continue;
+          if(depth===1&&SKIP_HOME_ROOTS.has(lower))continue;
+          const full=join(cur,name);
+          if(name.startsWith('.')){
+            if(depth===1)inspectRepo(full);
+            continue;
+          }
+          if(inspectRepo(full))continue;
+          if(depth<4)walkHome(full,depth+1);
+        }
+      };
+      walkHome(resolvedHome,1);
+      return found;
+    }
+  };
 }
 
 export function resolveFoldersForPrompt({
@@ -772,31 +785,41 @@ export function resolveFoldersForPrompt({
       }catch{ /* path does not exist -> remains unresolved */ }
     }
 
-    const scanned=scanSafeLocalRepos({notes,env,home:resolvedHome,exists,readdir,readFile,realpath,stat,lstat});
-    for(const cand of scanned){
-      const key=cand.path.toLowerCase();
-      if(archiveByPath.has(key))continue;
-      if(cand.repoId&&archiveByRepo.has(cand.repoId))continue;
-      for(const q of pendingQueries){
-        if(q.kind==='path')continue;
-        if(matchesQuery(cand,q)){
-          const item=discoveredMap.get(key)||{
-            id:cand.id,
-            name:cand.name,
-            path:cand.path,
-            description:cand.description,
-            repoId:cand.repoId,
-            repoName:cand.repoName,
-            aliases:cand.aliases,
-            role:'project',
-            source:'discovered',
-            matchedBy:[]
-          };
-          if(!item.matchedBy.includes(q.raw))item.matchedBy.push(q.raw);
-          discoveredMap.set(key,item);
-          satisfiedQueries.add(q);
+    const scanner=scanSafeLocalRepos({notes,env,home:resolvedHome,exists,readdir,readFile,realpath,stat,lstat});
+    const collectMatches=list=>{
+      for(const cand of list){
+        const key=cand.path.toLowerCase();
+        if(archiveByPath.has(key))continue;
+        if(cand.repoId&&archiveByRepo.has(cand.repoId))continue;
+        for(const q of pendingQueries){
+          if(q.kind==='path')continue;
+          if(matchesQuery(cand,q)){
+            const item=discoveredMap.get(key)||{
+              id:cand.id,
+              name:cand.name,
+              path:cand.path,
+              description:cand.description||summarizeFolderDescription(cand.path,{exists,readFile}),
+              repoId:cand.repoId,
+              repoName:cand.repoName,
+              aliases:cand.aliases,
+              role:'project',
+              source:'discovered',
+              matchedBy:[]
+            };
+            if(!item.matchedBy.includes(q.raw))item.matchedBy.push(q.raw);
+            discoveredMap.set(key,item);
+            satisfiedQueries.add(q);
+          }
         }
       }
+    };
+    // Fast Tier 1 first (archive neighborhoods + registered roots + ~/.agents).
+    collectMatches(scanner.tier1);
+    // Only walk full depth-4 $HOME if any strict/word query is still unsatisfied!
+    const stillUnsatisfied=pendingQueries.some(q=>q.kind!=='path'&&q.kind!=='wildcard'&&!satisfiedQueries.has(q))
+      ||pendingQueries.some(q=>q.kind==='wildcard'&&![...matchedMap.values(),...discoveredMap.values()].some(e=>e.matchedBy.includes(q.raw)));
+    if(stillUnsatisfied){
+      collectMatches(scanner.scanHomeFull());
     }
   }
 
