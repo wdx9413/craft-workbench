@@ -1168,6 +1168,14 @@ function showChecks(j,article,brief){
   article.querySelector('.deliverables').before(area);
 }
 
+function scrollThreadToBottom(){
+  const thread=el('historyThread');
+  if(!thread||thread.dataset.pinBottom!=='1')return;
+  requestAnimationFrame(()=>{
+    if(thread.dataset.pinBottom==='1')thread.scrollTop=thread.scrollHeight;
+  });
+}
+
 function updateOutput(j,node){
   const version=String(rev);
   node.dataset.version=version;
@@ -1177,6 +1185,7 @@ function updateOutput(j,node){
     const value=[j.reason,text,j.clipped?'内容已截断，请在原工具中查看全文。':''].filter(Boolean).join('\n');
     if(!value&&j.restored){
       node.textContent='上次对话正文未保存在工作台。'+(needsReply(j)&&j.resumable?'可以直接追问继续。':'');
+      scrollThreadToBottom();
       return;
     }
     if(summary&&!active(j)){renderBrief(node,j,text,brief);sync();}
@@ -1189,6 +1198,7 @@ function updateOutput(j,node){
     if(!active(j)&&!['choice','blocked','unchecked'].includes(j.outcome)&&text){
       resultLinks(j,node.parentElement.querySelector('.deliverables'),text,16,brief);
     }
+    scrollThreadToBottom();
   }).catch(()=>{if(node.dataset.version===version)node.textContent='读取失败，请重新打开。';});
 }
 
@@ -1198,7 +1208,13 @@ function drawThread(reset=false){
   const group=current();
   const titleEl=el('historyDetailTitle');
   const subEl=el('historyDetailSub');
-  if(reset||!group)thread.replaceChildren();
+  if(reset){
+    thread.dataset.pinBottom='1';
+    thread.replaceChildren();
+  }else if(!group){
+    thread.dataset.pinBottom='';
+    thread.replaceChildren();
+  }
   if(!group){
     if(titleEl)titleEl.textContent='历史对话';
     if(subEl)subEl.textContent=groups.length?'点击左侧任意一条记录查看完整内容并继续对话':'暂无历史对话记录';
@@ -1298,7 +1314,12 @@ function drawThread(reset=false){
     }else if(active(j))updateOutput(j,row.querySelector('.answer'));
   }
   for(const node of rows.values())node.remove();
-  thread.scrollTop=reset?thread.scrollHeight:scroll;
+  if(reset){
+    thread.scrollTop=thread.scrollHeight;
+    scrollThreadToBottom();
+  }else{
+    thread.scrollTop=scroll;
+  }
   syncHistoryComposer();
 }
 
@@ -1311,9 +1332,9 @@ function openHistoryModal(focusId=''){
     selected=groups[0].id;
   }
   handoffTarget=null;
+  if(!el('historyModal').open)el('historyModal').showModal();
   renderHistoryModal();
   drawThread(true);
-  if(!el('historyModal').open)el('historyModal').showModal();
   sync();
   requestAnimationFrame(()=>{
     if(focusId&&el('historyPrompt')&&!el('historyComposer').hidden)el('historyPrompt').focus();
@@ -2671,6 +2692,12 @@ el('historyModal').addEventListener('close',()=>{
   sync();
 });
 if(el('historyManageBtn'))el('historyManageBtn').onclick=()=>el('manage').onclick();
+if(el('historyThread')){
+  const releasePin=()=>{el('historyThread').dataset.pinBottom='';};
+  el('historyThread').addEventListener('wheel',releasePin,{passive:true});
+  el('historyThread').addEventListener('pointerdown',releasePin,{passive:true});
+  el('historyThread').addEventListener('touchstart',releasePin,{passive:true});
+}
 if(el('historyToolSelect')){
   el('historyToolSelect').onchange=e=>{
     const prev=current()?.last;
