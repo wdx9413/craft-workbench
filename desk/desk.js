@@ -378,6 +378,9 @@ function showHomeState(){
     if(row.kind==='result'){
       return buildHomeResultCard(group);
     }
+    if(row.kind==='decision'&&!multiple&&['blocked','choice','unchecked'].includes(group.last.outcome)){
+      return buildHomeResultCard(group,{isDecision:true});
+    }
     const entry=button('',()=>{
       if(multiple)openHistoryModal();
       else openUpdate(group);
@@ -388,6 +391,90 @@ function showHomeState(){
     entry.append(icon,element('strong',statusLabel(row)),element('span',title));
     return entry;
   }));
+}
+
+function isInboxOrWriteBlocked(job,brief,text=''){
+  if(projects[job.project]?.inbox)return true;
+  const hay=[brief?.headline||'',brief?.next||'',text.slice(-500)].join('\n');
+  return /收件箱|只读|写入权限|文件写入|无写权限|可执行任务|绑定.*目录/.test(hay);
+}
+
+function isOsPermissionBlocked(brief,text=''){
+  const hay=[brief?.headline||'',brief?.next||'',text.slice(-500)].join('\n');
+  return /完全磁盘|辅助功能|屏幕录制|系统设置|TCC|Operation not permitted|EPERM/i.test(hay);
+}
+
+async function openBindFoldersForBlocked(group,brief){
+  if(busy)return;
+  const job=group.last;
+  const seedPrompt=brief?.next&&/「([^」]{4,120})」/.exec(brief.next)?.[1]
+    ? /「([^」]{4,120})」/.exec(brief.next)[1]
+    : (group.title||'继续实施刚才的优化任务');
+  if(el('historyModal')?.open)el('historyModal').close();
+  selected='';
+  prompt.value=seedPrompt;
+  resizePrompt();
+  let matched=[],discovered=[],unresolved=[];
+  try{
+    const res=await request({action:'resolveFolders',text:`${group.title} ${brief?.next||''}`});
+    matched=res.matched||[];
+    discovered=res.discovered||[];
+    unresolved=res.unresolved||[];
+  }catch{ /* fall back to archived folders below */ }
+  const archivedFolders=notes
+    .filter(n=>n.kind==='folder'&&n.role!=='root'&&!n.missing)
+    .map(n=>({name:n.name,path:n.target,description:n.description||'',repoName:n.repoName||'',source:'archive'}));
+  if(!matched.length&&!discovered.length){
+    matched=archivedFolders.slice(0,12);
+  }else{
+    for(const af of archivedFolders){
+      const k=af.path.toLowerCase();
+      if(!matched.some(m=>m.path.toLowerCase()===k)&&!discovered.some(d=>d.path.toLowerCase()===k)){
+        matched.push(af);
+      }
+    }
+  }
+  const selectedPaths=new Set([...matched,...discovered].map(item=>item.path.toLowerCase()));
+  pendingClarify={type:'folder',text:seedPrompt,matched,discovered,unresolved,fallback:[],selectedPaths};
+  renderClarify();
+  sync();
+}
+
+function buildOutcomeActionButtons(group,job,text,brief,{inModal=false}={}){
+  const bar=element('div',null,'unblock-actions');
+  if(job.outcome==='blocked'){
+    if(isInboxOrWriteBlocked(job,brief,text)){
+      bar.append(button('绑定目录并授权执行',()=>openBindFoldersForBlocked(group,brief),'btn-primary'));
+    }
+    if(invoke&&isOsPermissionBlocked(brief,text)){
+      bar.append(button('打开系统权限设置',()=>openSystemPermission('full_disk_access',true),'btn-primary'));
+    }
+    if(!inModal){
+      bar.append(button('打开对话回复',()=>openHistoryModal(group.id),'btn-soft'));
+    }else if(job.resumable){
+      bar.append(button('直接回复补充',()=>el('historyPrompt')?.focus(),'btn-soft'));
+    }
+  }else if(job.outcome==='choice'){
+    if(job.resumable){
+      bar.append(button('按推荐方案继续',async()=>{
+        if(busy)return;
+        const dir=projects[job.project];
+        const nextPerm=dir&&!dir.inbox?'ask':'read';
+        selected=group.id;lastViewedWorkId=group.id;
+        await dispatchSubmit({
+          text:'按推荐方案继续执行',
+          project:job.project,permission:nextPerm,client:job.client,
+          bound:job.id,extraDirs:job.extraDirs||[]
+        });
+        openHistoryModal(group.id);
+      },'btn-primary'));
+    }
+    bar.append(button('输入我的决定',()=>{
+      if(!inModal)openHistoryModal(group.id);
+      else el('historyPrompt')?.focus();
+    },'btn-soft'));
+  }
+  return bar;
 }
 
 function buildPreviewExcerpt(raw,maxChars=340,maxLines=6){
@@ -416,15 +503,15 @@ function buildPreviewExcerpt(raw,maxChars=340,maxLines=6){
   return {excerpt,truncated:truncated||lines.length>kept.length};
 }
 
-function buildHomeResultCard(group){
+function buildHomeResultCard(group,{isDecision=false}={}){
   const job=group.last;
   const key=statusKey(job);
-  const card=element('section',null,'home-result-card '+job.state);
+  const card=element('section',null,'home-result-card '+job.state+(isDecision?' decision-card':''));
   const head=element('div',null,'home-result-head');
   const meta=element('div',null,'home-result-meta');
-  const projName=projects[job.project]?.inbox?'':projects[job.project]?.name;
-  const folderSummary=projName&&(job.extraDirs?.length)?`${projName} +${job.extraDirs.length} 目录`:projName;
-  const badgeText={review:'已完成',revise:'待调整',failed:'未完成'}[job.state]||labels[key]||'已回复';
+  const projName=projects[job.project]?.inbox?'收件箱（只读）':projects[job.project]?.name;
+  const folderSummary=projName&&!projects[job.project]?.inbox&&(job.extraDirs?.length)?`${projName} +${job.extraDirs.length} 目录`:projName;
+  const badgeText=isDecision?(labels[key]||'需要处理'):({review:'已完成',revise:'待调整',failed:'未完成'}[job.state]||labels[key]||'已回复');
   meta.append(
     element('i',null,'dot '+key),
     element('strong',badgeText,'home-result-badge'),
@@ -474,11 +561,16 @@ function buildHomeResultCard(group){
       resultLinks(job,links,text,3,brief);
     }
     foot.replaceChildren();
-    if(hasMore){
-      foot.append(button('展开完整回复 →',()=>openUpdate(group),'home-result-more'));
-    }
-    if(job.resumable){
-      foot.append(button('继续追问',()=>openHistoryModal(job.task||job.id),'btn-ghost home-result-reply'));
+    if(isDecision){
+      const actionBar=buildOutcomeActionButtons(group,job,text||'',brief,{inModal:false});
+      if(actionBar.children.length)foot.append(actionBar);
+    }else{
+      if(hasMore){
+        foot.append(button('展开完整回复 →',()=>openUpdate(group),'home-result-more'));
+      }
+      if(job.resumable){
+        foot.append(button('继续追问',()=>openHistoryModal(job.task||job.id),'btn-ghost home-result-reply'));
+      }
     }
   }).catch(()=>{
     if(body.isConnected)body.textContent=job.reason||'点击右上角「查看完整对话」查看结果。';
@@ -1245,6 +1337,22 @@ function updateOutput(j,node){
       else renderMarkdown(node,value);
     }
     showChecks(j,node.parentElement,brief);
+    const article=node.parentElement;
+    article.querySelector('.unblock-panel')?.remove();
+    const curGroup=current();
+    if(curGroup&&curGroup.last.id===j.id&&!j.superseded&&['blocked','choice'].includes(j.outcome)){
+      const panel=element('section',null,'unblock-panel');
+      const heading=j.outcome==='blocked'?'当前遇到阻碍，可一键处理':'需要你的决定';
+      panel.append(element('strong',heading));
+      if(brief?.headline)panel.append(element('p',brief.headline,'unblock-desc'));
+      if(brief?.next)panel.append(element('p','建议下一步：'+brief.next,'unblock-next'));
+      else if(brief?.suggestion)panel.append(element('p','推荐方案：'+brief.suggestion,'unblock-next'));
+      const bar=buildOutcomeActionButtons(curGroup,j,text||'',brief,{inModal:true});
+      if(bar.children.length){
+        panel.append(bar);
+        article.querySelector('.deliverables').after(panel);
+      }
+    }
     if(!active(j)&&!['choice','blocked','unchecked'].includes(j.outcome)&&text){
       resultLinks(j,node.parentElement.querySelector('.deliverables'),text,16,brief);
     }
@@ -1701,27 +1809,35 @@ async function openSystemPermission(key,restartRequired){
 function renderSystemPermissions(){
   const banner=el('permBanner');
   const section=el('systemPermSection');
-  const fda=systemPerms?.items?.find(i=>i.id==='full_disk_access');
   if(banner){
-    const showBanner=!!(systemPerms?.supported&&fda&&fda.granted===false&&!permBannerDismissed);
+    const missingItems=(systemPerms?.items||[]).filter(i=>i.granted===false);
+    const missingCore=missingItems.filter(i=>i.level==='required'||i.level==='recommended');
+    const showBanner=!!(systemPerms?.supported&&missingCore.length>0&&!permBannerDismissed);
     banner.hidden=!showBanner;
     banner.replaceChildren();
     if(showBanner){
+      const top=element('div',null,'perm-banner-top');
       const copy=element('div',null,'perm-banner-copy');
       copy.append(
-        element('strong','建议开启 macOS「完全磁盘访问权限」'),
-        element('span','开启后可自动发现本机目录并免去反复弹窗确认读取。')
+        element('strong',`建议一次开启以下 ${missingItems.length} 项系统权限`),
+        element('span','一次授权后可免去反复弹窗、自动发现本机目录并正常接收后台完成通知。')
       );
       const actions=element('div',null,'perm-banner-actions');
       actions.append(
-        button('去开启',()=>openSystemPermission('full_disk_access',true),'btn-primary'),
-        button('查看全部',()=>{
-          openSettingsModal('tools');
-          requestAnimationFrame(()=>el('systemPermSection')?.scrollIntoView({behavior:'smooth',block:'start'}));
-        },'btn-soft'),
+        button('重新检测',()=>refreshSystemPermissions(),'btn-soft'),
         button('暂不提示',()=>{permBannerDismissed=true;banner.hidden=true;},'btn-ghost')
       );
-      banner.append(copy,actions);
+      top.append(copy,actions);
+      banner.append(top);
+      const list=element('div',null,'perm-banner-list');
+      for(const item of missingItems){
+        const row=element('div',null,'perm-banner-item');
+        const info=element('div',null,'perm-banner-item-info');
+        info.append(element('strong',item.name),element('span',item.description));
+        row.append(info,button('去开启',()=>openSystemPermission(item.id,item.restartRequired),item.level==='required'?'btn-primary':'btn-soft'));
+        list.append(row);
+      }
+      banner.append(list);
     }
   }
   if(!section)return;

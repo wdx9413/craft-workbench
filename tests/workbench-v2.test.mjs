@@ -1168,8 +1168,14 @@ test('desk UI removes analyze-vs-execute confirmation gates, uses split-pane his
   assert.match(js,/open_system_permission/);
   assert.match(js,/syncHistoryComposer/);
   assert.match(js,/buildHomeResultCard/);
+  assert.match(js,/openBindFoldersForBlocked/);
+  assert.match(js,/buildOutcomeActionButtons/);
   assert.match(js,/copy-icon-btn/);
   assert.match(js,/history-archive-btn/);
+  assert.match(css,/\.unblock-panel\{/);
+  assert.match(css,/\.perm-banner-list\{/);
+  assert.equal(needsFolderIntent('把相关的 ainative 的流程都进化优化下吧'),true);
+  assert.equal(writeIntent('把相关的 ainative 的流程都进化优化下吧'),true);
   assert.match(css,/\.search-box\.history-search\{[^}]*flex:0 0 auto/);
   assert.match(css,/dialog\.wide-modal\.history-modal\{/);
   assert.match(css,/\.home-result-card\{/);

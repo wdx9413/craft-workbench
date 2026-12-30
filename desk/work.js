@@ -59,8 +59,8 @@ export function category(text){
 }
 
 const READ_ONLY_GUARD=/^(?:只(?:分析|查看|看看|检查|解释|读)|不要(?:改|修改|写|删|动)|别(?:改|修改|删|动)|为什么|解释一下|润色|翻译|总结这段|帮我(?:理解|分析|对比|比较|评估|起草|润色))/u;
-const WRITE_ACTION=/(?:修改|改一下|改成|删掉|删除|移除|重构|实现|开发|新增|补上|修复|修一下|解决这个\s*bug|创建(?:文件|目录|组件|页面)?|生成(?:代码|文件|脚本)|写一个(?:脚本|函数|组件|测试)|运行(?:测试|单测|构建|脚本)|跑一下(?:测试|单测)|编译|打包|构建|安装依赖|升级依赖|提交代码|(?:\b(?:fix|edit|refactor|implement|delete|remove|build|patch|rename)\b))/iu;
-const FOLDER_CUE=/(?:文件夹|目录|项目|仓库|代码|脚本|单测|测试|构建|编译|打包|重构|提交|分支|git|repo|workspace|bug|报错|接口|页面|组件|模块|文件里|文件内)/iu;
+const WRITE_ACTION=/(?:修改|改一下|改成|删掉|删除|移除|重构|实现|开发|新增|补上|修复|修一下|解决这个\s*bug|进化|优化|迭代|升级|改造|实施|落地|完善|打通|串联|创建(?:文件|目录|组件|页面)?|生成(?:代码|文件|脚本)|写一个(?:脚本|函数|组件|测试)|运行(?:测试|单测|构建|脚本)|跑一下(?:测试|单测)|编译|打包|构建|安装依赖|升级依赖|提交代码|(?:\b(?:fix|edit|refactor|implement|delete|remove|build|patch|rename)\b))/iu;
+const FOLDER_CUE=/(?:文件夹|目录|项目|仓库|代码|脚本|单测|测试|构建|编译|打包|重构|提交|分支|流程|体系|插件|自循环|跨仓|工作台|技能|skill|git|repo|workspace|bug|报错|接口|页面|组件|模块|文件里|文件内)/iu;
 
 export function writeIntent(text){
   const q=String(text||'').trim();

@@ -71,8 +71,11 @@ export function openLedger(root) {
           writeProfile.run(scope(dir),JSON.stringify(value));
         });
       },
-      save({id,root,client,kind,session,state,parent,task,created,decisions,feedback,archived,ended,device,inode,lock,nickname,pinned,deferUntil,signals,load,renewed,checkOf,outcome,filed,hasFiles,gitHead},profile) {
+      save({id,root,client,kind,session,state,parent,task,created,decisions,feedback,archived,ended,device,inode,lock,nickname,pinned,deferUntil,signals,load,renewed,checkOf,outcome,filed,hasFiles,gitHead,extraDirs},profile) {
         const row={id,root,client,kind,session,state,parent,task,created,decisions,feedback,archived,ended,device,inode,lock,nickname,pinned,deferUntil,load,renewed,checkOf,outcome,filed,hasFiles,gitHead};
+        if(Array.isArray(extraDirs)&&extraDirs.length&&!archived){
+          row.extraDirs=extraDirs.filter(d=>typeof d==='string'&&d).slice(0,12);
+        }
         if(state==='review'&&!archived&&signals?.length){
           row.signals=formats.map(([key])=>key).filter(key=>signals.includes(key));
         }
