@@ -2,7 +2,7 @@ import {references} from './links.js';
 import {
   active,attention,needsReply,statusKey,conversations,destination,recallDraft,draftConflict,
   category,related,localQuestion,homeStatus,matchFolderNotes,
-  needsFolderIntent,writeIntent,suggestedReply,readingMeter
+  needsFolderIntent,writeIntent,isContinuationCue,suggestedReply,readingMeter
 } from './work.js';
 
 const el=id=>document.getElementById(id);
@@ -32,7 +32,7 @@ let groups=[],choice='',summary=false;
 let pendingClarify=null,handoffTarget=null,toastTimer=0;
 let attachedImages=[],draftSteps=[],openModelPicker='',openStepPicker=-1;
 let archiveTab='folder',settingsTab='tools';
-let editingNoteId='',editingRuleId='',autoDiscovered=false,lastTraySig='';
+let editingNoteId='',editingRuleId='',autoDiscovered=false,lastTraySig='',lastViewedWorkId='';
 let systemPerms=null,permBannerDismissed=false;
 const drafts=new Map(),uncertain=new Map(),notifiedStates=new Map();
 const modelCatalogs=new Map(),loadingModels=new Set();
@@ -296,6 +296,7 @@ function openWork(key,autofocus=true){
     return;
   }
   selected=key;
+  lastViewedWorkId=key;
   summary=false;
   handoffTarget=null;
   pendingClarify=null;
@@ -761,7 +762,8 @@ function showRelatedMatches(){
     recentOnly:true,
     maxAgeMs:72*3600*1000,
     matchedPaths,
-    projectPaths
+    projectPaths,
+    preferId:lastViewedWorkId
   });
   for(const g of options){
     if(drafts.has(g.id)||uncertain.has(g.id))continue;
@@ -830,7 +832,37 @@ function renderClarify(){
   if(!pendingClarify){showHomeState();return;}
   const card=element('div',null,'clarify-card');
 
-  if(pendingClarify.type==='folder'){
+  if(pendingClarify.type==='continue'){
+    const {text,candidates=[]}=pendingClarify;
+    card.append(
+      element('h3','要继续已有对话，还是新开一件工作？'),
+      element('p','检测到你刚才的内容和最近的对话高度相关；继续原对话会保留全部上下文与工作目录。')
+    );
+    const foot=element('div',null,'editor-foot');
+    for(const [idx,g] of candidates.entries()){
+      const latest=g.last;
+      const label=idx===0?`继续「${g.title.slice(0,28)}${g.title.length>28?'…':''}」`:`归入「${g.title.slice(0,22)}${g.title.length>22?'…':''}」`;
+      foot.append(button(label,async()=>{
+        if(busy)return;
+        pendingClarify=null;renderClarify();
+        const dir=projects[latest.project];
+        const nextPerm=dir&&!dir.inbox?'ask':'read';
+        selected=g.id;lastViewedWorkId=g.id;
+        await dispatchSubmit({
+          text,project:latest.project,permission:nextPerm,client:latest.client,
+          bound:latest.id,extraDirs:latest.extraDirs||[]
+        });
+        openHistoryModal(g.id);
+      },idx===0?'btn-primary':'btn-soft'));
+    }
+    foot.append(button('不关联，另起新工作',async()=>{
+      if(busy)return;
+      const q=text;pendingClarify=null;renderClarify();
+      await submitAsNewWithoutRelated(q);
+    },'btn-soft'));
+    foot.append(button('取消',()=>{pendingClarify=null;renderClarify();prompt.focus();},'btn-ghost'));
+    card.append(foot);
+  }else if(pendingClarify.type==='folder'){
     const {text,matched=[],discovered=[],unresolved=[],fallback=[],selectedPaths=new Set()}=pendingClarify;
     const allItems=[...matched,...discovered,...fallback];
     const hasFound=matched.length+discovered.length>0;
@@ -1074,6 +1106,22 @@ el('composer').onsubmit=async e=>{
     return;
   }
 
+  // Case 2.5: No explicit folder matched, but prompt strongly relates to a recent conversation (e.g., "那就把相关的 ainative...").
+  const relatedCandidates=related(groups,null,text,selected,{
+    recentOnly:true,
+    maxAgeMs:72*3600*1000,
+    preferId:lastViewedWorkId
+  });
+  if(relatedCandidates.length&&(isContinuationCue(text)||!needsFolderIntent(text))){
+    pendingClarify={type:'continue',text,candidates:relatedCandidates};
+    renderClarify();
+    return;
+  }
+
+  await submitAsNewWithoutRelated(text);
+};
+
+async function submitAsNewWithoutRelated(text){
   // Case 3: Nothing matched, but prompt explicitly mentions folder/repo intent.
   if(needsFolderIntent(text)){
     const allFolders=[
@@ -1092,7 +1140,7 @@ el('composer').onsubmit=async e=>{
     return;
   }
   await dispatchSubmit({text,project:idx,permission:'read'});
-};
+}
 
 /* ---------- Thread Rendering ---------- */
 function statusLabel({kind,items}){
@@ -1340,6 +1388,7 @@ function openHistoryModal(focusId=''){
   }else if((!selected||!current())&&groups.length){
     selected=groups[0].id;
   }
+  if(selected)lastViewedWorkId=selected;
   handoffTarget=null;
   if(!el('historyModal').open)el('historyModal').showModal();
   renderHistoryModal();
@@ -2765,7 +2814,7 @@ if(el('historyComposer')){
     }
     hp.value='';
     syncHistoryComposer();
-    await dispatchSubmit({text,project:prev.project,permission:nextPerm,client:prev.client,bound:prev.id});
+    await dispatchSubmit({text,project:prev.project,permission:nextPerm,client:prev.client,bound:prev.id,extraDirs:prev.extraDirs||[]});
   };
 }
 if(el('archiveSearch'))el('archiveSearch').oninput=renderArchiveModal;

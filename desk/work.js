@@ -42,7 +42,8 @@ export function draftConflict(anchor,last,choice,project) {
 }
 
 const newGoal=/^(?:请(?:你)?|帮我)?(?:另(?:一件事|外(?!还|呢|的|有))|新(?:任务|工作|开(?:一件|一个|个))|换(?:个|一个)话题|顺便帮我|对了[，,]|先放下|单独(?:处理|开)|这件事先放|重新开始)/u;
-const resumeGoal=/^(?:请|帮我|我们)?(?:继续|接着|刚才|上次|之前|回到|上回|接上|还是那)/u;
+const resumeGoal=/^(?:请|帮我|我们)?(?:继续|接着|刚才|上次|之前|回到|上回|接上|还是那|那就|那把|那帮我|那我们|好[，,]?那就|行[，,]?那就|按上面|按刚才|按这个|按你说的|把上面|把刚才|把相关)/u;
+export const isContinuationCue=text=>resumeGoal.test(String(text||'').trim());
 export function localQuestion(text){
   const q=text.trim().replace(/[？?。！!\s]+$/u,'');
   if(/^(?:有(?:什么|哪些)|哪(?:些|件))(?:工作|事)?(?:需要|等|要)我(?:决定|确认|审批|处理)$/.test(q))return 'decision';
@@ -93,10 +94,13 @@ export function nextActions(groups,now=Date.now()){
 function words(text){
   const tokens=new Set();
   const normalized=text.normalize('NFKC').toLowerCase()
-    .replace(/继续|刚才|上次|接着|之前|一下|帮我|请你|整理|分析|处理|这份|这个|那个|工作|任务|关于|看看|重新|总结|再来/g,' ');
+    .replace(/继续|刚才|上次|接着|之前|一下|帮我|请你|整理|分析|处理|这份|这个|那个|工作|任务|关于|看看|重新|总结|再来|那就|相关/g,' ');
   for(const part of normalized.match(/[a-z0-9][\w.-]+|[\p{Script=Han}]+/gu)||[]){
-    if(/^[a-z0-9]/.test(part))tokens.add(part);
-    else for(let i=1;i<part.length;i++)tokens.add(part.slice(i-1,i+1));
+    if(/^[a-z0-9]/.test(part)){
+      tokens.add(part);
+      const compact=part.replace(/[-_.]+/g,'');
+      if(compact.length>=3&&compact!==part)tokens.add(compact);
+    }else for(let i=1;i<part.length;i++)tokens.add(part.slice(i-1,i+1));
   }
   return tokens;
 }
@@ -108,6 +112,7 @@ export function related(groups,project,text,exclude,options){
   const recentOnly=options?.recentOnly===true;
   const now=options?.now??Date.now();
   const maxAgeMs=options?.maxAgeMs??(12*3600*1000);
+  const preferId=options?.preferId||'';
   const projectSet=Array.isArray(project)?new Set(project.filter(n=>Number.isInteger(n)&&n>=0)):null;
   const matchedPaths=Array.isArray(options?.matchedPaths)&&options.matchedPaths.length
     ? new Set(options.matchedPaths.map(p=>String(p||'').toLowerCase()).filter(Boolean))
@@ -140,7 +145,8 @@ export function related(groups,project,text,exclude,options){
     const haystack=words([g.title,...readableTurns].join(' '));
     let score=0;
     for(const t of terms)if(haystack.has(t))score+=/^[a-z0-9]/.test(t)?3:1;
-    if(score>=2||resume&&(!terms.size||score))scored.push({g,score});
+    const preferred=!!(preferId&&g.id===preferId);
+    if(score>=2||resume&&(!terms.size||score||preferred))scored.push({g,score:score+(preferred&&resume?2:0)});
   }
   scored.sort((a,b)=>b.score-a.score||b.g.last.created-a.g.last.created);
   return scored.slice(0,2).filter(m=>m.score*2>=scored[0].score).map(m=>m.g);

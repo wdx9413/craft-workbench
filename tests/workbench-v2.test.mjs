@@ -1281,6 +1281,11 @@ test('multi-folder related() recalls hydrated/multi-dir conversations and 3-comp
     matchedPaths:[dirB],projectPaths:[dirA]
   });
   assert.deepEqual(hit.map(g=>g.id),['t-multi']);
+  // Hyphen-insensitive token match ("ainative" <-> "AI-Native") and natural Chinese continuation cue ("那就把相关的...").
+  const hitAnaphora=related(groups,null,'那就把相关的 ainative 的流程都进化优化下吧',null,{
+    recentOnly:true,now,maxAgeMs:72*3600*1000,preferId:'t-multi'
+  });
+  assert.deepEqual(hitAnaphora.map(g=>g.id),['t-multi']);
 
   // 2. Native session metrics detect 3x compactions and high context % for Codex & Claude.
   const healthyId='codex-healthy-1';
