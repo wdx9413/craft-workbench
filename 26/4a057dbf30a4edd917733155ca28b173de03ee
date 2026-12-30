@@ -1,0 +1,25 @@
+scripts/native.mjs
+  s_84ec1d57822c51::t_663e2ce4de8101 163-164
+tests/workbench-v2.test.mjs
+  s_84ec1d57822c51::t_e894461968cb07 16-17,685-703
+scripts/hosts.mjs
+  s_84ec1d57822c51::t_7fc2650569b1ae 220-267
+scripts/desk.mjs
+  s_84ec1d57822c51::t_94fef69c73c4dd 8,267,564-568
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.10",
+  "base_commit_sha": "264a057dbf30a4edd917733155ca28b173de03ee",
+  "prompts": {},
+  "sessions": {
+    "s_84ec1d57822c51": {
+      "agent_id": {
+        "tool": "antigravity",
+        "id": "e8b20316-44e7-4c4f-af3a-2619bce43605",
+        "model": "gemini-4-neon-high"
+      },
+      "human_author": "weidongxuan <weidongxuan@didiglobal.com>"
+    }
+  }
+}
