@@ -26,23 +26,42 @@ function imageArgs(client,images){
   return out;
 }
 
-export function argumentsFor({client, permission, session, model, effort, bypassHookTrust=true, fastExec=true, images=[]}) {
+function extraDirArgs(client,permission,extraDirs){
+  if(!Array.isArray(extraDirs)||!extraDirs.length)return [];
+  // For Codex, `--add-dir` expands writable roots, so only pass it on write-authorized turns.
+  // Claude and Antigravity accept `--add-dir` safely in both read-only and write modes.
+  if(client==='codex'&&permission!=='ask')return [];
+  const out=[];
+  const seen=new Set();
+  for(const dir of extraDirs){
+    if(typeof dir!=='string')continue;
+    const trimmed=dir.trim();
+    if(!trimmed||seen.has(trimmed.toLowerCase()))continue;
+    seen.add(trimmed.toLowerCase());
+    out.push('--add-dir',trimmed);
+    if(seen.size>=12)break;
+  }
+  return out;
+}
+
+export function argumentsFor({client, permission, session, model, effort, bypassHookTrust=true, fastExec=true, images=[], extraDirs=[]}) {
   const m=modelArg(client,model);
   const e=effortArg(client,effort);
   const imgs=imageArgs(client,images);
+  const dirs=extraDirArgs(client,permission,extraDirs);
   if (client==='codex') {
     const hookFlag=bypassHookTrust?['--dangerously-bypass-hook-trust']:[];
     if(permission==='ask'){
       if(fastExec){
         return ['exec','--json','--skip-git-repo-check',
           '--dangerously-bypass-approvals-and-sandbox',
-          ...hookFlag,...m,...e,...imgs,...(session?['resume',session]:[]),'-'];
+          ...hookFlag,...m,...e,...imgs,...dirs,...(session?['resume',session]:[]),'-'];
       }
       return ['exec','--json','--skip-git-repo-check',
         '--sandbox','workspace-write',
         '-c','approval_policy="never"','-c','sandbox_workspace_write.network_access=false',
         '-c','sandbox_workspace_write.writable_roots=[]',
-        ...hookFlag,...m,...e,...imgs,...(session?['resume',session]:[]),'-'];
+        ...hookFlag,...m,...e,...imgs,...dirs,...(session?['resume',session]:[]),'-'];
     }
     return ['exec','--json','--skip-git-repo-check',
       '--sandbox','read-only',
@@ -52,24 +71,24 @@ export function argumentsFor({client, permission, session, model, effort, bypass
   }
   if (client==='agy') {
     return permission==='ask'&&fastExec
-      ? ['acp','--dangerously-skip-permissions']
-      : ['acp','--sandbox'];
+      ? ['acp','--dangerously-skip-permissions',...dirs]
+      : ['acp','--sandbox',...dirs];
   }
   if (permission==='ask') {
     if(fastExec){
       return ['-p','--verbose','--input-format','stream-json','--output-format','stream-json',
         '--include-partial-messages','--dangerously-skip-permissions',
-        ...m,...e,...(session?['--resume',session]:[])];
+        ...m,...e,...dirs,...(session?['--resume',session]:[])];
     }
     return ['-p','--verbose','--input-format','stream-json','--output-format','stream-json',
       '--include-partial-messages','--permission-prompt-tool','stdio',
       '--permission-mode','acceptEdits',
-      ...m,...e,...(session?['--resume',session]:[])];
+      ...m,...e,...dirs,...(session?['--resume',session]:[])];
   }
   return ['-p','--verbose','--input-format','stream-json','--output-format','stream-json',
     '--include-partial-messages','--permission-prompt-tool','stdio',
     '--permission-mode','dontAsk','--tools','Read,Grep,Glob','--disallowedTools','mcp__*',
-    ...m,...e,...(session?['--resume',session]:[])];
+    ...m,...e,...dirs,...(session?['--resume',session]:[])];
 }
 
 const AGY_EFFORT_SUFFIX=/-(low|medium|high|xhigh|max)$/i;

@@ -370,7 +370,7 @@ function liveRouteHint(){
   const folderMatches=matchFolderNotes(notes,projects,text);
   const attachedFolders=attachedImages.filter(a=>a.kind==='folder'&&a.path);
   if(folderMatches.length===1)parts.push(`目录：${folderMatches[0].name}`);
-  else if(folderMatches.length>1)parts.push(`匹配 ${folderMatches.length} 个目录（发送后确认）`);
+  else if(folderMatches.length>1)parts.push(writeIntent(text)?`匹配 ${folderMatches.length} 个目录（发送后确认）`:`目录：${folderMatches[0].name} 等 ${folderMatches.length} 个`);
   else if(attachedFolders.length===1)parts.push(`目录：${attachedFolders[0].name}`);
   else if(attachedFolders.length>1)parts.push(`附带 ${attachedFolders.length} 个文件夹`);
   const lower=text.toLowerCase();
@@ -494,6 +494,10 @@ async function attachLocalPath(rawPath,previewUrl=''){
   if(attachedImages.length>=8){warn('单次最多附带 8 个附件。');return false;}
   try{
     const saved=await request({action:'attach',path:rawPath});
+    if(saved.kind==='folder'&&pendingClarify?.type==='folder'){
+      await addClarifyFolderPath(saved.path);
+      return true;
+    }
     if(attachedImages.some(a=>a.fromPath&&a.path===saved.path))return true;
     attachedImages=[...attachedImages,{
       id:saved.id,
@@ -617,6 +621,40 @@ async function ensureWorkspaceForPath(folderPath,description=''){
   return result.project;
 }
 
+async function addClarifyFolderPath(rawPath){
+  const cleaned=String(rawPath||'').trim();
+  if(!cleaned||busy||pendingClarify?.type!=='folder')return;
+  const {text,selectedPaths=new Set(),fallback=[]}=pendingClarify;
+  try{
+    busy=true;sync();
+    const res=await request({action:'resolveFolders',text,extraRoot:cleaned});
+    const snap=await request({action:'status'});
+    render(snap);
+    const nextSelected=new Set(selectedPaths);
+    for(const item of [...(res.matched||[]),...(res.discovered||[])])nextSelected.add(item.path.toLowerCase());
+    pendingClarify={
+      type:'folder',text,
+      matched:res.matched||[],
+      discovered:res.discovered||[],
+      unresolved:res.unresolved||[],
+      fallback,
+      selectedPaths:nextSelected
+    };
+    if(res.addedNote?.role==='root'){
+      showToast(`已将「${res.addedNote.name}」记为常用主目录`);
+    }else if(res.addedNote){
+      showToast(`已将「${res.addedNote.name}」记入档案`);
+    }
+    busy=false;sync();
+    renderClarify();
+  }catch(err){
+    busy=false;sync();
+    let msg='无法识别该目录路径，请检查路径是否存在。';
+    try{const parsed=err?.body&&JSON.parse(err.body);if(parsed?.error)msg=parsed.error;}catch{ /* ignore */ }
+    warn(msg);
+  }
+}
+
 function renderClarify(){
   const area=el('clarifyArea');
   area.replaceChildren();
@@ -624,44 +662,123 @@ function renderClarify(){
   const card=element('div',null,'clarify-card');
 
   if(pendingClarify.type==='folder'){
-    const {text,candidates,ambiguous}=pendingClarify;
-    card.append(
-      element('h3',ambiguous?'找到多个相关文件夹，这次在哪个里面处理？':'这件事需要在哪个文件夹里处理？'),
-      element('p',ambiguous?'点选一个文件夹后会直接继续，无需重新输入。':'选一个已有文件夹，或添加新文件夹并记入档案。')
-    );
-    const pills=element('div',null,'pill-row');
-    for(const item of candidates){
-      const pill=button('',async()=>{
+    const {text,matched=[],discovered=[],unresolved=[],fallback=[],selectedPaths=new Set()}=pendingClarify;
+    const allItems=[...matched,...discovered,...fallback];
+    const hasFound=matched.length+discovered.length>0;
+    const title=unresolved.length
+      ?(hasFound?'部分目录还没找到，确认已有目录或补充路径':'暂未找到相关文件夹，可直接粘贴目录或父级主目录')
+      :discovered.length
+        ?'为你找到了这些相关文件夹，确认后自动记入档案'
+        :matched.length>1
+          ?'这次涉及多个文件夹，确认需要参与的目录'
+          :'这件事需要在哪个文件夹里处理？';
+    const subtitle=discovered.length
+      ?'勾选本次要一起参考的目录；新发现的目录确认一次后会记入档案，下次直接生效。'
+      :unresolved.length
+        ?'可直接粘贴/拖入具体文件夹，或贴入父级主目录（系统会自动从中查找子仓库）。'
+        :'点选一个或多个目录后开始，也可添加新目录记入档案。';
+    card.append(element('h3',title),element('p',subtitle));
+
+    const makeTogglePill=item=>{
+      const key=item.path.toLowerCase();
+      const isSelected=selectedPaths.has(key);
+      const pill=button('',()=>{
+        if(busy)return;
+        if(selectedPaths.has(key))selectedPaths.delete(key);
+        else selectedPaths.add(key);
+        renderClarify();
+      },'folder-pill'+(isSelected?' selected':''));
+      const head=element('div',null,'folder-pill-head');
+      head.append(element('span','✓','folder-pill-check'),element('strong',item.name));
+      if(item.repoName&&item.repoName.toLowerCase()!==item.name.toLowerCase()){
+        head.append(element('span','git: '+item.repoName,'note-badge'));
+      }
+      pill.append(head,element('small',item.description||item.path));
+      pill.title=item.path;
+      return pill;
+    };
+
+    if(matched.length){
+      if(discovered.length||unresolved.length)card.append(element('div','已在档案中','clarify-section-label'));
+      const row=element('div',null,'pill-row');
+      for(const item of matched)row.append(makeTogglePill(item));
+      card.append(row);
+    }
+    if(discovered.length){
+      card.append(element('div','为你找到的新目录（确认后记入档案）','clarify-section-label'));
+      const row=element('div',null,'pill-row');
+      for(const item of discovered)row.append(makeTogglePill(item));
+      card.append(row);
+    }
+    if(!hasFound&&fallback.length){
+      const row=element('div',null,'pill-row');
+      for(const item of fallback)row.append(makeTogglePill(item));
+      card.append(row);
+    }
+    if(unresolved.length){
+      card.append(element('div','暂未找到以下目录（可补充具体目录或父级主目录）','clarify-section-label'));
+      const uRow=element('div',null,'unresolved-row');
+      for(const tokenName of unresolved)uRow.append(element('span',tokenName,'unresolved-chip'));
+      card.append(uRow);
+    }
+
+    if(unresolved.length||!hasFound){
+      const pathRow=element('div',null,'clarify-path-row');
+      const pathInput=document.createElement('input');
+      pathInput.type='text';
+      pathInput.placeholder='粘贴文件夹或父级主目录路径（如 ~/Documents/work），回车识别';
+      pathInput.onkeydown=ev=>{
+        if(ev.key==='Enter'){ev.preventDefault();addClarifyFolderPath(pathInput.value);}
+      };
+      pathRow.append(pathInput,button('识别路径',()=>addClarifyFolderPath(pathInput.value),'btn-soft'));
+      card.append(pathRow);
+    }
+
+    const foot=element('div',null,'editor-foot');
+    const chosenItems=allItems.filter(item=>selectedPaths.has(item.path.toLowerCase()));
+    if(chosenItems.length){
+      const confirmLabel=unresolved.length
+        ?`忽略未找到，用已选 ${chosenItems.length} 个目录开始`
+        :(chosenItems.length===1?`确认并在「${chosenItems[0].name}」开始`:`确认并开始（${chosenItems.length} 个目录）`);
+      foot.append(button(confirmLabel,async()=>{
         if(busy)return;
         try{
           busy=true;sync();
-          const idx=await ensureWorkspaceForPath(item.path,item.description);
+          // Persist newly discovered folders (and learned aliases) into Craft Notes.
+          for(const item of chosenItems){
+            if(item.source==='discovered'){
+              const learnedAliases=(item.matchedBy||[]).filter(q=>q&&!q.endsWith('*')&&!q.includes('/')&&!q.includes('\\'));
+              await act({
+                action:'notes',id:crypto.randomUUID(),op:'upsert',
+                note:{
+                  kind:'folder',name:item.name,target:item.path,
+                  description:item.description||'',repoId:item.repoId||'',
+                  repoName:item.repoName||'',aliases:learnedAliases,status:'confirmed'
+                }
+              });
+            }
+          }
+          const primary=chosenItems[0];
+          const extraDirs=chosenItems.slice(1).map(x=>x.path);
+          const idx=await ensureWorkspaceForPath(primary.path,primary.description);
           busy=false;
-          await proceedWithFolder(text,idx,item.name);
-        }catch{busy=false;warn('无法打开该文件夹，请检查路径是否存在。');sync();}
-      },'folder-pill');
-      pill.append(element('strong',item.name),element('small',item.description||item.path));
-      pill.title=item.path;
-      pills.append(pill);
+          await proceedWithFolder(text,idx,primary.name,extraDirs);
+        }catch{busy=false;warn('无法打开所选文件夹，请检查路径是否存在。');sync();}
+      },'btn-primary'));
     }
-    card.append(pills);
-    const foot=element('div',null,'editor-foot');
     if(invoke){
       foot.append(button('添加新文件夹…',async()=>{
         if(busy)return;
         try{
           const chosenPath=await invoke('choose_project_folder');
           if(!chosenPath)return;
-          busy=true;sync();
-          const idx=await ensureWorkspaceForPath(chosenPath);
-          busy=false;
-          await proceedWithFolder(text,idx,projects[idx]?.name||chosenPath);
+          await addClarifyFolderPath(chosenPath);
         }catch{busy=false;warn('无法添加文件夹，请检查访问权限。');sync();}
       },'btn-soft'));
     }else{
       foot.append(button('去档案添加目录',()=>{pendingClarify=null;renderClarify();openArchiveModal('folder',true);},'btn-soft'));
     }
-    if(!ambiguous&&inboxIndex()>=0){
+    if(!writeIntent(text)&&inboxIndex()>=0){
       foot.append(button('不绑定目录，直接回答',async()=>{
         if(busy)return;
         const q=text;pendingClarify=null;renderClarify();
@@ -673,11 +790,11 @@ function renderClarify(){
   }
 
   if(pendingClarify.type==='confirmWrite'){
-    const {text,project,folderName,suggestedClient,steps}=pendingClarify;
+    const {text,project,folderName,suggestedClient,steps,extraDirs=[]}=pendingClarify;
     let chosenClient=suggestedClient;
     const isPipeline=Array.isArray(steps)&&steps.length>1;
     card.append(
-      element('h3',`允许在「${folderName}」直接执行？`),
+      element('h3',extraDirs.length?`允许在「${folderName}」等 ${extraDirs.length+1} 个目录直接执行？`:`允许在「${folderName}」直接执行？`),
       element('p',isPipeline
         ?'确认后将按以下接力步骤连续完成并修改文件，中途如遇关键取舍会先问你。'
         :settings?.labs?.fastExec===false
@@ -686,6 +803,9 @@ function renderClarify(){
     );
     const meta=element('div',null,'clarify-meta');
     meta.append(element('code',projects[project]?.path||''));
+    if(extraDirs.length){
+      meta.append(element('span',`+ ${extraDirs.length} 个关联目录`));
+    }
     if(isPipeline){
       const chain=element('div',null,'step-chain');
       steps.forEach((s,idx)=>{
@@ -708,12 +828,12 @@ function renderClarify(){
       button('仅先分析',async()=>{
         if(busy)return;
         pendingClarify=null;renderClarify();
-        await dispatchSubmit({text,project,permission:'read',client:chosenClient!==suggestedClient?chosenClient:undefined,manualOverride:chosenClient!==suggestedClient});
+        await dispatchSubmit({text,project,permission:'read',extraDirs,client:chosenClient!==suggestedClient?chosenClient:undefined,manualOverride:chosenClient!==suggestedClient});
       },'btn-soft'),
       button('允许执行',async()=>{
         if(busy)return;
         pendingClarify=null;renderClarify();
-        await dispatchSubmit({text,project,permission:'ask',client:chosenClient!==suggestedClient?chosenClient:undefined,manualOverride:chosenClient!==suggestedClient});
+        await dispatchSubmit({text,project,permission:'ask',extraDirs,client:chosenClient!==suggestedClient?chosenClient:undefined,manualOverride:chosenClient!==suggestedClient});
       },'btn-primary')
     );
     card.append(foot);
@@ -723,7 +843,7 @@ function renderClarify(){
   showHomeState();
 }
 
-async function proceedWithFolder(text,projectIdx,folderName){
+async function proceedWithFolder(text,projectIdx,folderName,extraDirs=[]){
   const dir=projects[projectIdx];
   if(!dir){warn('未找到目标工作区。');return;}
   if(dir.locked){warn('该文件夹存在未核对的中断任务，请先在历史中核对。');return;}
@@ -735,15 +855,15 @@ async function proceedWithFolder(text,projectIdx,folderName){
       suggestedClient=plan.client;steps=plan.steps;
     }catch{busy=false;warn('暂时没有可用的 AI 工具，请检查设置。');sync();return;}
     finally{busy=false;sync();}
-    pendingClarify={type:'confirmWrite',text,project:projectIdx,folderName:folderName||dir.name,suggestedClient,steps};
+    pendingClarify={type:'confirmWrite',text,project:projectIdx,folderName:folderName||dir.name,suggestedClient,steps,extraDirs};
     renderClarify();
     return;
   }
   pendingClarify=null;renderClarify();
-  await dispatchSubmit({text,project:projectIdx,permission:'read'});
+  await dispatchSubmit({text,project:projectIdx,permission:'read',extraDirs});
 }
 
-async function dispatchSubmit({text,project,permission,client,bound,handoffFrom,manualOverride=false}){
+async function dispatchSubmit({text,project,permission,client,bound,handoffFrom,manualOverride=false,extraDirs=[]}){
   const dir=projects[project];
   const reviewRevision=permission==='ask'&&!bound&&!handoffFrom&&category(text)==='code'?(dir?.card?.revision||''):'';
   await act({
@@ -761,6 +881,7 @@ async function dispatchSubmit({text,project,permission,client,bound,handoffFrom,
     briefing:true,
     reviewRevision,
     attachmentIds:attachedImages.map(a=>a.id),
+    extraDirs,
     refs:[]
   });
 }
@@ -817,49 +938,64 @@ el('composer').onsubmit=async e=>{
     return;
   }
 
-  const folderMatches=matchFolderNotes(notes,projects,text);
-  if(folderMatches.length===1){
-    try{
-      busy=true;sync();
-      const idx=await ensureWorkspaceForPath(folderMatches[0].path,folderMatches[0].description);
-      busy=false;
-      await proceedWithFolder(text,idx,folderMatches[0].name);
-    }catch{busy=false;warn('无法访问匹配的文件夹，请检查档案中的路径。');sync();}
-    return;
+  let resolved={matched:[],discovered:[],unresolved:[]};
+  try{
+    resolved=await request({action:'resolveFolders',text});
+  }catch{
+    resolved={matched:matchFolderNotes(notes,projects,text),discovered:[],unresolved:[]};
   }
-  if(folderMatches.length>1){
-    pendingClarify={type:'folder',text,candidates:folderMatches,ambiguous:true};
-    renderClarify();
-    return;
-  }
+  const matched=[...(resolved.matched||[])];
+  const discovered=[...(resolved.discovered||[])];
+  const unresolved=[...(resolved.unresolved||[])];
   const attachedFolders=attachedImages.filter(a=>a.kind==='folder'&&a.path);
-  if(attachedFolders.length===1){
-    try{
-      busy=true;sync();
-      const idx=await ensureWorkspaceForPath(attachedFolders[0].path);
-      busy=false;
-      await proceedWithFolder(text,idx,attachedFolders[0].name);
-    }catch{busy=false;warn('无法访问附带的文件夹，请检查路径权限。');sync();}
-    return;
+  for(const af of attachedFolders){
+    const key=af.path.toLowerCase();
+    if(!matched.some(m=>m.path.toLowerCase()===key)&&!discovered.some(d=>d.path.toLowerCase()===key)){
+      matched.push({name:af.name,path:af.path,description:'附带文件夹',source:'archive'});
+    }
   }
-  if(attachedFolders.length>1){
-    pendingClarify={type:'folder',text,candidates:attachedFolders.map(f=>({name:f.name,path:f.path,description:'附带文件夹'})),ambiguous:true};
+
+  // Case 1: All matched cleanly from archive/attachments, nothing newly discovered or unresolved.
+  if(matched.length>=1&&!discovered.length&&!unresolved.length){
+    if(!writeIntent(text)||matched.length===1){
+      try{
+        busy=true;sync();
+        const primary=matched[0];
+        const extraDirs=matched.slice(1).map(m=>m.path);
+        const idx=await ensureWorkspaceForPath(primary.path,primary.description);
+        busy=false;
+        await proceedWithFolder(text,idx,primary.name,extraDirs);
+      }catch{busy=false;warn('无法访问匹配的文件夹，请检查档案中的路径。');sync();}
+      return;
+    }
+    const selectedPaths=new Set(matched.map(m=>m.path.toLowerCase()));
+    pendingClarify={type:'folder',text,matched,discovered:[],unresolved:[],fallback:[],selectedPaths};
     renderClarify();
     return;
   }
+
+  // Case 2: Newly discovered folders or unresolved repo mentions -> multi-select confirmation card.
+  if(discovered.length||unresolved.length){
+    const selectedPaths=new Set([...matched,...discovered].map(item=>item.path.toLowerCase()));
+    pendingClarify={type:'folder',text,matched,discovered,unresolved,fallback:[],selectedPaths};
+    renderClarify();
+    return;
+  }
+
+  // Case 3: Nothing matched, but prompt explicitly mentions folder/repo intent.
   if(needsFolderIntent(text)){
     const allFolders=[
-      ...notes.filter(n=>n.kind==='folder').map(n=>({name:n.name,path:n.target,description:n.description})),
+      ...notes.filter(n=>n.kind==='folder'&&n.role!=='root'&&!n.missing).map(n=>({name:n.name,path:n.target,description:n.description,repoName:n.repoName||'',source:'archive'})),
       ...projects.filter(p=>!p.inbox&&!notes.some(n=>n.kind==='folder'&&n.target?.toLowerCase()===p.path?.toLowerCase()))
-        .map(p=>({name:p.name,path:p.path,description:p.card?.goal||''}))
+        .map(p=>({name:p.name,path:p.path,description:p.card?.goal||'',source:'archive'}))
     ];
-    pendingClarify={type:'folder',text,candidates:allFolders.slice(0,8),ambiguous:false};
+    pendingClarify={type:'folder',text,matched:[],discovered:[],unresolved:[],fallback:allFolders.slice(0,8),selectedPaths:new Set()};
     renderClarify();
     return;
   }
   const idx=inboxIndex()>=0?inboxIndex():0;
   if(!projects[idx]){
-    pendingClarify={type:'folder',text,candidates:[],ambiguous:false};
+    pendingClarify={type:'folder',text,matched:[],discovered:[],unresolved:[],fallback:[],selectedPaths:new Set()};
     renderClarify();
     return;
   }
@@ -979,8 +1115,13 @@ function drawThread(reset=false){
       const meta=element('div',null,'meta');
       const time=new Date(j.created).toLocaleString('zh-CN',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'});
       const projName=projects[j.project]?.inbox?'':projects[j.project]?.name;
-      const metaText=[labels[statusKey(j)],names[j.client],projName,time].filter(Boolean).join(' · ');
-      meta.append(element('i',null,'dot '+statusKey(j)),element('span',metaText));
+      const folderSummary=projName&&(j.extraDirs?.length)?`${projName} +${j.extraDirs.length} 目录`:projName;
+      const metaText=[labels[statusKey(j)],names[j.client],folderSummary,time].filter(Boolean).join(' · ');
+      const metaSpan=element('span',metaText);
+      if(j.extraDirs?.length){
+        metaSpan.title=[projects[j.project]?.path,...j.extraDirs].filter(Boolean).join('\n');
+      }
+      meta.append(element('i',null,'dot '+statusKey(j)),metaSpan);
       if(j.stepLabel)meta.append(element('span',j.stepLabel,'lead-badge'));
       if(j.renewed)meta.append(element('small',j.state==='queued'?'等待接续':'新会话接续'));
       const send=action=>act({action,id:j.id});
@@ -1212,7 +1353,11 @@ function renderArchiveModal(){
   for(const item of items){
     const card=element('div',null,'note-card');
     const top=element('div',null,'note-top');
-    top.append(element('span',item.name,'note-name'));
+    const nameWrap=element('span',item.name,'note-name');
+    if(item.kind==='folder'&&item.role==='root')nameWrap.append(element('span','主目录','note-badge'));
+    if(item.kind==='folder'&&item.repoName&&item.repoName.toLowerCase()!==item.name.toLowerCase())nameWrap.append(element('span','git: '+item.repoName,'note-badge'));
+    if(item.kind==='folder'&&item.missing)nameWrap.append(element('span','路径不存在','note-badge warn'));
+    top.append(nameWrap);
     const actions=element('div',null,'note-actions');
     actions.append(
       button('编辑',()=>showNoteEditor(item),'btn-ghost'),

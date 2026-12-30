@@ -159,7 +159,18 @@ function termMatches(input,rawTerm){
   const term=rawTerm.trim().normalize('NFKC').toLowerCase();
   if(term.length<2)return false;
   if(!/^[a-z0-9_.-]+$/.test(term))return input.includes(term);
-  return input.split(/[^a-z0-9_.-]+/).includes(term);
+  const tokens=input.split(/[^a-z0-9_.*-]+/).filter(Boolean);
+  if(tokens.includes(term))return true;
+  // Support trailing hyphenated segment match (e.g., `workbench` matching `craft-workbench`).
+  const segs=term.split(/[-_.]+/).filter(Boolean);
+  if(segs.length>1&&segs.at(-1).length>=4&&tokens.includes(segs.at(-1)))return true;
+  // Support wildcard prefix tokens in prompt (e.g., `craft-*` matching `craft-capability`).
+  return tokens.some(tok=>{
+    if(!tok.endsWith('*')||tok.length<3)return false;
+    const prefix=tok.slice(0,-1);
+    const bare=prefix.replace(/[-_]+$/,'');
+    return term.startsWith(prefix)||(bare.length>=3&&term===bare);
+  });
 }
 
 // Project matching stays on this device. Names are evidence, never permission.
@@ -180,15 +191,18 @@ export function matchFolderNotes(notes,projects,text){
   const catalog=[];
   const seen=new Set();
   for(const n of notes||[]){
-    if(n.kind!=='folder'||n.status==='revoked'||!n.target)continue;
+    if(n.kind!=='folder'||n.status==='revoked'||n.role==='root'||n.missing||!n.target)continue;
     const key=n.target.toLowerCase();
     if(seen.has(key))continue;
     seen.add(key);
     const projectIndex=(projects||[]).findIndex(p=>!p.inbox&&p.path?.toLowerCase()===key);
     const base=n.target.split(/[\\/]/).filter(Boolean).at(-1)||'';
+    const noteAliases=Array.isArray(n.aliases)?n.aliases:[];
+    const cardAliases=projectIndex>=0?(projects[projectIndex].card?.aliases||'').split(/[,，、\n]+/):[];
     catalog.push({
       id:n.id,name:n.name,path:n.target,description:n.description||'',
-      projectIndex,base,aliases:projectIndex>=0?(projects[projectIndex].card?.aliases||''):''
+      repoName:n.repoName||'',projectIndex,base,
+      aliases:[...noteAliases,...cardAliases].filter(Boolean)
     });
   }
   for(const [i,p] of (projects||[]).entries()){
@@ -197,10 +211,14 @@ export function matchFolderNotes(notes,projects,text){
     if(seen.has(key))continue;
     seen.add(key);
     const base=p.path.split(/[\\/]/).filter(Boolean).at(-1)||'';
-    catalog.push({id:'project:'+i,name:p.name||base,path:p.path,description:p.card?.goal||'',projectIndex:i,base,aliases:p.card?.aliases||''});
+    catalog.push({
+      id:'project:'+i,name:p.name||base,path:p.path,description:p.card?.goal||'',
+      repoName:'',projectIndex:i,base,
+      aliases:(p.card?.aliases||'').split(/[,，、\n]+/).filter(Boolean)
+    });
   }
   const direct=catalog.filter(item=>{
-    const keys=[item.name,item.base,...item.aliases.split(/[,，、\n]+/)];
+    const keys=[item.name,item.base,item.repoName,...item.aliases];
     return keys.some(k=>k&&termMatches(input,k));
   });
   if(direct.length)return direct;

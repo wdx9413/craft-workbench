@@ -12,7 +12,11 @@ import {
   openLedger,outcomes,correction,learn,preferences,styleFor,
   defaultRoutingState,normalizeRoutingRule,detectRoutingInstruction,recordRoutingEvidence,matchRoutingRule
 } from './ledger.mjs';
-import {normalizeNote,discoverEnvironment,mergeDiscoveredNotes,isGitWorktree,gitRepoIdentity,summarizeFolderDescription,extractNoteSignals,NOTE_KINDS} from './notes.mjs';
+import {
+  normalizeNote,discoverEnvironment,mergeDiscoveredNotes,isGitWorktree,gitRepoIdentity,
+  repoNameFromId,normalizeAliases,isStaleTempFolder,isContainerRootDir,resolveFoldersForPrompt,
+  summarizeFolderDescription,extractNoteSignals,NOTE_KINDS
+} from './notes.mjs';
 import {defaultConfigPath,openConfigStore,openHostCache} from './config.mjs';
 
 export const COOLDOWN_MS=24*60*60*1000;
@@ -284,7 +288,7 @@ export function queue(dirs,{env=process.env,launch=spawn,find=executable,notify=
       for(const item of doc.notes){
         try{
           const norm=normalizeNote(item);
-          if(norm.kind==='folder'&&isGitWorktree(norm.target))continue;
+          if(norm.kind==='folder'&&(isGitWorktree(norm.target)||isStaleTempFolder(norm.target)))continue;
           nextMap.set(norm.id,norm);
         }catch{ /* skip invalid note */ }
       }
@@ -318,20 +322,36 @@ export function queue(dirs,{env=process.env,launch=spawn,find=executable,notify=
     ledger?.saveNote?.(record);
     syncConfigFile();
   }
-  function ensureFolderNote(entry,status='confirmed',description=''){
+  function ensureFolderNote(entry,status='confirmed',description='',{aliases=[],role}={}){
     if(isGitWorktree(entry.root))return null;
     const key=entry.root.toLowerCase();
     const repoId=gitRepoIdentity(entry.root);
+    const repoName=repoNameFromId(repoId);
     const existing=[...envNotes.values()].find(n=>n.kind==='folder'&&(n.target.toLowerCase()===key||(repoId&&n.repoId===repoId)));
-    if(existing)return existing;
+    if(existing){
+      const mergedAliases=normalizeAliases([...(existing.aliases||[]),...aliases]);
+      const needsAliasUpdate=mergedAliases.length!==(existing.aliases||[]).length;
+      const needsRepoName=repoName&&!existing.repoName;
+      if(needsAliasUpdate||needsRepoName){
+        const updated=normalizeNote({...existing,repoName:existing.repoName||repoName,aliases:mergedAliases},existing);
+        saveNoteRecord(updated);
+        return updated;
+      }
+      return existing;
+    }
     const autoDesc=description||summarizeFolderDescription(entry.root);
+    const baseName=clean(basename(entry.root));
+    const displayName=baseName.startsWith('.')&&repoName?repoName:baseName;
     const record=normalizeNote({
       id:'folder:'+key,
       kind:'folder',
-      name:clean(basename(entry.root)),
+      name:displayName,
       target:entry.root,
       description:autoDesc,
       repoId,
+      repoName,
+      role:role||(isContainerRootDir(entry.root)?'root':'project'),
+      aliases:normalizeAliases([...aliases,...(baseName.startsWith('.')&&repoName?[baseName,repoName]:[])]),
       status:'confirmed'
     });
     saveNoteRecord(record);
@@ -679,6 +699,19 @@ export function queue(dirs,{env=process.env,launch=spawn,find=executable,notify=
       if(folderRecords.length){
         attachSections.push('【用户附带文件夹】\n'+folderRecords.map(a=>a.path).join('\n'));
       }
+      if(Array.isArray(j.extraDirs)&&j.extraDirs.length){
+        const primaryLabel=dir.inbox?dir.root:`${clean(basename(dir.root))} (${dir.root})`;
+        const extraLines=j.extraDirs.map(extraPath=>{
+          const noteRec=[...envNotes.values()].find(n=>n.kind==='folder'&&n.target.toLowerCase()===extraPath.toLowerCase());
+          const label=noteRec?.name||clean(basename(extraPath));
+          const desc=noteRec?.description?` — ${noteRec.description}`:'';
+          return `- ${label}: ${extraPath}${desc}`;
+        });
+        const modeHint=j.permission==='ask'
+          ?'（主目录及以下关联目录均已授权本次工作）'
+          :'（本次为只读分析，请综合阅读主目录与以下关联目录，不要修改文件）';
+        attachSections.push(`【本次关联的多个工作目录】${modeHint}\n- 主目录: ${primaryLabel}\n${extraLines.join('\n')}`);
+      }
       const attachNote=attachSections.length?'\n\n'+attachSections.join('\n\n'):'';
       const handoffNote=j.handoffContext?'【上一步工具交接】请基于以下前序结果继续完成本步要求：\n'+j.handoffContext+'\n\n':'';
       input=context+role+transfer+handoffNote+hint+(j.briefing?briefInstruction:'')+j.text+attachNote;
@@ -697,7 +730,8 @@ export function queue(dirs,{env=process.env,launch=spawn,find=executable,notify=
         effort:effectiveEffort,
         bypassHookTrust:settings.labs.fastExec,
         fastExec:settings.labs.fastExec,
-        images:imageRecords.map(a=>a.path)
+        images:imageRecords.map(a=>a.path),
+        extraDirs:j.extraDirs||[]
       }),{cwd:dir.root,env:envChild,
         detached:process.platform!=='win32',windowsHide:true,shell:false,stdio:['pipe','pipe','ignore']});
     }catch{
@@ -863,7 +897,7 @@ export function queue(dirs,{env=process.env,launch=spawn,find=executable,notify=
     }
     changed();
   }
-  function apply({action,id,project,client,kind,text,parent,handoffFrom,permission='read',key,allow,mode,nickname,refs=[],planning=false,value,reviewOf,reviewRevision,briefing=false,op,note,rule,manualOverride=false,pipeline,stepLabel,modelOverride,effortOverride,attachmentIds=[]},delegation){
+  function apply({action,id,project,client,kind,text,parent,handoffFrom,permission='read',key,allow,mode,nickname,refs=[],planning=false,value,reviewOf,reviewRevision,briefing=false,op,note,rule,manualOverride=false,pipeline,stepLabel,modelOverride,effortOverride,attachmentIds=[],extraDirs=[]},delegation){
     if(closing || typeof id!=='string'||!/^[a-f0-9-]{36}$/.test(id))throw Error('请求编号无效');
     const old=jobs.get(id);
     if(parent!=null&&(typeof parent!=='string'||!parent))throw Error('请确认原任务');
@@ -902,6 +936,10 @@ export function queue(dirs,{env=process.env,launch=spawn,find=executable,notify=
           if(isGitWorktree(entry.root))throw Error('暂不记录 Git worktree 目录，请添加主仓库目录');
           candidate.target=entry.root;
           candidate.repoId=gitRepoIdentity(entry.root);
+          candidate.repoName=repoNameFromId(candidate.repoId)||candidate.repoName||'';
+          if(note?.role===undefined&&!existing){
+            candidate.role=isContainerRootDir(entry.root)?'root':'project';
+          }
           if(!candidate.description)candidate.description=summarizeFolderDescription(entry.root);
           if(!existing){
             const dup=[...envNotes.values()].find(n=>n.kind==='folder'&&(n.target.toLowerCase()===entry.root.toLowerCase()||(candidate.repoId&&n.repoId===candidate.repoId)));
@@ -909,9 +947,13 @@ export function queue(dirs,{env=process.env,launch=spawn,find=executable,notify=
               existing=dup;
               candidate.id=dup.id;
               candidate.createdAt=dup.createdAt;
+              candidate.aliases=normalizeAliases([...(dup.aliases||[]),...(candidate.aliases||[])]);
+              if(note?.role===undefined&&dup.role)candidate.role=dup.role;
             }
+          }else{
+            candidate.aliases=normalizeAliases([...(existing.aliases||[]),...(candidate.aliases||[])]);
           }
-          if(!projects.some(p=>same(p,entry))&&projects.length<(inbox?25:24))projects.push(entry);
+          if(candidate.role!=='root'&&!projects.some(p=>same(p,entry))&&projects.length<(inbox?25:24))projects.push(entry);
         }else if(!existing&&candidate.target){
           const dup=[...envNotes.values()].find(n=>n.kind===candidate.kind&&n.target.toLowerCase()===candidate.target.toLowerCase());
           if(dup){
@@ -1060,6 +1102,21 @@ export function queue(dirs,{env=process.env,launch=spawn,find=executable,notify=
       if(client!==undefined && !clients.includes(client))throw Error('指定的客户端不可用');
       material(refs,project);
       resolveAttachments(attachmentIds);
+      const validatedExtraDirs=[];
+      if(Array.isArray(extraDirs)&&extraDirs.length){
+        if(extraDirs.length>12)throw Error('单次最多关联 12 个附加目录');
+        const seenExtra=new Set([dir.root.toLowerCase()]);
+        for(const rawDir of extraDirs){
+          if(typeof rawDir!=='string'||!isAbsolute(rawDir))throw Error('附加目录需要绝对路径');
+          const extraEntry=workspace(rawDir);
+          if(permission==='ask'&&locked(extraEntry))throw Error('关联目录存在未核对的中断任务，请先核对');
+          const resolvedExtra=extraEntry.root;
+          const ek=resolvedExtra.toLowerCase();
+          if(seenExtra.has(ek))continue;
+          seenExtra.add(ek);
+          validatedExtraDirs.push(resolvedExtra);
+        }
+      }
       if(typeof briefing!=='boolean'||typeof planning!=='boolean'||(refs.length||planning)&&(permission!=='read'||prev))throw Error('引用只用于新工作分析');
       if(prev)kind=prev.kind;
       // Conversational Craft Notes extraction (explicit "记住" promotes immediately; implicit mentions promote after 2 distinct tasks).
@@ -1141,7 +1198,7 @@ export function queue(dirs,{env=process.env,launch=spawn,find=executable,notify=
         reviewer:chosenReviewer,reviewRevision:delegation||(chosenReviewer?effectiveRevision:''),
         pipeline:activePipeline,stepLabel:stepLabel||(!prev&&!handoffSource&&plan.steps?.[0]?.action?plan.steps[0].action:''),
         modelOverride:resolvedModel,effortOverride:resolvedEffort,staleRotated,
-        handoffContext,attachmentIds:[...attachmentIds],activity:null,
+        handoffContext,attachmentIds:[...attachmentIds],extraDirs:validatedExtraDirs,activity:null,
         expectBrief:briefing,briefing:briefing&&!strictReply.test(text.trim()),checkOf:reviewOf,transfer,renewed:!!transfer,goal:prev?.goal||handoffSource?.goal||prev?.nickname||text.trim().slice(0,360),load:transfer||handoffSource?0:prev?.load||0,
         ...dir,refs,planning,signals,nickname:prev?.nickname||handoffSource?.nickname,pinned:prev?.pinned||handoffSource?.pinned,text,title:text.trim().slice(0,96),output:'',state:'queued',requests:[],decisions:0,created:Date.now()};
       save(j);jobs.set(id,j);pump();return;
@@ -1214,7 +1271,9 @@ export function queue(dirs,{env=process.env,launch=spawn,find=executable,notify=
       quotas:Object.fromEntries(quotas),
       quotaRefreshing:[...quotaRefreshing],
       modelCatalogs:Object.fromEntries(modelCatalogs),
-      notes:[...envNotes.values()].filter(n=>n.status!=='revoked'&&NOTE_KINDS.includes(n.kind)),
+      notes:[...envNotes.values()]
+        .filter(n=>n.status!=='revoked'&&NOTE_KINDS.includes(n.kind))
+        .map(n=>n.kind==='folder'?{...n,missing:!existsSync(n.target)}:n),
       routing:{rules:routingState.rules},
       projects:projects.map(p=>({name:p.inbox?'':clean(basename(p.root)),
         inbox:!!p.inbox,card:card(p),path:clean(p.root),locked:locked(p),learning:preferences(profile(p))})),
@@ -1226,7 +1285,7 @@ export function queue(dirs,{env=process.env,launch=spawn,find=executable,notify=
         const fu=pendingFollowups.get(task);
         return {id,title,client,kind,state,reason,clipped,restored,created,task,permission,
           ended:j.ended,outcome:j.outcome,hasFiles:j.hasFiles,inspection:j.inspection,superseded:parents.has(id),filed:j.filed,renewed:j.renewed,checkOf:j.checkOf,planning:j.planning,nickname:j.nickname,pinned:j.pinned,deferUntil:j.deferUntil,applied:j.applied,
-          activity:j.activity,stepLabel:j.stepLabel,handoffFrom:j.handoffFrom,
+          activity:j.activity,stepLabel:j.stepLabel,handoffFrom:j.handoffFrom,extraDirs:j.extraDirs||[],
           pendingFollowup:fu&&!parents.has(id)&&(live(j)||state==='queued')?{id:fu.id,text:fu.text.slice(0,120)}:null,
           project:projects.findIndex(p=>same(j,p)),resumable:!locked(projects.find(p=>same(j,p)))&&!!j.session&&!parents.has(id)&&!live(j)&&state!=='queued',
           approval:approval&&{key:approval.key,label:approval.label}};
@@ -1239,9 +1298,63 @@ export function queue(dirs,{env=process.env,launch=spawn,find=executable,notify=
     requireFiles(job);
     return {root:job.root};
   }
+  function resolveFolders({text='',extraRoot=''}={}){
+    let addedNote=null;
+    if(typeof extraRoot==='string'&&extraRoot.trim()){
+      const normalized=normalizeLocalPathInput(extraRoot);
+      if(!normalized)throw Error('请提供有效的本地文件夹路径');
+      const entry=workspace(normalized);
+      if(isGitWorktree(entry.root))throw Error('暂不记录 Git worktree 目录，请提供主仓库或父级主目录');
+      const isRoot=isContainerRootDir(entry.root);
+      const repoId=gitRepoIdentity(entry.root);
+      const repoName=repoNameFromId(repoId);
+      const base=clean(basename(entry.root));
+      const existing=[...envNotes.values()].find(n=>n.kind==='folder'&&(n.target.toLowerCase()===entry.root.toLowerCase()||(repoId&&n.repoId===repoId)));
+      const record=normalizeNote({
+        kind:'folder',
+        name:existing?.name||(base.startsWith('.')&&repoName?repoName:base),
+        target:entry.root,
+        description:existing?.description||summarizeFolderDescription(entry.root),
+        repoId,
+        repoName,
+        role:isRoot?'root':'project',
+        aliases:normalizeAliases([...(existing?.aliases||[]),...(base.startsWith('.')&&repoName?[base,repoName]:[])]),
+        status:'confirmed'
+      },existing);
+      saveNoteRecord(record);
+      if(!isRoot&&!projects.some(p=>same(p,entry))&&projects.length<(inbox?25:24))projects.push(entry);
+      changed();
+      addedNote=record;
+    }
+    const projectViews=projects.map(p=>({
+      name:p.inbox?'':clean(basename(p.root)),
+      inbox:!!p.inbox,
+      card:card(p),
+      path:p.root
+    }));
+    const resolved=resolveFoldersForPrompt({text,notes:[...envNotes.values()],projects:projectViews,env});
+    if(addedNote&&addedNote.role!=='root'){
+      const key=addedNote.target.toLowerCase();
+      if(!resolved.matched.some(m=>m.path.toLowerCase()===key)){
+        resolved.matched.push({
+          id:addedNote.id,
+          name:addedNote.name,
+          path:addedNote.target,
+          description:addedNote.description||'',
+          repoId:addedNote.repoId||'',
+          repoName:addedNote.repoName||'',
+          aliases:addedNote.aliases||[],
+          projectIndex:projects.findIndex(p=>!p.inbox&&p.root.toLowerCase()===key),
+          source:'archive',
+          matchedBy:[]
+        });
+      }
+    }
+    return {...resolved,addedNote};
+  }
   const summaries=()=>Object.fromEntries([...jobs.values()].filter(j=>visible(j)&&j.summary).map(j=>[j.id,j.summary]));
   const hasFolderNote=dir=>typeof dir==='string'&&[...envNotes.values()].some(n=>n.kind==='folder'&&n.status!=='revoked'&&n.target.toLowerCase()===dir.toLowerCase());
-  return {apply,snapshot,summaries,suggest,add,hasFolderNote,saveAttachment,manager,diagnose,refreshQuota,reference,resultRoot,brief:id=>jobs.get(id)?.brief,output:id=>jobs.get(id)?.output||'',close(){
+  return {apply,snapshot,summaries,suggest,add,hasFolderNote,resolveFolders,saveAttachment,manager,diagnose,refreshQuota,reference,resultRoot,brief:id=>jobs.get(id)?.brief,output:id=>jobs.get(id)?.output||'',close(){
     if(closing)return;
     closing=true;
     configStore?.close();
@@ -1253,14 +1366,15 @@ export function queue(dirs,{env=process.env,launch=spawn,find=executable,notify=
 export async function start(dirs,options={}){
   const desktop=!!options.desktop;
   const token=randomBytes(32).toString('base64url');
-  const data=join(process.env.CRAFT_DATA_DIR||join(homedir(),'.craft_data'),desktop?'pilot-desktop':'pilot-web');
+  const dataRoot=options.env?.CRAFT_DATA_DIR||process.env.CRAFT_DATA_DIR||join(homedir(),'.craft_data');
+  const data=join(dataRoot,desktop?'pilot-desktop':'pilot-web');
   const ledger=options.persistent?openLedger(data):null;
   let tasks;
   try{
     const inbox=ledger&&desktop?join(data,'inbox'):options.inbox;
     if(inbox)mkdirSync(inbox,{recursive:true,mode:0o700});
     const attachmentsDir=ledger?join(data,'attachments'):options.attachmentsDir;
-    const configPath=options.configPath!==undefined?options.configPath:(options.persistent?defaultConfigPath(options.env||process.env):'');
+    const configPath=options.configPath!==undefined?options.configPath:(options.persistent?defaultConfigPath({CRAFT_DATA_DIR:dataRoot}):'');
     const hostCachePath=options.hostCachePath!==undefined?options.hostCachePath:(options.persistent?join(data,'host-cache.json'):'');
     tasks=queue(dirs.length||desktop?dirs:[process.cwd()],{...options,ledger,inbox,attachmentsDir,configPath,hostCachePath});
   }
@@ -1291,6 +1405,7 @@ export async function start(dirs,options={}){
       const r=JSON.parse(body);
       if(r.action!=='attach'&&body.length>32000)return json({},413);
       if(r.action==='attach')return json(tasks.saveAttachment(r));
+      if(r.action==='resolveFolders')return json(tasks.resolveFolders(r));
       if(r.action==='suggest')return json(tasks.suggest(r.kind,undefined,r.project,r.text||''));
       if(r.action==='reference')return json(tasks.reference(r.id,r.project));
       if(desktop&&r.action==='resultRoot')return json(tasks.resultRoot(r.id));

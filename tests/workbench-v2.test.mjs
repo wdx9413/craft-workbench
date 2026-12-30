@@ -9,7 +9,9 @@ import {PassThrough} from 'node:stream';
 
 import {
   normalizeNote,discoverEnvironment,mergeDiscoveredNotes,
-  isGitWorktree,gitRepoIdentity,summarizeFolderDescription,extractNoteSignals
+  isGitWorktree,gitRepoIdentity,repoNameFromId,normalizeAliases,
+  isStaleTempFolder,isContainerRootDir,extractFolderQueries,resolveFoldersForPrompt,
+  summarizeFolderDescription,extractNoteSignals
 } from '../scripts/notes.mjs';
 import {
   parseCodexQuota,parseCodexHooks,parseCodexModels,parseCodexModelCatalog,
@@ -900,4 +902,204 @@ test('file and folder path attachments resolve real paths, display kind, and pas
   assert.match(sent,new RegExp('【用户附带文件夹】\\n'+subFolder.replace(/[.*+?^${}()|[\]\\]/g,'\\$&')));
   assert.match(sent,new RegExp('【用户附带图片路径】\\n'+pngFile.replace(/[.*+?^${}()|[\]\\]/g,'\\$&')));
   call.child.finish('分析完成');
+});
+
+test('multi-folder resolution discovers sibling repos, Desktop/home git repos by remote name, skips OS Library internals, and supports parent root registration',t=>{
+  const fakeHome=makeDir(t,'wb-home-');
+  const workDir=join(fakeHome,'Documents','work');
+  const craftRoot=join(workDir,'my-craft');
+  const repos=['personal-brain','personal-agent-kit','craft-capability','craft-workbench','craft-common'];
+  for(const name of repos){
+    const dir=join(craftRoot,name);
+    mkdirSync(join(dir,'.git'),{recursive:true});
+    writeFileSync(join(dir,'.git','config'),`[remote "origin"]\n\turl = git@github.com:wdx/${name}.git\n`);
+  }
+  // Hidden home git repo whose directory is `.agents` while its Git remote name is `my-agents`.
+  const agentsDir=join(fakeHome,'.agents');
+  mkdirSync(join(agentsDir,'.git'),{recursive:true});
+  writeFileSync(join(agentsDir,'.git','config'),'[remote "origin"]\n\turl = ssh://github.com/wdx9413/my-agents.git\n');
+
+  // User folder on Desktop IS discoverable (no artificial block on Desktop/Downloads/Documents).
+  const desktopProj=join(fakeHome,'Desktop','desktop-proj');
+  mkdirSync(join(desktopProj,'.git'),{recursive:true});
+  writeFileSync(join(desktopProj,'.git','config'),'[remote "origin"]\n\turl = git@github.com:wdx/desktop-proj.git\n');
+
+  // OS internal Library directory is skipped for speed/noise.
+  const libraryNoise=join(fakeHome,'Library','Caches','lib-noise');
+  mkdirSync(join(libraryNoise,'.git'),{recursive:true});
+
+  // External parent root outside $HOME (e.g. external disk /Volumes/...) with 2 git repos -> detected as container root.
+  const externalRoot=makeDir(t,'wb-ext-root-');
+  for(const name of ['alpha-svc','beta-svc']){
+    mkdirSync(join(externalRoot,name,'.git'),{recursive:true});
+  }
+
+  assert.equal(repoNameFromId('github.com/wdx9413/my-agents'),'my-agents');
+  assert.equal(isContainerRootDir(craftRoot),true);
+  assert.equal(isContainerRootDir(join(craftRoot,'craft-workbench')),false);
+  assert.equal(isContainerRootDir(externalRoot),true);
+  assert.equal(isStaleTempFolder(join(tmpdir(),'pilot-nonexistent-999','b')),true);
+  assert.equal(isStaleTempFolder(agentsDir),false);
+
+  // Start with only 2 archived repos.
+  const initialNotes=[
+    normalizeNote({kind:'folder',name:'personal-brain',target:join(craftRoot,'personal-brain'),repoId:'github.com/wdx/personal-brain'}),
+    normalizeNote({kind:'folder',name:'personal-agent-kit',target:join(craftRoot,'personal-agent-kit'),repoId:'github.com/wdx/personal-agent-kit'})
+  ];
+  const prompt='思考下我们的 craft-*，workbench 以及 personal-agent-kit my-agents personal-brain、desktop-proj 和 alpha-svc，这些一套是 ainative 流程吧？';
+  const res=resolveFoldersForPrompt({text:prompt,notes:initialNotes,projects:[],home:fakeHome,env:{HOME:fakeHome}});
+
+  assert.deepEqual(res.matched.map(m=>m.name).sort(),['personal-agent-kit','personal-brain']);
+  const discNames=res.discovered.map(d=>d.name).sort();
+  assert.deepEqual(discNames,['craft-capability','craft-common','craft-workbench','desktop-proj','my-agents']);
+  assert.equal(res.discovered.find(d=>d.name==='my-agents')?.path,agentsDir);
+  assert.equal(res.discovered.find(d=>d.name==='desktop-proj')?.path,desktopProj);
+  // External disk repo (outside $HOME) is cleanly flagged as unresolved, while ordinary prose `ainative` is NOT flagged.
+  assert.deepEqual(res.unresolved,['alpha-svc']);
+  // Library internals are never scanned.
+  const libCheck=resolveFoldersForPrompt({text:'看看 lib-noise',notes:initialNotes,projects:[],home:fakeHome,env:{HOME:fakeHome}});
+  assert.deepEqual(libCheck.discovered,[]);
+  assert.deepEqual(libCheck.unresolved,['lib-noise']);
+
+  // Verify queue.resolveFolders supports registering a parent container root (`extraRoot`) and immediately finding repos inside it.
+  const dataDir=makeDir(t,'wb-data-');
+  const cfgPath=join(dataDir,'workbench.json');
+  // Seed a stale nonexistent temp folder in workbench.json to verify applyExternalConfig purges it.
+  writeFileSync(cfgPath,JSON.stringify({
+    version:1,
+    notes:[
+      ...initialNotes,
+      {id:'folder:stale',kind:'folder',name:'b',target:join(tmpdir(),'pilot-deleted-abc','b'),description:'',status:'confirmed'}
+    ]
+  }));
+  const {calls,launch}=mockRunner();
+  const q=queue([join(craftRoot,'personal-brain')],{
+    env:{HOME:fakeHome},find:n=>n,launch,ledger:openLedger(dataDir),configPath:cfgPath
+  });
+  t.after(()=>q.close());
+
+  // Stale temp folder was filtered out on load!
+  assert.equal(q.snapshot().notes.some(n=>n.name==='b'),false);
+
+  // Registering externalRoot auto-detects role='root' and discovers alpha-svc inside it.
+  const withRoot=q.resolveFolders({text:'分析 alpha-svc 和 personal-brain 的边界',extraRoot:externalRoot});
+  assert.equal(withRoot.addedNote.role,'root');
+  assert.ok(withRoot.discovered.some(d=>d.name==='alpha-svc'&&d.path===join(externalRoot,'alpha-svc')));
+  // Container root is NOT bound as an active execution project.
+  assert.equal(q.snapshot().projects.some(p=>p.path===externalRoot),false);
+
+  // Confirming discovered folders with learned aliases makes subsequent calls resolve straight from archive with zero discovered/unresolved.
+  q.apply({
+    id:randomUUID(),action:'notes',op:'upsert',
+    note:{kind:'folder',name:'my-agents',target:agentsDir,aliases:['my-agents','.agents']}
+  });
+  q.apply({
+    id:randomUUID(),action:'notes',op:'upsert',
+    note:{kind:'folder',name:'craft-workbench',target:join(craftRoot,'craft-workbench'),aliases:['workbench']}
+  });
+  const second=q.resolveFolders({text:'对比 workbench 和 my-agents 的架构'});
+  assert.deepEqual(second.matched.map(m=>m.name).sort(),['craft-workbench','my-agents']);
+  assert.deepEqual(second.discovered,[]);
+  assert.deepEqual(second.unresolved,[]);
+
+  // Verify frontend matchFolderNotes matches repoName, aliases, wildcard, trailing segment, and skips root/missing folders.
+  const uiNotes=[
+    ...q.snapshot().notes,
+    {id:'folder:missing',kind:'folder',name:'ghost-repo',target:'/nonexistent/ghost-repo',status:'confirmed',missing:true}
+  ];
+  assert.deepEqual(
+    matchFolderNotes(uiNotes,q.snapshot().projects,'看看 workbench、my-agents 和 ghost-repo').map(m=>m.name).sort(),
+    ['craft-workbench','my-agents']
+  );
+  assert.deepEqual(
+    matchFolderNotes(uiNotes,q.snapshot().projects,'梳理 craft-* 系列').map(m=>m.name),
+    ['craft-workbench']
+  );
+  assert.equal(matchFolderNotes(uiNotes,q.snapshot().projects,externalRoot.split('/').at(-1)).length,0);
+
+  // Explicit inline path (existing + missing), ~/code repo, non-git leaf in registered root, and single-project extraRoot.
+  const codeDevRepo=join(fakeHome,'code','tool-kit');
+  mkdirSync(join(codeDevRepo,'.git'),{recursive:true});
+  const plainLeaf=join(externalRoot,'plain-docs');
+  mkdirSync(plainLeaf,{recursive:true});
+  const singleExternal=makeDir(t,'wb-solo-');
+  const singleProj=join(singleExternal,'solo-app');
+  mkdirSync(join(singleProj,'.git'),{recursive:true});
+
+  const extraRes=resolveFoldersForPrompt({
+    text:`看看 tool-kit、plain-docs、${singleProj} 和 ~/missing-dir-xyz`,
+    notes:q.snapshot().notes,projects:q.snapshot().projects,home:fakeHome,env:{HOME:fakeHome}
+  });
+  assert.ok(extraRes.discovered.some(d=>d.name==='tool-kit'&&d.path===codeDevRepo));
+  assert.ok(extraRes.discovered.some(d=>d.name==='plain-docs'&&d.path===plainLeaf));
+  assert.ok(extraRes.discovered.some(d=>d.name==='solo-app'&&d.path===singleProj));
+  assert.deepEqual(extraRes.unresolved,['~/missing-dir-xyz']);
+
+  // Pasting a single project via extraRoot adds it as role='project' and includes it in matched immediately.
+  const addedSingle=q.resolveFolders({text:'看看这个目录',extraRoot:singleProj});
+  assert.equal(addedSingle.addedNote.role,'project');
+  assert.ok(addedSingle.matched.some(m=>m.path===singleProj));
+  assert.throws(()=>q.resolveFolders({text:'bad',extraRoot:'relative/dir'}),/有效的本地文件夹路径/);
+  // Reject invalid folder role in normalizeNote.
+  assert.throws(()=>normalizeNote({kind:'folder',name:'x',target:singleProj,role:'invalid'}),/文件夹角色无效/);
+});
+
+test('multi-folder submit passes --add-dir cleanly per client and injects multi-workspace context',t=>{
+  const root=makeDir(t,'wb-multi-');
+  const dirA=join(root,'repo-a');
+  const dirB=join(root,'repo-b');
+  const dirC=join(root,'repo-c');
+  for(const d of [dirA,dirB,dirC])mkdirSync(d);
+
+  // CLI argument contract across codex, claude, and agy.
+  const codexRead=argumentsFor({client:'codex',permission:'read',extraDirs:[dirB,dirC]});
+  assert.equal(codexRead.includes('--add-dir'),false);
+  const codexWrite=argumentsFor({client:'codex',permission:'ask',extraDirs:[dirB,dirC,dirB]});
+  assert.deepEqual(codexWrite.filter((v,i)=>codexWrite[i-1]==='--add-dir'),[dirB,dirC]);
+
+  const claudeRead=argumentsFor({client:'claude',permission:'read',extraDirs:[dirB,dirC]});
+  assert.deepEqual(claudeRead.filter((v,i)=>claudeRead[i-1]==='--add-dir'),[dirB,dirC]);
+  const agyRead=argumentsFor({client:'agy',permission:'read',extraDirs:[dirB,dirC]});
+  assert.deepEqual(agyRead.filter((v,i)=>agyRead[i-1]==='--add-dir'),[dirB,dirC]);
+
+  const {calls,launch}=mockRunner();
+  const q=queue([dirA],{env:{},find:n=>n,launch});
+  t.after(()=>q.close());
+
+  const id=randomUUID();
+  q.apply({
+    id,action:'submit',project:0,client:'claude',kind:'research',permission:'read',
+    text:'综合分析三个仓库边界',extraDirs:[dirA,dirB,dirC,dirB]
+  });
+  const call=calls.at(-1);
+  assert.deepEqual(call.args.filter((v,i)=>call.args[i-1]==='--add-dir'),[dirB,dirC]);
+  // Claude stream-json sends prompt immediately after initialize control_response.
+  call.child.receive({type:'control_response',response:{request_id:call.child.lines[0].request_id,subtype:'success'}});
+  const sent=JSON.stringify(call.child.lines);
+  assert.match(sent,/本次关联的多个工作目录/);
+  assert.match(sent,/只读分析/);
+  assert.ok(sent.includes(dirB));
+  assert.ok(sent.includes(dirC));
+  assert.deepEqual(q.snapshot().jobs.find(j=>j.id===id).extraDirs,[dirB,dirC]);
+  call.child.finish('跨仓分析完成');
+
+  // Write-mode multi-dir submit on Codex passes --add-dir and write authorization wording.
+  const idW=randomUUID();
+  q.apply({
+    id:idW,action:'submit',project:0,client:'codex',kind:'code',permission:'ask',
+    text:'同步修改两个仓库',extraDirs:[dirB]
+  });
+  const callW=calls.at(-1);
+  assert.deepEqual(callW.args.filter((v,i)=>callW.args[i-1]==='--add-dir'),[dirB]);
+  assert.match(callW.child.lines.join(''),/均已授权本次工作/);
+  callW.child.finish('修改完成');
+
+  assert.throws(()=>q.apply({
+    id:randomUUID(),action:'submit',project:0,client:'claude',kind:'research',permission:'read',
+    text:'无效附加目录',extraDirs:['relative/path']
+  }),/绝对路径/);
+  assert.throws(()=>q.apply({
+    id:randomUUID(),action:'submit',project:0,client:'claude',kind:'research',permission:'read',
+    text:'超限附加目录',extraDirs:Array.from({length:13},()=>dirB)
+  }),/最多关联 12 个/);
 });

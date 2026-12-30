@@ -778,7 +778,9 @@ test('desktop service starts without a project and validates the root at click t
     assert.equal(response.status,expected);
     return response.json();
   }
-  const {projects}=await post({action:'status'});
+  const status=await post({action:'status'});
+  assert.equal(status.configPath,join(dirs[2],'workbench.json'));
+  const {projects}=status;
   assert.equal(projects.length,1);assert.ok(projects[0].inbox);
   await post({...job(0),permission:'ask'},409);
   const {project}=await post({action:'add',path:dirs[1]});assert.equal(project,1);
