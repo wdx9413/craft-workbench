@@ -108,16 +108,36 @@ export function related(groups,project,text,exclude,options){
   const recentOnly=options?.recentOnly===true;
   const now=options?.now??Date.now();
   const maxAgeMs=options?.maxAgeMs??(12*3600*1000);
+  const projectSet=Array.isArray(project)?new Set(project.filter(n=>Number.isInteger(n)&&n>=0)):null;
+  const matchedPaths=Array.isArray(options?.matchedPaths)&&options.matchedPaths.length
+    ? new Set(options.matchedPaths.map(p=>String(p||'').toLowerCase()).filter(Boolean))
+    : null;
+  const projectPaths=Array.isArray(options?.projectPaths)?options.projectPaths:null;
   const terms=words(q.slice(0,200));
   const scored=[];
   for(const g of groups){
-    if(g.id===exclude||g.last.project!==project||!g.last.resumable)continue;
+    if(g.id===exclude||!g.last.resumable)continue;
+    let projectMatch=false;
+    if(matchedPaths){
+      const groupPaths=new Set();
+      const primaryPath=projectPaths?.[g.last.project];
+      if(primaryPath)groupPaths.add(String(primaryPath).toLowerCase());
+      for(const extra of g.last.extraDirs||[])groupPaths.add(String(extra).toLowerCase());
+      for(const mp of matchedPaths){if(groupPaths.has(mp)){projectMatch=true;break;}}
+    }
+    if(!projectMatch){
+      if(projectSet)projectMatch=projectSet.has(g.last.project);
+      else if(project===null||project===undefined)projectMatch=true;
+      else projectMatch=g.last.project===project;
+    }
+    if(!projectMatch)continue;
     if(recentOnly){
       if(g.section==='history'||g.last.filed||g.last.state==='accepted')continue;
       const lastAt=g.last.ended||g.last.created||0;
       if(lastAt&&now-lastAt>maxAgeMs)continue;
     }
-    const haystack=words([g.title,...g.turns.filter(t=>!t.restored).map(t=>t.title)].join(' '));
+    const readableTurns=g.turns.filter(t=>!t.restored||(t.title&&!t.title.startsWith('历史任务 · '))).map(t=>t.title);
+    const haystack=words([g.title,...readableTurns].join(' '));
     let score=0;
     for(const t of terms)if(haystack.has(t))score+=/^[a-z0-9]/.test(t)?3:1;
     if(score>=2||resume&&(!terms.size||score))scored.push({g,score});

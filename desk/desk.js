@@ -598,6 +598,7 @@ function sync(){
     hm.disabled=busy;
   }
   showHomeState();
+  showRelatedMatches();
   syncHistoryComposer();
   prompt.readOnly=busy;
   updatePendingPill();
@@ -771,17 +772,32 @@ function showRelatedMatches(){
   matches.replaceChildren();
   if(busy||choice||uncertain.has(selected)||conflict()||local())return;
   const matchedFolders=matchFolderNotes(notes,projects,prompt.value);
-  const projectIdx=matchedFolders.length===1&&matchedFolders[0].projectIndex>=0?matchedFolders[0].projectIndex:(current()?.last?.project??inboxIndex());
-  if(projectIdx<0)return;
-  const options=related(groups,projectIdx,prompt.value,selected,{recentOnly:true});
+  const matchedPaths=matchedFolders.map(m=>m.path).filter(Boolean);
+  const matchedProjectIds=matchedFolders.map(m=>m.projectIndex).filter(i=>Number.isInteger(i)&&i>=0);
+  const projectTarget=matchedProjectIds.length
+    ? matchedProjectIds
+    : (matchedPaths.length?null:(current()?.last?.project??null));
+  const projectPaths=projects.map(p=>p.path||'');
+  const options=related(groups,projectTarget,prompt.value,selected,{
+    recentOnly:true,
+    maxAgeMs:72*3600*1000,
+    matchedPaths,
+    projectPaths
+  });
   for(const g of options){
     if(drafts.has(g.id)||uncertain.has(g.id))continue;
-    matches.append(button('归入进行中的「'+g.title+'」',()=>{
+    matches.append(button('继续已有对话：「'+g.title+'」',()=>{
       const latest=groups.find(item=>item.id===g.id)?.last;
       if(busy||modal()||drafts.has(g.id)||latest?.id!==g.last.id||!latest.resumable)return;
       const text=prompt.value;
-      resetDraft();openWork(g.id);
-      prompt.value=text;choice='continue';bindDraft();sync();
+      resetDraft();
+      openHistoryModal(g.id);
+      const hp=el('historyPrompt');
+      if(hp){
+        hp.value=text;
+        syncHistoryComposer();
+        hp.focus();
+      }
     }));
   }
 }
@@ -1251,7 +1267,15 @@ function drawThread(reset=false){
       }
       meta.append(element('i',null,'dot '+statusKey(j)),metaSpan);
       if(j.stepLabel)meta.append(element('span',j.stepLabel,'lead-badge'));
-      if(j.renewed)meta.append(element('small',j.state==='queued'?'等待接续':'新会话接续'));
+      if(j.renewed){
+        const renewLabels={
+          compacted_3x:'已压缩换新会话',
+          context_high:'高水位换新会话',
+          repo_changed:'分支变更换新会话',
+          stale_24h:'跨天换新会话'
+        };
+        meta.append(element('small',j.state==='queued'?'等待接续':(renewLabels[j.rolloverReason]||'新会话接续')));
+      }
       const send=action=>act({action,id:j.id});
       if(active(j)&&j.state!=='stopping')meta.append(button('停止',()=>send('stop')));
       next.append(element('div',j.title,'question'),meta);

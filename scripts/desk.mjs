@@ -8,7 +8,7 @@ import {fileURLToPath} from 'node:url';
 import {homedir} from 'node:os';
 import {executable,brief,decide} from './pilot.mjs';
 import {childEnvironment,hostManager,hosts,parseClaudeQuota} from './hosts.mjs';
-import {argumentsFor,conversation,validSession,EFFORT_LEVELS,readNativeTranscript} from './native.mjs';
+import {argumentsFor,conversation,validSession,EFFORT_LEVELS,readNativeTranscript,readNativeSessionMetrics} from './native.mjs';
 import {
   openLedger,outcomes,correction,learn,preferences,styleFor,
   defaultRoutingState,normalizeRoutingRule,detectRoutingInstruction,recordRoutingEvidence,matchRoutingRule
@@ -23,6 +23,8 @@ import {openTraceLog} from './trace.mjs';
 
 export const COOLDOWN_MS=24*60*60*1000;
 export const STALE_SESSION_MS=24*60*60*1000;
+export const ROLLOVER_COMPACTIONS=3;
+export const ROLLOVER_CONTEXT_PCT=75;
 export const LOW_QUOTA_THRESHOLD=5;
 const COOLDOWN_ERROR=/(?:429|rate[_ -]?limit|too many requests|quota|usage[_ ]?limit|limit reached|out of credits|credit balance|insufficient[_ ]?quota|billing|not logged in|unauthorized|authentication|login required|expired token|额度|限流|未登录|登录已过期|enoent)/i;
 const AUTH_ERROR=/(?:not logged in|unauthorized|authentication|login required|expired token|未登录|登录已过期)/i;
@@ -205,18 +207,26 @@ export function gitHeadSignature(dirRoot){
   }catch{return '';}
 }
 
-export function staleSessionRotation(prev,currentGitHead='',now=Date.now()){
-  if(!prev||needsInput(prev)||prev.restored||prev.clipped||!['review','accepted','revise'].includes(prev.state)||!prev.output)return '';
+export function staleSessionRotation(prev,currentGitHead='',now=Date.now(),sessionHealth=null){
+  if(!prev||needsInput(prev)||prev.clipped||!['review','accepted','revise'].includes(prev.state)||!prev.output)return '';
+  const compactions=Number(sessionHealth?.compactions||0);
+  const contextPercent=typeof sessionHealth?.contextPercent==='number'?sessionHealth.contextPercent:null;
+  const compactedDue=compactions>=ROLLOVER_COMPACTIONS;
+  const contextHigh=contextPercent!==null&&contextPercent>=ROLLOVER_CONTEXT_PCT;
   const age=now-(prev.ended||prev.created||now);
-  const expiredWrite=prev.permission==='ask'&&age>=STALE_SESSION_MS;
-  const repoMoved=!!(prev.gitHead&&currentGitHead&&prev.gitHead!==currentGitHead);
-  if(!expiredWrite&&!repoMoved)return '';
+  const expiredWrite=!prev.restored&&prev.permission==='ask'&&age>=STALE_SESSION_MS;
+  const repoMoved=!prev.restored&&!!(prev.gitHead&&currentGitHead&&prev.gitHead!==currentGitHead);
+  if(!compactedDue&&!contextHigh&&!expiredWrite&&!repoMoved)return '';
+  const reason=compactedDue?'compacted_3x':contextHigh?'context_high':repoMoved?'repo_changed':'stale_24h';
   const excerpt=prev.output.length<=1800?prev.output:prev.output.slice(0,750)+'…'+prev.output.slice(-1050);
   return JSON.stringify({
-    goal:prev.goal,
+    goal:prev.goal||prev.title,
     previous:prev.title,
     result:excerpt,
-    reason:repoMoved?'repo_changed':'stale_24h'
+    reason,
+    ...(compactions>0?{compactions}:{}),
+    ...(contextPercent!==null?{contextPercent}:{}),
+    constraints:'沿用既有授权边界，先核对当前分支与文件现状，不重复已完成操作'
   });
 }
 
@@ -1321,9 +1331,27 @@ export function queue(dirs,{env=process.env,launch=spawn,find=executable,notify=
         syncConfigFile();
       }
       const chosenReviewer=check&&effectiveReviewer&&effectiveReviewer!==plan.client&&activeClients().includes(effectiveReviewer)?effectiveReviewer:undefined;
-      const staleTransfer=prev&&!dir.inbox?staleSessionRotation(prev,prev.gitHead?gitHeadSignature(dir.root):''):'';
+      if(prev&&prev.restored&&!prev.output)hydrateJobTranscript(prev,{emit:false});
+      const prevHealth=prev&&settings.rollover&&validSession(prev.session)
+        ? readNativeSessionMetrics({client:prev.client,session:prev.session,env})
+        : null;
+      const staleTransfer=prev&&settings.rollover
+        ? staleSessionRotation(prev,!dir.inbox&&prev.gitHead?gitHeadSignature(dir.root):'',Date.now(),prevHealth)
+        : '';
       const transfer=staleTransfer||continuation(prev,permission,settings.rollover);
       const staleRotated=!!staleTransfer;
+      let rolloverReason='';
+      if(staleTransfer){
+        try{rolloverReason=JSON.parse(staleTransfer).reason||'';}catch{ /* ignore */ }
+      }else if(transfer){
+        rolloverReason='load_threshold';
+      }
+      if(rolloverReason){
+        trace.record('session.rollover',{
+          taskId:prev?.task||id,client:plan.client,reason:rolloverReason,
+          compactions:prevHealth?.compactions||0,contextPercent:prevHealth?.contextPercent??null
+        });
+      }
       const activePipeline=Array.isArray(pipeline)?pipeline:(!prev&&!handoffSource&&!client&&plan.steps?.length>1?plan.steps.slice(1):[]);
       const handoffContext=handoffSource?JSON.stringify({
         goal:handoffSource.goal||handoffSource.title,
@@ -1339,7 +1367,7 @@ export function queue(dirs,{env=process.env,launch=spawn,find=executable,notify=
       const j={id,parent,handoffFrom,task:prev?.task||handoffSource?.task||id,session:transfer||handoffSource?undefined:prev?.session,project,client:plan.client,kind,permission,
         reviewer:chosenReviewer,reviewRevision:delegation||(chosenReviewer?effectiveRevision:''),
         pipeline:activePipeline,stepLabel:stepLabel||(!prev&&!handoffSource&&plan.steps?.[0]?.action?plan.steps[0].action:''),
-        modelOverride:resolvedModel,effortOverride:resolvedEffort,staleRotated,
+        modelOverride:resolvedModel,effortOverride:resolvedEffort,staleRotated,rolloverReason,
         handoffContext,attachmentIds:[...attachmentIds],extraDirs:validatedExtraDirs,activity:null,
         expectBrief:briefing,briefing:briefing&&!strictReply.test(text.trim()),checkOf:reviewOf,transfer,renewed:!!transfer,goal:prev?.goal||handoffSource?.goal||prev?.nickname||text.trim().slice(0,360),load:transfer||handoffSource?0:prev?.load||0,
         ...dir,refs,planning,signals,nickname:prev?.nickname||handoffSource?.nickname,pinned:prev?.pinned||handoffSource?.pinned,text,title:text.trim().length>96?text.trim().slice(0,95)+'…':text.trim(),output:'',state:'queued',requests:[],decisions:0,created:Date.now()};
@@ -1433,7 +1461,7 @@ export function queue(dirs,{env=process.env,launch=spawn,find=executable,notify=
         const approval=j.requests?.[0];
         const fu=pendingFollowups.get(task);
         return {id,title,client,kind,state,reason,clipped,restored,created,task,permission,
-          ended:j.ended,outcome:j.outcome,hasFiles:j.hasFiles,inspection:j.inspection,superseded:parents.has(id),filed:j.filed,renewed:j.renewed,checkOf:j.checkOf,planning:j.planning,nickname:j.nickname,pinned:j.pinned,deferUntil:j.deferUntil,applied:j.applied,
+          ended:j.ended,outcome:j.outcome,hasFiles:j.hasFiles,inspection:j.inspection,superseded:parents.has(id),filed:j.filed,renewed:j.renewed,rolloverReason:j.rolloverReason||'',checkOf:j.checkOf,planning:j.planning,nickname:j.nickname,pinned:j.pinned,deferUntil:j.deferUntil,applied:j.applied,
           activity:j.activity,stepLabel:j.stepLabel,handoffFrom:j.handoffFrom,extraDirs:j.extraDirs||[],
           pendingFollowup:fu&&!parents.has(id)&&(live(j)||state==='queued')?{id:fu.id,text:fu.text.slice(0,120)}:null,
           project:projects.findIndex(p=>same(j,p)),resumable:!locked(projects.find(p=>same(j,p)))&&!!j.session&&!parents.has(id)&&!live(j)&&state!=='queued',

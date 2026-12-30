@@ -349,14 +349,24 @@ function extractTextContent(content){
 
 function parseCodexTranscript(raw){
   let title='',lastComplete='',lastFinal='',lastAssistant='',lastAgentMsg='';
+  let compactions=0,contextUsed=0,contextWindow=0;
   for(const line of raw.split('\n')){
     if(!line.trim())continue;
     let obj;
     try{obj=JSON.parse(line);}catch{continue;}
+    if(obj.type==='compacted'){compactions++;continue;}
     const p=obj?.payload;
     if(!p||typeof p!=='object')continue;
     if(obj.type==='event_msg'){
-      if(p.type==='task_complete'&&typeof p.last_agent_message==='string'&&p.last_agent_message.trim()){
+      if(p.type==='context_compacted'){
+        compactions++;
+      }else if(p.type==='token_count'&&p.info&&typeof p.info==='object'){
+        const lastUsage=p.info.last_token_usage;
+        const used=Number(lastUsage?.total_tokens??lastUsage?.input_tokens??0);
+        const win=Number(p.info.model_context_window??0);
+        if(Number.isFinite(used)&&used>0)contextUsed=used;
+        if(Number.isFinite(win)&&win>0)contextWindow=win;
+      }else if(p.type==='task_complete'&&typeof p.last_agent_message==='string'&&p.last_agent_message.trim()){
         lastComplete=p.last_agent_message.trim();
       }else if(p.type==='agent_message'&&typeof p.message==='string'&&p.message.trim()){
         lastAgentMsg=p.message.trim();
@@ -377,17 +387,24 @@ function parseCodexTranscript(raw){
     }
   }
   const output=lastComplete||lastFinal||lastAgentMsg||lastAssistant;
-  if(!output&&!title)return null;
+  const contextPercent=contextUsed>0&&contextWindow>0?Math.min(100,Math.round(contextUsed*100/contextWindow)):null;
+  const metrics={compactions,contextUsed,contextWindow,contextPercent};
+  if(!output&&!title&&!compactions&&!contextUsed)return null;
   const clipped=output.length>TRANSCRIPT_OUTPUT_LIMIT;
-  return {title,output:clipped?output.slice(0,TRANSCRIPT_OUTPUT_LIMIT):output,clipped};
+  return {title,output:clipped?output.slice(0,TRANSCRIPT_OUTPUT_LIMIT):output,clipped,metrics};
 }
 
 function parseClaudeTranscript(raw){
   let title='',lastAssistant='';
+  let compactions=0,contextUsed=0;
+  const contextWindow=200000;
   for(const line of raw.split('\n')){
     if(!line.trim())continue;
     let obj;
     try{obj=JSON.parse(line);}catch{continue;}
+    if((obj.type==='system'&&obj.subtype==='compact_boundary')||obj.type==='compact_boundary'){
+      compactions++;continue;
+    }
     if(obj.type==='user'&&!title){
       const txt=extractTextContent(obj.message?.content).trim();
       if(txt){
@@ -395,13 +412,20 @@ function parseClaudeTranscript(raw){
         if(cand)title=cand;
       }
     }else if(obj.type==='assistant'){
+      const u=obj.message?.usage;
+      if(u&&typeof u==='object'){
+        const used=Number(u.input_tokens||0)+Number(u.cache_read_input_tokens||0)+Number(u.cache_creation_input_tokens||0);
+        if(Number.isFinite(used)&&used>0)contextUsed=used;
+      }
       const txt=extractTextContent(obj.message?.content).trim();
       if(txt)lastAssistant=txt;
     }
   }
-  if(!lastAssistant&&!title)return null;
+  const contextPercent=contextUsed>0?Math.min(100,Math.round(contextUsed*100/contextWindow)):null;
+  const metrics={compactions,contextUsed,contextWindow:contextUsed>0?contextWindow:0,contextPercent};
+  if(!lastAssistant&&!title&&!compactions&&!contextUsed)return null;
   const clipped=lastAssistant.length>TRANSCRIPT_OUTPUT_LIMIT;
-  return {title,output:clipped?lastAssistant.slice(0,TRANSCRIPT_OUTPUT_LIMIT):lastAssistant,clipped};
+  return {title,output:clipped?lastAssistant.slice(0,TRANSCRIPT_OUTPUT_LIMIT):lastAssistant,clipped,metrics};
 }
 
 // Read-only fallback to display restored conversations across restarts without
@@ -426,4 +450,8 @@ export function readNativeTranscript({client,session,env=process.env}={}){
   }catch{
     return null;
   }
+}
+
+export function readNativeSessionMetrics({client,session,env=process.env}={}){
+  return readNativeTranscript({client,session,env})?.metrics||null;
 }

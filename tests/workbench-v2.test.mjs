@@ -18,12 +18,12 @@ import {
   readClaudeModelCatalog,parseClaudeQuota,parseAgyQuota,parseAgyModelCatalog,
   isExplicitLoggedOut,defaultCodexProbe,quotaWindowExpired,hostManager,CLAUDE_MODELS
 } from '../scripts/hosts.mjs';
-import {argumentsFor,conversation,resolveAgyModelId,readNativeTranscript} from '../scripts/native.mjs';
+import {argumentsFor,conversation,resolveAgyModelId,readNativeTranscript,readNativeSessionMetrics} from '../scripts/native.mjs';
 import {
   openLedger,defaultRoutingState,normalizeRoutingRule,
   detectRoutingInstruction,recordRoutingEvidence,matchRoutingRule
 } from '../scripts/ledger.mjs';
-import {queue,start,COOLDOWN_MS,STALE_SESSION_MS,staleSessionRotation} from '../scripts/desk.mjs';
+import {queue,start,COOLDOWN_MS,STALE_SESSION_MS,ROLLOVER_COMPACTIONS,ROLLOVER_CONTEXT_PCT,staleSessionRotation} from '../scripts/desk.mjs';
 import {matchFolderNotes,needsFolderIntent,writeIntent,related,conversations} from '../desk/work.js';
 
 function makeDir(t,name='wb-v2-'){
@@ -1255,4 +1255,108 @@ test('readNativeTranscript hydrates restored Codex and Claude replies without pe
   assert.equal(q2.brief(id)?.headline,'仓库边界清晰，缺实跑证据链');
   assert.equal(q2.summaries()[id],'仓库边界清晰，缺实跑证据链');
   assert.doesNotMatch(JSON.stringify(ledger2.rows()),/九个仓库|闭环机制已具备/);
+});
+
+test('multi-folder related() recalls hydrated/multi-dir conversations and 3-compaction/high-context triggers same-task rollover on ask sessions',t=>{
+  const root=makeDir(t,'wb-rollover-');
+  const dirA=join(root,'personal-brain');
+  const dirB=join(root,'craft-workbench');
+  mkdirSync(dirA);mkdirSync(dirB);
+  const codexSessions=join(root,'codex-sessions','2026','12','30');
+  const claudeProjects=join(root,'claude-projects','-tmp-repo');
+  mkdirSync(codexSessions,{recursive:true});
+  mkdirSync(claudeProjects,{recursive:true});
+
+  // 1. Multi-folder related() matches by extraDirs overlap and hydrated restored titles.
+  const now=Date.now();
+  const groups=conversations([
+    {
+      id:'t-multi',task:'t-multi',title:'梳理 craft-* 与 personal-brain 的 AI-Native 自循环',
+      state:'review',project:0,client:'codex',resumable:true,restored:true,
+      extraDirs:[dirB],created:now-3600*1000,ended:now-3500*1000
+    }
+  ]);
+  const hit=related(groups,null,'继续优化 craft-workbench 的自循环方案',null,{
+    recentOnly:true,now,maxAgeMs:72*3600*1000,
+    matchedPaths:[dirB],projectPaths:[dirA]
+  });
+  assert.deepEqual(hit.map(g=>g.id),['t-multi']);
+
+  // 2. Native session metrics detect 3x compactions and high context % for Codex & Claude.
+  const healthyId='codex-healthy-1';
+  writeFileSync(join(codexSessions,`rollout-2026-12-30-${healthyId}.jsonl`),[
+    JSON.stringify({type:'compacted'}),
+    JSON.stringify({type:'event_msg',payload:{type:'token_count',info:{last_token_usage:{total_tokens:90000},model_context_window:258400}}}),
+    JSON.stringify({type:'event_msg',payload:{type:'task_complete',last_agent_message:'第一轮结论'}})
+  ].join('\n'));
+  const compactedId='codex-compacted-3x';
+  writeFileSync(join(codexSessions,`rollout-2026-12-30-${compactedId}.jsonl`),[
+    JSON.stringify({type:'compacted'}),
+    JSON.stringify({type:'compacted'}),
+    JSON.stringify({type:'event_msg',payload:{type:'context_compacted'}}),
+    JSON.stringify({type:'event_msg',payload:{type:'token_count',info:{last_token_usage:{total_tokens:120000},model_context_window:258400}}}),
+    JSON.stringify({type:'event_msg',payload:{type:'task_complete',last_agent_message:'已完成三轮重构与单测'}})
+  ].join('\n'));
+  const claudeHighId='claude-high-ctx';
+  writeFileSync(join(claudeProjects,`${claudeHighId}.jsonl`),[
+    JSON.stringify({type:'system',subtype:'compact_boundary'}),
+    JSON.stringify({type:'assistant',message:{role:'assistant',usage:{input_tokens:10000,cache_read_input_tokens:150000},content:[{type:'text',text:'高水位回复'}]}}),
+  ].join('\n'));
+
+  const testEnv={CRAFT_CODEX_SESSIONS_DIR:codexSessions,CRAFT_CLAUDE_PROJECTS_DIR:claudeProjects};
+  assert.deepEqual(readNativeSessionMetrics({client:'codex',session:healthyId,env:testEnv}),{
+    compactions:1,contextUsed:90000,contextWindow:258400,contextPercent:35
+  });
+  assert.equal(readNativeSessionMetrics({client:'codex',session:compactedId,env:testEnv}).compactions,ROLLOVER_COMPACTIONS);
+  assert.equal(readNativeSessionMetrics({client:'claude',session:claudeHighId,env:testEnv}).contextPercent,80);
+
+  // Direct unit check on staleSessionRotation for compaction & high-water mark.
+  const basePrev={state:'review',permission:'ask',output:'结论内容',goal:'推进自循环',title:'第一轮',ended:now};
+  assert.equal(staleSessionRotation(basePrev,'',now,{compactions:2,contextPercent:60}),'');
+  const rotCompact=JSON.parse(staleSessionRotation(basePrev,'',now,{compactions:ROLLOVER_COMPACTIONS,contextPercent:40}));
+  assert.equal(rotCompact.reason,'compacted_3x');
+  const rotHigh=JSON.parse(staleSessionRotation(basePrev,'',now,{compactions:0,contextPercent:ROLLOVER_CONTEXT_PCT}));
+  assert.equal(rotHigh.reason,'context_high');
+
+  // 3. End-to-end in queue(): ask-mode follow-up resumes healthy session, but rotates into a fresh native session
+  //    UNDER THE SAME TASK ID when native session has >=3 compactions!
+  const {calls,launch}=mockRunner();
+  const q=queue([dirA],{env:testEnv,find:n=>n,launch});
+  t.after(()=>q.close());
+
+  const turn1=randomUUID();
+  q.apply({id:turn1,action:'submit',project:0,client:'codex',kind:'code',permission:'ask',text:'先做第一轮'});
+  calls.at(-1).child.receive({type:'thread.started',thread_id:healthyId});
+  calls.at(-1).child.receive({type:'turn.started'});
+  calls.at(-1).child.receive({type:'item.completed',item:{type:'agent_message',id:'m1',text:'第一轮完成'}});
+  calls.at(-1).child.receive({type:'turn.completed'});
+  calls.at(-1).child.emit('close',0);
+
+  const turn2=randomUUID();
+  q.apply({id:turn2,action:'submit',project:0,client:'codex',kind:'code',permission:'ask',parent:turn1,text:'继续优化'});
+  // Healthy session (<3 compactions, 35% context) -> resumes existing Codex thread cleanly.
+  assert.ok(calls.at(-1).args.includes('resume'));
+  assert.ok(calls.at(-1).args.includes(healthyId));
+  assert.equal(q.snapshot().jobs.find(j=>j.id===turn2).renewed,false);
+  calls.at(-1).child.finish('第二轮完成');
+
+  // Now simulate a 3x-compacted ask session -> follow-up rotates to a fresh native session under the SAME task!
+  const turnA=randomUUID();
+  q.apply({id:turnA,action:'submit',project:0,client:'codex',kind:'code',permission:'ask',text:'长对话任务'});
+  calls.at(-1).child.receive({type:'thread.started',thread_id:compactedId});
+  calls.at(-1).child.receive({type:'turn.started'});
+  calls.at(-1).child.receive({type:'item.completed',item:{type:'agent_message',id:'m2',text:'已完成三轮重构与单测'}});
+  calls.at(-1).child.receive({type:'turn.completed'});
+  calls.at(-1).child.emit('close',0);
+
+  const turnB=randomUUID();
+  q.apply({id:turnB,action:'submit',project:0,client:'codex',kind:'code',permission:'ask',parent:turnA,text:'继续收尾'});
+  const callB=calls.at(-1);
+  assert.equal(callB.args.includes('resume'),false);
+  assert.match(callB.child.lines.join(''),/compacted_3x/);
+  const jobB=q.snapshot().jobs.find(j=>j.id===turnB);
+  assert.equal(jobB.task,turnA);
+  assert.equal(jobB.renewed,true);
+  assert.equal(jobB.rolloverReason,'compacted_3x');
+  callB.child.finish('收尾完成');
 });
