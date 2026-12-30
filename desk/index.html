@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="color-scheme" content="only light">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Craft 领航员</title>
+<title>Craft</title>
 <link rel="stylesheet" href="./desk.css">
 </head>
 <body>
@@ -25,11 +25,19 @@
   <symbol id="icon-chevron" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
   <symbol id="icon-check" viewBox="0 0 24 24"><path d="M5 13l4 4L19 7"/></symbol>
   <symbol id="icon-arrow" viewBox="0 0 24 24"><path d="M5 12h14m-5-5 5 5-5 5"/></symbol>
+  <symbol id="icon-win-min" viewBox="0 0 16 16"><path d="M3 8h10"/></symbol>
+  <symbol id="icon-win-max" viewBox="0 0 16 16"><rect x="3.5" y="3.5" width="9" height="9" rx="1.5"/></symbol>
+  <symbol id="icon-win-close" viewBox="0 0 16 16"><path d="m4 4 8 8m0-8-8 8"/></symbol>
   <symbol id="icon-flask" viewBox="0 0 24 24"><path d="M9 3h6M10 3v6l-5 9a2 2 0 0 0 1.7 3h10.6A2 2 0 0 0 19 18l-5-9V3"/><path d="M8.5 14h7"/></symbol>
 </svg>
 
 <main>
-  <header>
+  <header id="titlebar">
+    <div id="winControlsMac" class="win-mac" hidden aria-label="窗口控制">
+      <button type="button" class="win-dot close" data-win="close" aria-label="隐藏窗口"><svg viewBox="0 0 12 12"><path d="m3.5 3.5 5 5m0-5-5 5"/></svg></button>
+      <button type="button" class="win-dot min" data-win="min" aria-label="最小化"><svg viewBox="0 0 12 12"><path d="M2.8 6h6.4"/></svg></button>
+      <button type="button" class="win-dot max" data-win="max" aria-label="放大或还原"><svg viewBox="0 0 12 12"><path d="M3.2 8.8 8.8 3.2M5.2 3.2h3.6v3.6M6.8 8.8H3.2V5.2"/></svg></button>
+    </div>
     <button id="home" aria-label="返回首页"><img class="logo" src="./icon.svg" alt="">Craft</button>
     <span id="heading"></span>
     <button id="manage" class="icon-btn" aria-label="管理这件工作" data-tip-title="管理工作" data-tip-desc="重命名、标为优先或稍后再看" hidden>
@@ -43,6 +51,12 @@
       <button id="archiveBtn" class="icon-btn" aria-label="档案" data-tip-title="档案" data-tip-desc="管理工作文件夹、常用网页与设备" data-tip-key="K"><svg><use href="#icon-book"/></svg></button>
       <button id="settingsBtn" class="icon-btn" aria-label="设置" data-tip-title="设置" data-tip-desc="管理 AI 工具顺序、额度与任务分工" data-tip-key=","><svg><use href="#icon-gear"/></svg><i id="healthDot" hidden></i></button>
     </div>
+    <div id="winControlsWin" class="win-win" hidden aria-label="窗口控制">
+      <i class="win-divider" aria-hidden="true"></i>
+      <button type="button" class="win-btn" data-win="min" aria-label="最小化"><svg><use href="#icon-win-min"/></svg></button>
+      <button type="button" class="win-btn" data-win="max" aria-label="放大或还原"><svg><use href="#icon-win-max"/></svg></button>
+      <button type="button" class="win-btn close" data-win="close" aria-label="隐藏窗口"><svg><use href="#icon-win-close"/></svg></button>
+    </div>
   </header>
 
   <section id="thread" hidden aria-label="当前对话"></section>
@@ -51,7 +65,7 @@
     <div id="welcome">
       <div id="greeting">
         <h1 id="greetTitle">今天想推进什么？</h1>
-        <p>直接说目标，我会匹配目录并按顺序调度合适的 AI 工具。</p>
+        <p>说出目标，剩下的交给我推进。</p>
       </div>
       <section id="agenda" aria-label="工作动态" hidden></section>
     </div>
@@ -60,9 +74,9 @@
     <div id="clarifyArea"></div>
     <form id="composer">
       <div id="handoffBar" class="handoff-bar" hidden></div>
-      <button type="button" id="context" hidden></button>
+      <div id="followupBanner" class="followup-banner" hidden></div>
       <div id="attachments" class="attach-strip"></div>
-      <textarea rows="3" id="prompt" maxlength="6000" aria-label="交代工作" placeholder="说说你的想法…（支持 ⌘V 粘贴截图或拖入图片）" autofocus></textarea>
+      <textarea rows="3" id="prompt" maxlength="6000" aria-label="交代工作" placeholder="说说你想推进的事…" autofocus></textarea>
       <div id="matches"></div>
       <div class="controls">
         <span id="route"></span>
@@ -148,13 +162,14 @@
       <button type="button" class="nav-tab" data-settings-tab="routing"><svg><use href="#icon-split"/></svg>任务分工</button>
       <div class="nav-foot">
         <button type="button" class="nav-tab" data-settings-tab="labs"><svg><use href="#icon-flask"/></svg>实验室</button>
+        <button type="button" id="configPathHint" class="config-hint" hidden title="点击复制配置文件路径"></button>
       </div>
     </aside>
     <section class="modal-body">
       <div class="modal-head">
         <div>
           <h2 id="settingsSectionTitle">AI 工具</h2>
-          <p class="sub" id="settingsSectionSub">按从上到下的顺序自动选用工具，第一位可用工具即默认领航员；额度不足或异常会自动顺延。</p>
+          <p class="sub" id="settingsSectionSub">按从上到下的顺序自动选用工具，第一位可用工具即默认首选；额度不足或异常会自动顺延。</p>
         </div>
         <div class="head-actions">
           <button type="button" id="refreshHosts" class="btn-soft">重新检测</button>

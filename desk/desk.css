@@ -40,11 +40,46 @@ main{min-width:0;flex:1;display:flex;flex-direction:column;height:100%;overflow:
 main:has(#thread:not([hidden])){background:var(--paper)}
 main:has(#thread.summary){background:var(--canvas)}
 
-/* Header */
+/* Header & Custom Frameless Window Controls */
 header{
-  flex:none;height:60px;padding:0 22px;display:flex;align-items:center;gap:8px;
+  flex:none;height:56px;padding:0 18px;display:flex;align-items:center;gap:8px;
   color:var(--muted);position:sticky;top:0;z-index:10;background:inherit;
+  user-select:none;-webkit-user-select:none;
 }
+.win-mac{display:inline-flex;align-items:center;gap:8px;margin-right:8px;padding-left:2px;flex-shrink:0}
+.win-dot{
+  width:12px;height:12px;border-radius:50%;padding:0;
+  display:inline-flex;align-items:center;justify-content:center;
+  transition:filter .12s,transform .1s;
+}
+.win-dot svg{width:8px;height:8px;stroke-width:1.8;opacity:0;transition:opacity .12s}
+.win-mac:hover .win-dot svg{opacity:1}
+.win-dot.close{background:#ff5f57;color:#5a0d09;box-shadow:inset 0 0 0 .5px rgba(0,0,0,.14)}
+.win-dot.min{background:#febc2e;color:#6b4600;box-shadow:inset 0 0 0 .5px rgba(0,0,0,.14)}
+.win-dot.max{background:#28c840;color:#0b5517;box-shadow:inset 0 0 0 .5px rgba(0,0,0,.14)}
+.win-dot:active{filter:brightness(.88);transform:scale(.94)}
+.win-win{display:inline-flex;align-items:center;gap:2px;margin-left:4px;flex-shrink:0}
+.win-divider{display:block;width:1px;height:18px;background:var(--line);margin:0 6px 0 4px}
+.win-btn{
+  width:32px;height:30px;border-radius:8px;display:inline-flex;align-items:center;justify-content:center;
+  color:var(--muted);transition:background .12s,color .12s;
+}
+.win-btn svg{width:13px;height:13px;stroke-width:1.6}
+.win-btn:hover{background:var(--hover);color:var(--ink)}
+.win-btn.close:hover{background:var(--red);color:#fff}
+.followup-banner{
+  display:flex;align-items:center;gap:8px;margin-bottom:8px;
+  padding:7px 11px;border-radius:10px;background:var(--tint);color:var(--blue);font-size:12.5px;
+}
+.followup-banner span{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.followup-banner button{flex:none;font-size:12px;color:var(--muted);padding:2px 7px;border-radius:6px}
+.followup-banner button:hover{background:rgba(15,23,42,.06);color:var(--ink)}
+.config-hint{
+  margin-top:8px;width:100%;padding:6px 10px;border-radius:8px;text-align:left;
+  font:11px/1.4 ui-monospace,SFMono-Regular,Menlo,monospace;color:var(--muted);
+  overflow:hidden;text-overflow:ellipsis;white-space:nowrap;transition:background .12s,color .12s;
+}
+.config-hint:hover{background:rgba(15,23,42,.05);color:var(--ink-2)}
 #home{
   display:flex;align-items:center;gap:8px;padding:5px 10px 5px 4px;border-radius:10px;
   font-size:16px;font-weight:620;letter-spacing:-.4px;color:var(--ink);flex-shrink:0;

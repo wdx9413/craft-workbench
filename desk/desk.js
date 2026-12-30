@@ -24,7 +24,7 @@ const mod=/mac/i.test(navigator.platform)?'⌘':'Ctrl+';
 const prompt=el('prompt');
 
 let rev=-1,busy=false,online=false,selected='',anchor,health,lastInstall,diagnosing=false;
-let jobs=[],projects=[],clients=[],defaultPilot='',settings,notes=[],routingRules=[];
+let jobs=[],projects=[],clients=[],defaultPilot='',settings,notes=[],routingRules=[],configPath='';
 let groups=[],choice='',summary=false;
 let pendingClarify=null,handoffTarget=null,toastTimer=0;
 let attachedImages=[],draftSteps=[],openModelPicker='',openStepPicker=-1;
@@ -360,9 +360,9 @@ function showHomeState(){
 
 function liveRouteHint(){
   const text=prompt.value.trim();
+  if(!text)return '';
   const avail=availableActiveClients();
   const lead=names[defaultPilot]||names[avail[0]]||'';
-  if(!text)return lead?`默认领航员：${lead} · 支持 ${mod}V 粘贴截图`:'';
   const parts=[];
   const folderMatches=matchFolderNotes(notes,projects,text);
   if(folderMatches.length===1)parts.push(`目录：${folderMatches[0].name}`);
@@ -374,30 +374,42 @@ function liveRouteHint(){
   if(matchedRule){
     const steps=settings?.labs?.multiStep!==false&&matchedRule.steps?.length>1?matchedRule.steps:[{client:matchedRule.client}];
     parts.push(`分工：${steps.map(s=>names[s.client]||s.client).join(' → ')}`);
-  }else if(lead){
-    parts.push(`领航员：${lead}`);
+  }else if(folderMatches.length&&lead){
+    parts.push(`首选：${lead}`);
   }
   return parts.join(' · ');
+}
+
+function renderFollowupBanner(){
+  const banner=el('followupBanner');
+  if(!banner)return;
+  const cur=current()?.last;
+  const fu=cur?.pendingFollowup;
+  banner.replaceChildren();
+  if(!fu){banner.hidden=true;return;}
+  banner.hidden=false;
+  banner.append(
+    element('span',`已记下追问，本轮完成后自动继续：${fu.text}`),
+    button('取消',()=>act({action:'cancelFollowup',id:crypto.randomUUID(),parent:cur.id}))
+  );
 }
 
 function sync(){
   const prev=parent();
   const avail=availableActiveClients();
+  const canQueueFollowup=!!(prev&&active(prev));
   const reason=uncertain.has(selected)?'发送未确认，请先核对历史记录。':
-    conflict()?'原对话已变化，请改为新工作继续。':
+    conflict()?'原对话已变化，请回到首页重新发送。':
     !online?'正在连接本机工作台…':
-    prev&&active(prev)?'正在处理，可以先写下追问，或另开一件工作。':
-    prev&&!prev.resumable?'这次对话无法继续，可以另开一件工作。':
+    prev&&!active(prev)&&!prev.resumable?'这次对话无法继续，请点右上角 + 开始新工作。':
     !avail.length&&!local()?'暂无可用的 AI 工具，请点击右上角设置安装或登录。':'';
   el('send').disabled=busy||!prompt.value.trim()||(!local()&&!!reason);
   const routeEl=el('route');
-  const routeMsg=local()?'本地查看，不调用模型':(reason||(!prev?liveRouteHint():''));
+  const routeMsg=local()?'本地查看，不调用模型':(reason||(canQueueFollowup?(prompt.value.trim()?'发送后将在本轮结束自动继续':''):(!prev?liveRouteHint():'')));
   routeEl.textContent=routeMsg;
   routeEl.classList.toggle('warn',!!reason);
-  el('context').hidden=(!current()||summary&&!!prev)&&!conflict();
-  el('context').disabled=busy;
-  el('context').textContent=conflict()?'保留草稿，改为新工作':prev?'继续当前对话 · 改为新工作':'作为新工作发送 · 改为追问';
-  prompt.placeholder=prev&&needsReply(prev)?'直接回复这件事…':prev?'继续问，或告诉我哪里需要调整…':'说说你想推进的事…';
+  renderFollowupBanner();
+  prompt.placeholder=prev&&active(prev)?'随时输入追问，发送后将在本轮完成自动继续…':prev&&needsReply(prev)?'直接回复这件事…':prev?'继续追问，或告诉我哪里需要调整…':'说说你想推进的事…';
   el('quick').hidden=!selected;
   el('manage').hidden=!current()||current().last.superseded||current().last.state==='unknown';
   el('manage').disabled=busy;
@@ -512,10 +524,10 @@ function showRelatedMatches(){
   const matchedFolders=matchFolderNotes(notes,projects,prompt.value);
   const projectIdx=matchedFolders.length===1&&matchedFolders[0].projectIndex>=0?matchedFolders[0].projectIndex:(current()?.last?.project??inboxIndex());
   if(projectIdx<0)return;
-  const options=related(groups,projectIdx,prompt.value,selected);
+  const options=related(groups,projectIdx,prompt.value,selected,{recentOnly:true});
   for(const g of options){
     if(drafts.has(g.id)||uncertain.has(g.id))continue;
-    matches.append(button('继续「'+g.title+'」',()=>{
+    matches.append(button('归入进行中的「'+g.title+'」',()=>{
       const latest=groups.find(item=>item.id===g.id)?.last;
       if(busy||modal()||drafts.has(g.id)||latest?.id!==g.last.id||!latest.resumable)return;
       const text=prompt.value;
@@ -707,6 +719,23 @@ el('composer').onsubmit=async e=>{
   const prev=parent();
   if(prev){
     const dir=projects[prev.project];
+    if(active(prev)){
+      const wantsWrite=!dir.inbox&&writeIntent(text);
+      if(wantsWrite){
+        const ok=await confirmAction(`允许本轮结束后在「${dir.name}」继续修改执行？`,`目录：${dir.path}\n工具：${names[prev.client]}`);
+        if(!ok)return;
+      }
+      const ok=await act({
+        action:'followup',
+        id:crypto.randomUUID(),
+        parent:prev.id,
+        permission:wantsWrite?'ask':'read',
+        text,
+        attachmentIds:attachedImages.map(a=>a.id)
+      });
+      if(ok){resetDraft();showToast('已记下追问，本轮完成后自动继续');}
+      return;
+    }
     if(!dir.inbox&&writeIntent(text)){
       const ok=await confirmAction(`允许在「${dir.name}」继续执行修改？`,`目录：${dir.path}\n工具：${names[prev.client]}`);
       if(!ok)return;
@@ -910,6 +939,14 @@ function drawThread(reset=false){
         }));
       }
       if(summary)actions.append(button('返回首页',quick));
+      if(!summary&&!active(j)&&!j.restored&&['review','accepted','revise'].includes(j.state)){
+        actions.append(button('复制回复',async()=>{
+          try{
+            const {text}=await request({action:'output',id:j.id});
+            if(text){await navigator.clipboard.writeText(text);showToast('已复制回复内容');}
+          }catch{warn('复制失败，请手动选中复制。');}
+        }));
+      }
       if(!summary&&last&&j.state==='review'&&!needsReply(j)){
         actions.append(
           button('符合预期',()=>send('accept')),
@@ -989,8 +1026,14 @@ function renderHistoryModal(){
       const main=element('div',null,'history-main');
       main.append(element('div',g.title,'history-title'));
       const proj=projects[j.project]?.inbox?'':projects[j.project]?.name;
+      const chainTools=[];
+      for(const turn of g.turns){
+        const lbl=names[turn.client];
+        if(lbl&&chainTools.at(-1)!==lbl)chainTools.push(lbl);
+      }
+      const toolSummary=chainTools.join(' → ')+(g.turns.length>1?`（${g.turns.length} 轮）`:'');
       const time=new Date(j.created).toLocaleString('zh-CN',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'});
-      main.append(element('div',[proj,names[j.client],time,drafts.has(g.id)?'有草稿':''].filter(Boolean).join(' · '),'history-meta'));
+      main.append(element('div',[proj,toolSummary,time,drafts.has(g.id)?'有草稿':''].filter(Boolean).join(' · '),'history-meta'));
       row.append(dot,main,element('span',labels[key],'status-chip '+chipStyle));
       box.append(row);
     }
@@ -1141,10 +1184,15 @@ function renderSettingsTabs(){
   el('addRuleBtn').hidden=!isRouting;
   el('settingsSectionTitle').textContent=isTools?'AI 工具':isRouting?'任务分工':'实验室';
   el('settingsSectionSub').textContent=isTools
-    ?'按从上到下的顺序自动选用工具，第一位可用工具即默认领航员；额度不足或异常会自动顺延。'
+    ?'按从上到下的顺序自动选用工具，第一位可用工具即默认首选；额度不足或异常会自动顺延。'
     :isRouting
       ?'默认按「AI 工具」顺序自动分配；可为常用场景指定专属工具或 2–3 步接力流程。'
       :'按需开启前沿能力，成熟后会逐步进入默认主流程。';
+  const cfgHint=el('configPathHint');
+  if(cfgHint){
+    cfgHint.hidden=!configPath;
+    if(configPath)cfgHint.textContent=configPath.replace(/^\/Users\/[^/]+/,'~');
+  }
 }
 
 function renderLabsPane(){
@@ -1200,7 +1248,7 @@ async function promoteToolFirst(client){
   list.unshift(client);
   const ok=await act({action:'settings',id:crypto.randomUUID(),value:{order:list}});
   if(ok){
-    showToast(`已将 ${names[client]} 设为首选领航员`);
+    showToast(`已将 ${names[client]} 设为默认首选`);
     if(health&&el('settingsModal').open)renderHostCards(health,lastInstall);
   }
 }
@@ -1260,7 +1308,7 @@ function renderHostCards(hostsData,install){
     const chipCls=!available||cfg.paused?'':(login==='missing'||inCooldown)?'warn':'ok';
     top.append(element('span',statusText,'status-chip '+chipCls));
     if(available&&!cfg.paused&&defaultPilot===client){
-      top.append(element('span','默认领航员','lead-badge'));
+      top.append(element('span','默认首选','lead-badge'));
     }else if(available&&!cfg.paused&&login!=='missing'&&index>0){
       top.append(button('设为首选',()=>promoteToolFirst(client),'promote-btn'));
     }
@@ -1921,6 +1969,7 @@ function render(data){
   settings=data.settings;
   clients=data.clients||[];
   defaultPilot=data.defaultPilot||'';
+  if(typeof data.configPath==='string')configPath=data.configPath;
   notes=data.notes||[];
   routingRules=data.routing?.rules||[];
   if(data.quotas&&Array.isArray(health)){
@@ -2017,11 +2066,34 @@ prompt.onkeydown=e=>{
 };
 
 el('home').onclick=el('quick').onclick=quick;
-el('context').onclick=()=>{
-  choice=conflict()||parent()?'new':'continue';
-  if(choice==='continue')bindDraft();
-  sync();prompt.focus();
-};
+if(el('configPathHint')){
+  el('configPathHint').onclick=async()=>{
+    if(!configPath)return;
+    try{await navigator.clipboard.writeText(configPath);showToast('已复制配置文件路径');}catch{ /* ignore */ }
+  };
+}
+if(invoke){
+  const isMac=/mac/i.test(navigator.platform);
+  const controls=el(isMac?'winControlsMac':'winControlsWin');
+  if(controls)controls.hidden=false;
+  for(const btn of document.querySelectorAll('[data-win]')){
+    btn.onclick=()=>{
+      const actMap={min:'window_minimize',max:'window_toggle_maximize',close:'window_close'};
+      if(actMap[btn.dataset.win])invoke(actMap[btn.dataset.win]).catch(()=>{});
+    };
+  }
+  const bar=el('titlebar');
+  if(bar){
+    bar.addEventListener('mousedown',e=>{
+      if(e.button!==0||e.target.closest('button,a,input,select'))return;
+      invoke('window_start_dragging').catch(()=>{});
+    });
+    bar.addEventListener('dblclick',e=>{
+      if(e.target.closest('button,a,input,select'))return;
+      invoke('window_toggle_maximize').catch(()=>{});
+    });
+  }
+}
 
 el('historyBtn').onclick=()=>openHistoryModal();
 el('archiveBtn').onclick=()=>openArchiveModal('folder');

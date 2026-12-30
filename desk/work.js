@@ -101,14 +101,22 @@ function words(text){
   return tokens;
 }
 // A match is only a shortcut. Never select a different native thread automatically.
-export function related(groups,project,text,exclude){
+export function related(groups,project,text,exclude,options){
   const q=text.trim();
   if(!q||newGoal.test(q)||localQuestion(q))return [];
   const resume=resumeGoal.test(q);
+  const recentOnly=options?.recentOnly===true;
+  const now=options?.now??Date.now();
+  const maxAgeMs=options?.maxAgeMs??(12*3600*1000);
   const terms=words(q.slice(0,200));
   const scored=[];
   for(const g of groups){
     if(g.id===exclude||g.last.project!==project||!g.last.resumable)continue;
+    if(recentOnly){
+      if(g.section==='history'||g.last.filed||g.last.state==='accepted')continue;
+      const lastAt=g.last.ended||g.last.created||0;
+      if(lastAt&&now-lastAt>maxAgeMs)continue;
+    }
     const haystack=words([g.title,...g.turns.filter(t=>!t.restored).map(t=>t.title)].join(' '));
     let score=0;
     for(const t of terms)if(haystack.has(t))score+=/^[a-z0-9]/.test(t)?3:1;

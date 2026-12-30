@@ -21,8 +21,8 @@ import {
   openLedger,defaultRoutingState,normalizeRoutingRule,
   detectRoutingInstruction,recordRoutingEvidence,matchRoutingRule
 } from '../scripts/ledger.mjs';
-import {queue,COOLDOWN_MS} from '../scripts/desk.mjs';
-import {matchFolderNotes,needsFolderIntent,writeIntent} from '../desk/work.js';
+import {queue,COOLDOWN_MS,STALE_SESSION_MS,staleSessionRotation} from '../scripts/desk.mjs';
+import {matchFolderNotes,needsFolderIntent,writeIntent,related,conversations} from '../desk/work.js';
 
 function makeDir(t,name='wb-v2-'){
   const root=realpathSync(mkdtempSync(join(tmpdir(),name)));
@@ -701,4 +701,70 @@ test('multi-window quota parsing extracts 5-hour + weekly windows for Codex Plus
   assert.ok(seenQuota);
   const c3=parseClaudeQuota(seenQuota);
   assert.deepEqual(c3.windows.map(w=>[w.label,w.remainingPercent]),[['5 小时额度',80],['本周额度',90]]);
+});
+
+test('readable workbench.json config persists, hot-reloads edits, stale coding sessions rotate, and running followups auto-continue',async t=>{
+  const root=makeDir(t);
+  const dirA=join(root,'proj');mkdirSync(dirA);
+  const dataDir=join(root,'db');
+  const cfgFile=join(root,'workbench.json');
+  const {calls,launch}=mockRunner();
+
+  // 1. Config file auto-created & updated on UI actions.
+  const q=queue([dirA],{env:{},find:n=>n,launch,ledger:openLedger(dataDir),configPath:cfgFile});
+  t.after(()=>q.close());
+  assert.equal(q.snapshot().configPath,cfgFile);
+  q.apply({id:randomUUID(),action:'settings',value:{order:['claude','codex','agy'],labs:{fastExec:false}}});
+  const savedDoc=JSON.parse(readFileSync(cfgFile,'utf8'));
+  assert.deepEqual(savedDoc.order,['claude','codex','agy']);
+  assert.equal(savedDoc.labs.fastExec,false);
+
+  // Hot reload external edit to workbench.json.
+  savedDoc.order=['agy','codex','claude'];
+  savedDoc.labs.fastExec=true;
+  writeFileSync(cfgFile,JSON.stringify(savedDoc,null,2)+'\n');
+  await new Promise(r=>setTimeout(r,350));
+  assert.deepEqual(q.snapshot().settings.order,['agy','codex','claude']);
+  assert.equal(q.snapshot().settings.labs.fastExec,true);
+
+  // 2. Stale coding session rotation (24h expired write OR Git HEAD moved).
+  const now=Date.now();
+  const basePrev={state:'review',permission:'ask',output:'已完成修改',goal:'修 bug',title:'修 bug',ended:now-1000,gitHead:'main@aaa111'};
+  assert.equal(staleSessionRotation(basePrev,'main@aaa111',now),'');
+  assert.match(staleSessionRotation(basePrev,'main@bbb222',now),/repo_changed/);
+  assert.match(staleSessionRotation({...basePrev,ended:now-STALE_SESSION_MS-1000},'main@aaa111',now),/stale_24h/);
+
+  // 3. Running follow-up queues cleanly and auto-launches when current turn finishes.
+  const id1=randomUUID();
+  q.apply({id:id1,action:'submit',project:0,kind:'code',client:'codex',text:'先分析代码'});
+  assert.equal(q.snapshot().jobs.find(j=>j.id===id1).state,'running');
+  const fuId=randomUUID();
+  q.apply({id:fuId,action:'followup',parent:id1,text:'顺便补上单测',permission:'read'});
+  assert.equal(q.snapshot().jobs.find(j=>j.id===id1).pendingFollowup.text,'顺便补上单测');
+  // Cancel works cleanly, then re-queue and finish turn 1 to verify auto-dispatch!
+  q.apply({id:randomUUID(),action:'cancelFollowup',parent:id1});
+  assert.equal(q.snapshot().jobs.find(j=>j.id===id1).pendingFollowup,null);
+  q.apply({id:fuId,action:'followup',parent:id1,text:'顺便补上单测',permission:'read'});
+  const countBefore=calls.length;
+  calls.at(-1).child.finish('分析完成');
+  assert.equal(calls.length,countBefore+1);
+  const fuJob=q.snapshot().jobs.find(j=>j.id===fuId);
+  assert.equal(fuJob.task,id1);
+  assert.equal(fuJob.state,'running');
+  calls.at(-1).child.finish('单测补完了');
+
+  // 4. Recent-only related() excludes accepted or >12h tasks, and frameless clean HTML contract holds.
+  const groups=conversations([
+    {id:'t1',task:'t1',title:'修复模型下拉',state:'review',project:0,client:'codex',resumable:true,created:now-3600*1000},
+    {id:'t2',task:'t2',title:'修复模型样式',state:'accepted',project:0,client:'codex',resumable:true,created:now-1000},
+    {id:'t3',task:'t3',title:'修复模型加载',state:'review',project:0,client:'codex',resumable:true,created:now-20*3600*1000}
+  ]);
+  assert.deepEqual(related(groups,0,'修复模型',null,{recentOnly:true,now}).map(g=>g.id),['t1']);
+
+  const html=readFileSync(new URL('../desk/index.html',import.meta.url),'utf8');
+  assert.match(html,/id="winControlsMac"/);
+  assert.match(html,/id="winControlsWin"/);
+  assert.match(html,/id="followupBanner"/);
+  assert.match(html,/id="configPathHint"/);
+  assert.doesNotMatch(html,/Craft 领航员|id="context"/);
 });

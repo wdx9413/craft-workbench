@@ -365,6 +365,35 @@ fn hide_main_window(window: tauri::WebviewWindow) -> Result<(), String> {
 }
 
 #[tauri::command]
+fn window_minimize(window: tauri::WebviewWindow) -> Result<(), String> {
+    require_main(&window)?;
+    window.minimize().map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+fn window_toggle_maximize(window: tauri::WebviewWindow) -> Result<(), String> {
+    require_main(&window)?;
+    if window.is_maximized().map_err(|error| error.to_string())? {
+        window.unmaximize().map_err(|error| error.to_string())
+    } else {
+        window.maximize().map_err(|error| error.to_string())
+    }
+}
+
+#[tauri::command]
+fn window_close(window: tauri::WebviewWindow) -> Result<(), String> {
+    require_main(&window)?;
+    // Hiding keeps running AI tasks alive in the background; explicit Quit exits.
+    window.hide().map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+fn window_start_dragging(window: tauri::WebviewWindow) -> Result<(), String> {
+    require_main(&window)?;
+    window.start_dragging().map_err(|error| error.to_string())
+}
+
+#[tauri::command]
 fn confirm_app_exit(window: tauri::WebviewWindow, app: AppHandle) -> Result<(), String> {
     require_main(&window)?;
     ALLOW_EXIT.store(true, Ordering::SeqCst);
@@ -385,11 +414,11 @@ fn update_tray_status(window: tauri::WebviewWindow, app: AppHandle, active: usiz
         };
         let _ = tray.set_title(Some(&title));
         let tip = if decisions > 0 {
-            format!("Craft 领航员 · {decisions} 件等你决定")
+            format!("Craft · {decisions} 件等你决定")
         } else if active > 0 {
-            format!("Craft 领航员 · {active} 件后台执行中")
+            format!("Craft · {active} 件后台执行中")
         } else {
-            "Craft 领航员".to_string()
+            "Craft".to_string()
         };
         let _ = tray.set_tooltip(Some(&tip));
     }
@@ -481,7 +510,8 @@ pub fn run() {
             let mut window = WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
                 .theme(Some(tauri::Theme::Light))
                 .background_color(tauri::window::Color(249, 250, 252, 255))
-                .title("Craft 领航员")
+                .decorations(false)
+                .title("Craft")
                 .inner_size(1200.0, 800.0)
                 .min_inner_size(380.0, 400.0);
             if !debug_args.is_empty() {
@@ -498,13 +528,13 @@ pub fn run() {
                 }
             });
             // System tray / macOS menu bar icon for quiet background visibility.
-            if let Ok(open_item) = MenuItem::with_id(app, "open", "打开 Craft 领航员", true, None::<&str>) {
+            if let Ok(open_item) = MenuItem::with_id(app, "open", "打开 Craft", true, None::<&str>) {
                 if let Ok(new_item) = MenuItem::with_id(app, "new", "新建工作", true, None::<&str>) {
                     if let Ok(quit_item) = MenuItem::with_id(app, "quit", "退出 Craft", true, None::<&str>) {
                         if let Ok(menu) = Menu::with_items(app, &[&open_item, &new_item, &quit_item]) {
                             let mut builder = TrayIconBuilder::with_id("craft-tray")
                                 .menu(&menu)
-                                .tooltip("Craft 领航员")
+                                .tooltip("Craft")
                                 .on_menu_event(|app, event| match event.id.as_ref() {
                                     "open" => show_main(app),
                                     "new" => show_main(app),
@@ -542,7 +572,7 @@ pub fn run() {
             let _ = app.global_shortcut().register(shortcut);
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![open_embedded_page, open_external_url, install_cli, open_managed_browser, notify, hide_main_window, confirm_app_exit, update_tray_status, workbench_request, workbench_startup_error, entry_window_mode, choose_project_folder, choose_reference_files, open_result_path])
+        .invoke_handler(tauri::generate_handler![open_embedded_page, open_external_url, install_cli, open_managed_browser, notify, hide_main_window, window_minimize, window_toggle_maximize, window_close, window_start_dragging, confirm_app_exit, update_tray_status, workbench_request, workbench_startup_error, entry_window_mode, choose_project_folder, choose_reference_files, open_result_path])
         .build(tauri::generate_context!())
         .expect("error while building Craft Workbench")
         .run(|app, event| {

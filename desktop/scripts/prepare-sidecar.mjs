@@ -21,7 +21,7 @@ async function prepareSidecar(){
   await rm(dest,{recursive:true,force:true});
   await mkdir(join(dest,'scripts'),{recursive:true});
   await copyFile(binary,join(dest,process.platform==='win32'?'node.exe':'node'));
-  for(const file of ['desk','desktop','pilot','native','ledger','hosts','notes']){
+  for(const file of ['desk','desktop','pilot','native','ledger','hosts','notes','config']){
     await copyFile(join(root,'scripts',file+'.mjs'),join(dest,'scripts',file+'.mjs'));
   }
 }
