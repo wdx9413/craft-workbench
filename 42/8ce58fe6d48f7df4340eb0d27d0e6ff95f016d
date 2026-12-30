@@ -1,0 +1,31 @@
+scripts/desk.mjs
+  s_84ec1d57822c51::t_b041519b66c33f 5-6,502-540,542,550,556,664-682,700
+tests/tauri-desktop-contract.test.ts
+  s_84ec1d57822c51::t_f17e98854521c2 76-77,80-81
+desk/desk.js
+  s_84ec1d57822c51::t_ca0d356c1834e2 371,374-375,437-441,446-449,451-454,456,460,466-468,470-471,474-480,485,487,492-536,835-849,2335-2377,2384-2389,2555-2561
+tests/workbench-v2.test.mjs
+  s_84ec1d57822c51::t_3a9c00488f9d0d 860-903
+desk/index.html
+  s_84ec1d57822c51::t_9d86274f34d445 17-18
+desktop/src-tauri/src/lib.rs
+  s_84ec1d57822c51::t_338cc0238a7b94 40-111,604-605,611-630,677
+desk/desk.css
+  s_84ec1d57822c51::t_7ad4b777ca3aca 265,268-270,272-283
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.10",
+  "base_commit_sha": "428ce58fe6d48f7df4340eb0d27d0e6ff95f016d",
+  "prompts": {},
+  "sessions": {
+    "s_84ec1d57822c51": {
+      "agent_id": {
+        "tool": "antigravity",
+        "id": "e8b20316-44e7-4c4f-af3a-2619bce43605",
+        "model": "gemini-4-neon-high"
+      },
+      "human_author": "weidongxuan <weidongxuan@didiglobal.com>"
+    }
+  }
+}
