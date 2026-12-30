@@ -217,6 +217,54 @@ function agyGroupDisplayName(name){
   return s||'其他模型';
 }
 
+export function parseClaudeQuota(payload,previous){
+  if(!payload||typeof payload!=='object')return null;
+  const info=payload.rate_limit_info||payload.rate_limits||payload;
+  if(!info||typeof info!=='object')return null;
+  const map=new Map();
+  if(Array.isArray(previous?.windows)){
+    for(const w of previous.windows)map.set(w.window,w);
+  }
+  const labelMap={
+    five_hour:{window:'5h',label:'5 小时额度',rank:1},
+    '5h':{window:'5h',label:'5 小时额度',rank:1},
+    seven_day:{window:'weekly',label:'本周额度',rank:2},
+    weekly:{window:'weekly',label:'本周额度',rank:2},
+    seven_day_opus:{window:'weekly_opus',label:'Opus 本周',rank:3},
+    seven_day_sonnet:{window:'weekly_sonnet',label:'Sonnet 本周',rank:4}
+  };
+  const toUsedPct=(item)=>{
+    if(typeof item?.used_percentage==='number'&&Number.isFinite(item.used_percentage))return item.used_percentage;
+    if(typeof item?.usedPercent==='number'&&Number.isFinite(item.usedPercent))return item.usedPercent;
+    if(typeof item?.utilization==='number'&&Number.isFinite(item.utilization)){
+      return item.utilization>0&&item.utilization<=1?item.utilization*100:item.utilization;
+    }
+    return null;
+  };
+  const upsert=(rawType,item)=>{
+    const meta=labelMap[String(rawType||'').toLowerCase()];
+    if(!meta||!item||typeof item!=='object')return;
+    const used=toUsedPct(item);
+    if(used===null)return;
+    const remainingPercent=clampPercent(100-used);
+    if(remainingPercent===null)return;
+    const resetsAt=item.resetsAt??item.resets_at??item.reset_time??null;
+    map.set(meta.window,{label:meta.label,window:meta.window,remainingPercent,resetsAt,rank:meta.rank});
+  };
+  const unified=info.unifiedWindows||info.rate_limits||info;
+  for(const key of ['five_hour','seven_day','seven_day_opus','seven_day_sonnet']){
+    if(unified?.[key])upsert(key,unified[key]);
+  }
+  if(info.rateLimitType)upsert(info.rateLimitType,info);
+  const windows=[...map.values()]
+    .sort((a,b)=>(labelMap[a.window]?.rank||9)-(labelMap[b.window]?.rank||9))
+    .map(({label,window,remainingPercent,resetsAt})=>({label,window,remainingPercent,resetsAt}));
+  if(!windows.length)return null;
+  const remainingPercent=Math.min(...windows.map(w=>w.remainingPercent));
+  const nearest=windows.find(w=>w.resetsAt)||windows[0];
+  return {remainingPercent,resetsAt:nearest?.resetsAt??null,windows};
+}
+
 export function parseAgyQuota(payload){
   if(!payload||typeof payload!=='object')return null;
   // 1. Official structured `agy usage --json` groups & buckets (has exact remaining_fraction, window, reset_time).

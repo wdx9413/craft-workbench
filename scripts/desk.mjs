@@ -5,7 +5,7 @@ import {readFileSync,realpathSync,statSync,lstatSync,existsSync,mkdirSync,writeF
 import {basename,dirname,join,sep,isAbsolute} from 'node:path';
 import {homedir} from 'node:os';
 import {executable,brief,decide} from './pilot.mjs';
-import {childEnvironment,hostManager,hosts} from './hosts.mjs';
+import {childEnvironment,hostManager,hosts,parseClaudeQuota} from './hosts.mjs';
 import {argumentsFor,conversation,validSession,EFFORT_LEVELS} from './native.mjs';
 import {
   openLedger,outcomes,correction,learn,preferences,styleFor,
@@ -264,6 +264,7 @@ export function queue(dirs,{env=process.env,launch=spawn,find=executable,notify=
     signedOut=new Set(results.filter(h=>h.login==='missing').map(h=>h.client));
     for(const h of results){
       if(h.quota&&typeof h.quota.remainingPercent==='number')quotas.set(h.client,h.quota);
+      else if(h.client==='claude'&&quotas.has('claude'))h.quota=quotas.get('claude');
       else quotas.delete(h.client);
       if(Array.isArray(h.modelCatalog)&&h.modelCatalog.length)modelCatalogs.set(h.client,h.modelCatalog);
     }
@@ -560,6 +561,11 @@ export function queue(dirs,{env=process.env,launch=spawn,find=executable,notify=
     const toolCfgConv=settings.tools[j.client]||{};
     const receive=conversation({...j,text:input,cwd:dir.root,model:j.modelOverride||toolCfgConv.model||'',effort:j.effortOverride||toolCfgConv.effort||''},{
       usage:n=>{if(Number.isSafeInteger(n)&&n>0)j.load=Math.max(j.load,n);},
+      quota:payload=>{
+        if(j.client!=='claude')return;
+        const parsed=parseClaudeQuota(payload,quotas.get('claude'));
+        if(parsed){quotas.set('claude',parsed);changed();}
+      },
       activity:label=>{
         j.activity={label:clean(String(label)).slice(0,80),count:(j.activity?.count||0)+1};
         changed();

@@ -160,6 +160,8 @@ export function conversation(job, io) {
           response:allow?{behavior:'allow',updatedInput:r.input}:{behavior:'deny',message:'未获本次授权'}}});
         if(!ready||r?.subtype!=='can_use_tool')return reply(false);
         question(r.tool_name+' '+JSON.stringify(r.input),reply);
+      } else if (m.type==='rate_limit_event' && m.rate_limit_info) {
+        io.quota?.(m);
       } else if (m.type==='stream_event' && m.event?.type==='content_block_start' && m.event?.content_block?.type==='tool_use') {
         if(ready)io.activity?.(humanToolLabel(m.event.content_block.name));
       } else if (m.type==='stream_event' && m.event?.delta?.type==='text_delta') {

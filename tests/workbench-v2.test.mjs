@@ -13,8 +13,8 @@ import {
 } from '../scripts/notes.mjs';
 import {
   parseCodexQuota,parseCodexHooks,parseCodexModels,parseCodexModelCatalog,
-  readClaudeModelCatalog,parseAgyQuota,parseAgyModelCatalog,isExplicitLoggedOut,
-  defaultCodexProbe,hostManager,CLAUDE_MODELS
+  readClaudeModelCatalog,parseClaudeQuota,parseAgyQuota,parseAgyModelCatalog,
+  isExplicitLoggedOut,defaultCodexProbe,hostManager,CLAUDE_MODELS
 } from '../scripts/hosts.mjs';
 import {argumentsFor,conversation,resolveAgyModelId} from '../scripts/native.mjs';
 import {
@@ -682,4 +682,23 @@ test('multi-window quota parsing extracts 5-hour + weekly windows for Codex Plus
   assert.equal(agyDual.windows[1].resetsAt,'2027-01-04T07:36:47Z');
   assert.equal(agyDual.extraGroups.length,1);
   assert.equal(agyDual.extraGroups[0].name,'Claude / GPT');
+
+  // Claude Pro/Max stream-json rate_limit_event (both incremental single-window and unifiedWindows).
+  const c1=parseClaudeQuota({type:'rate_limit_event',rate_limit_info:{rateLimitType:'five_hour',utilization:0.28,resetsAt:1800000000}});
+  assert.equal(c1.remainingPercent,72);
+  assert.deepEqual(c1.windows.map(w=>[w.label,w.remainingPercent]),[['5 小时额度',72]]);
+  const c2=parseClaudeQuota({type:'rate_limit_event',rate_limit_info:{rateLimitType:'seven_day',utilization:0.15,resetsAt:1800500000}},c1);
+  assert.equal(c2.remainingPercent,72);
+  assert.deepEqual(c2.windows.map(w=>[w.label,w.remainingPercent]),[['5 小时额度',72],['本周额度',85]]);
+
+  // Verify Claude conversation() forwards rate_limit_event to io.quota cleanly.
+  let seenQuota=null;
+  const recvClaude=conversation({client:'claude',permission:'read',cwd:'/tmp',text:'hi'},{
+    write:()=>{},session:()=>{},text:()=>{},ask:()=>{},done:()=>{},
+    quota:q=>{seenQuota=q;}
+  });
+  recvClaude({type:'rate_limit_event',rate_limit_info:{unifiedWindows:{five_hour:{utilization:0.2,resetsAt:1800000000},seven_day:{utilization:0.1,resetsAt:1800500000}}}});
+  assert.ok(seenQuota);
+  const c3=parseClaudeQuota(seenQuota);
+  assert.deepEqual(c3.windows.map(w=>[w.label,w.remainingPercent]),[['5 小时额度',80],['本周额度',90]]);
 });
