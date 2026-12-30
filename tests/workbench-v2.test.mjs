@@ -1178,7 +1178,7 @@ test('desk UI removes analyze-vs-execute confirmation gates, uses split-pane his
   assert.match(html,/id="systemPermSection"/);
   assert.match(html,/id="historyThread"/);
   assert.match(html,/id="historyComposer"/);
-  assert.match(html,/id="historyToolSelect"/);
+  assert.doesNotMatch(html,/id="historyToolSelect"/);
   assert.match(html,/id="icon-copy"/);
   assert.match(html,/id="icon-archive"/);
 });

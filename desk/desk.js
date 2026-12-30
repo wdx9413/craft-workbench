@@ -545,27 +545,6 @@ function syncHistoryComposer(){
     :(active(prev)?'随时输入追问，本轮完成后自动继续…':needsReply(prev)?'直接回复这件事…':'继续追问，或告诉我哪里需要调整…');
   input.readOnly=busy;
   sendBtn.disabled=busy||!online||!input.value.trim();
-  const toolSel=el('historyToolSelect');
-  if(toolSel){
-    const avail=availableActiveClients();
-    const allowSwitch=!active(prev)&&['review','accepted','revise'].includes(prev.state)&&settings?.labs?.multiStep!==false&&avail.length>1;
-    toolSel.hidden=!allowSwitch;
-    if(allowSwitch){
-      const opts=avail.includes(prev.client)?avail:[prev.client,...avail];
-      const sig=opts.join(',');
-      if(toolSel.dataset.sig!==sig){
-        toolSel.dataset.sig=sig;
-        toolSel.replaceChildren(...opts.map(c=>{
-          const o=document.createElement('option');
-          o.value=c;
-          o.textContent=c===prev.client?`${names[c]||c}（原会话）`:`换由 ${names[c]||c}`;
-          return o;
-        }));
-      }
-      toolSel.value=handoffTarget?.client||prev.client;
-      toolSel.disabled=busy;
-    }
-  }
   renderFollowupBanner();
   const hb=el('historyHandoffBar');
   if(hb){
@@ -574,8 +553,8 @@ function syncHistoryComposer(){
     else{
       hb.hidden=false;
       hb.append(
-        element('span',`本条将携带结论切换至 ${names[handoffTarget.client]} 继续`),
-        button('改回原会话',()=>{handoffTarget=null;syncHistoryComposer();})
+        element('span',`换由 ${names[handoffTarget.client]} 继续`),
+        button('取消',()=>{handoffTarget=null;syncHistoryComposer();})
       );
     }
   }
@@ -2742,16 +2721,6 @@ if(el('historyThread')){
   el('historyThread').addEventListener('wheel',releasePin,{passive:true});
   el('historyThread').addEventListener('pointerdown',releasePin,{passive:true});
   el('historyThread').addEventListener('touchstart',releasePin,{passive:true});
-}
-if(el('historyToolSelect')){
-  el('historyToolSelect').onchange=e=>{
-    const prev=current()?.last;
-    if(!prev)return;
-    const chosen=e.target.value;
-    handoffTarget=chosen&&chosen!==prev.client?{fromId:prev.id,project:prev.project,client:chosen}:null;
-    syncHistoryComposer();
-    el('historyPrompt')?.focus();
-  };
 }
 if(el('historyPrompt')){
   const hp=el('historyPrompt');
