@@ -1,0 +1,29 @@
+desk/index.html
+  s_ea1291847b1674::t_113542c2bd4782 101-120,122-131
+tests/desk.test.mjs
+  s_ea1291847b1674::t_3af7f4fe4fde2e 252
+desk/desk.css
+  s_ea1291847b1674::t_aa9a36f641dc41 314-348,456
+scripts/desk.mjs
+  s_ea1291847b1674::t_18a3b8f8806108 1266
+tests/workbench-v2.test.mjs
+  s_ea1291847b1674::t_6661f220195b03 1162,1168,1171-1172
+desk/desk.js
+  s_ea1291847b1674::t_f099b169253507 265,267-279,281-282,285,287-288,290,292,295,318,321,323-324,352,410,413-455,460,464,468-473,475,1069-1073,1075-1088,1090-1091,1095,1099,1114,1138,1146,1149,1156-1162,1171,1183-1184,1187-1195,1197,1199-1203,1239,1256,2515-2566
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.10",
+  "base_commit_sha": "9b095d9f5a64f6e4f64c891480a53f0fc20f525e",
+  "prompts": {},
+  "sessions": {
+    "s_ea1291847b1674": {
+      "agent_id": {
+        "tool": "antigravity",
+        "id": "775617ed-9b0b-4f3d-a874-7966770fecdc",
+        "model": "gemini-4-neon-high"
+      },
+      "human_author": "weidongxuan <weidongxuan@didiglobal.com>"
+    }
+  }
+}
