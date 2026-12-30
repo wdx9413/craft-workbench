@@ -2055,20 +2055,20 @@ el('settingsModal').addEventListener('click',()=>{
   if(openModelPicker){openModelPicker='';if(health)renderHostCards(health,lastInstall);}
   if(openStepPicker!==-1){openStepPicker=-1;renderStepEditor();}
 });
-el('settingsModal').addEventListener('cancel',e=>{
-  if(openModelPicker){
-    e.preventDefault();openModelPicker='';if(health)renderHostCards(health,lastInstall);
-  }else if(openStepPicker!==-1){
-    e.preventDefault();openStepPicker=-1;renderStepEditor();
-  }else if(!el('ruleEditor').hidden){
-    e.preventDefault();hideRuleEditor();
+document.addEventListener('keydown',e=>{
+  if(e.key!=='Escape')return;
+  if(el('settingsModal').open){
+    if(openModelPicker){
+      e.preventDefault();e.stopPropagation();openModelPicker='';if(health)renderHostCards(health,lastInstall);
+    }else if(openStepPicker!==-1){
+      e.preventDefault();e.stopPropagation();openStepPicker=-1;renderStepEditor();
+    }else if(!el('ruleEditor').hidden){
+      e.preventDefault();e.stopPropagation();hideRuleEditor();
+    }
+  }else if(el('archiveModal').open&&!el('noteEditor').hidden){
+    e.preventDefault();e.stopPropagation();hideNoteEditor();
   }
-});
-el('archiveModal').addEventListener('cancel',e=>{
-  if(!el('noteEditor').hidden){
-    e.preventDefault();hideNoteEditor();
-  }
-});
+},true);
 el('ruleScenario').oninput=renderScenePresets;
 el('refreshHosts').onclick=()=>diagnose(true);
 el('addRuleBtn').onclick=()=>{if(!el('ruleEditor').hidden&&!editingRuleId)hideRuleEditor();else showRuleEditor();};
