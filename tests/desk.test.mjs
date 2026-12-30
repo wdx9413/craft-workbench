@@ -60,9 +60,10 @@ test('one operation per click, isolated roots run in parallel, same checkout wai
   assert.deepEqual(calls.map(c=>c.bin),['codex','agy']);
   calls[0].child.begin();
   assert.equal(calls[0].args[calls[0].args.indexOf('--sandbox')+1],'read-only');assert.ok(calls[1].args.includes('--sandbox'));
-  assert.equal(calls[0].options.env.SC_TASK_ID,a.id);
+  assert.equal(calls[0].options.env.CRAFT_WORKBENCH_TASK_ID,a.id);
+  assert.equal(calls[0].options.env.SC_TASK_ID,undefined);
   assert.equal(calls[0].options.env.CODEX_THREAD_ID,undefined);
-  assert.deepEqual(calls[0].options.env,{PWD:dirs[3],SC_TASK_ID:a.id});
+  assert.deepEqual(calls[0].options.env,{PWD:dirs[3],CRAFT_WORKBENCH_TASK_ID:a.id});
   assert.equal(calls[0].child.lines.at(-1),a.text);
   assert.equal(calls[0].args.includes(a.text),false);
   assert.equal(calls[0].options.shell,false);
@@ -650,7 +651,8 @@ test('only completed read turns can rotate, with bounded handoff and no write re
   const next={...job(0),parent:item.id,text:'继续总结'};q.apply(next);
   assert.equal(calls[1].args.includes('resume'),false);
   assert.match(calls[1].child.lines[0],/已完成调研/);
-  assert.equal(calls[1].options.env.SC_TASK_ID,item.id);
+  assert.equal(calls[1].options.env.CRAFT_WORKBENCH_TASK_ID,item.id);
+  assert.equal(calls[1].options.env.SC_TASK_ID,undefined);
   assert.equal(q.snapshot().jobs.at(-1).renewed,true);
   calls[1].child.finish('new reply');
   q.apply({...job(0),parent:next.id});

@@ -833,7 +833,9 @@ export function queue(dirs,{env=process.env,launch=spawn,find=executable,notify=
       j.load+=input.length;
       j.state='running';save(j);
       const envChild=childEnvironment(env,dir.root);
-      envChild.SC_TASK_ID=j.task;
+      // Pass Workbench's own work ID separately so it never collides with
+      // craft-super-code / craft-context managed SC_TASK_ID leases.
+      envChild.CRAFT_WORKBENCH_TASK_ID=j.task;
       const toolCfg=settings.tools[j.client]||{};
       const effectiveModel=j.modelOverride||toolCfg.model||'';
       const effectiveEffort=j.effortOverride||toolCfg.effort||'';

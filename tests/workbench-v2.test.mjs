@@ -20,9 +20,10 @@ import {
 } from '../scripts/hosts.mjs';
 import {argumentsFor,conversation,resolveAgyModelId,readNativeTranscript,readNativeSessionMetrics} from '../scripts/native.mjs';
 import {
-  openLedger,defaultRoutingState,normalizeRoutingRule,
+  openLedger,outcomes,defaultRoutingState,normalizeRoutingRule,
   detectRoutingInstruction,recordRoutingEvidence,matchRoutingRule
 } from '../scripts/ledger.mjs';
+import {decide} from '../scripts/pilot.mjs';
 import {queue,start,COOLDOWN_MS,STALE_SESSION_MS,ROLLOVER_COMPACTIONS,ROLLOVER_CONTEXT_PCT,staleSessionRotation} from '../scripts/desk.mjs';
 import {matchFolderNotes,needsFolderIntent,writeIntent,related,conversations} from '../desk/work.js';
 
@@ -1371,4 +1372,48 @@ test('multi-folder related() recalls hydrated/multi-dir conversations and 3-comp
   assert.equal(jobB.renewed,true);
   assert.equal(jobB.rolloverReason,'compacted_3x');
   callB.child.finish('收尾完成');
+});
+
+test('P0 task identity separation and P1 first-pass denominator alignment with personal-agent-kit',t=>{
+  const root=makeDir(t,'wb-p0p1-');
+  const dirA=join(root,'proj');mkdirSync(dirA);
+  const {calls,launch}=mockRunner();
+  const q=queue([dirA],{env:{SC_TASK_ID:'foreign-sc-task',CRAFT_WORKBENCH_TASK_ID:'stale-wb'},find:n=>n,launch});
+  t.after(()=>q.close());
+
+  // P0: Workbench passes its own CRAFT_WORKBENCH_TASK_ID and never pollutes SC_TASK_ID across clients.
+  for(const client of ['codex','claude','agy']){
+    const id=randomUUID();
+    q.apply({id,action:'submit',project:0,client,kind:'code',permission:'ask',text:`run on ${client}`});
+    const env=calls.at(-1).options.env;
+    assert.equal(env.CRAFT_WORKBENCH_TASK_ID,id);
+    assert.equal(env.SC_TASK_ID,undefined);
+    calls.at(-1).child.finish('done');
+  }
+
+  // P1: Unaccepted revised tasks count in the reviewed denominator (matching personal-agent-kit's 1/2 = 50% instead of 1/1 = 100%).
+  const now=Date.now();
+  const stats=outcomes([
+    {task:'t1',kind:'code',client:'codex',created:now-1000,decisions:1,feedback:'accept'},
+    {task:'t2',kind:'code',client:'codex',created:now-500,decisions:1,feedback:'revise'}
+  ],now);
+  assert.equal(stats.first,1);
+  assert.equal(stats.accepted,1);
+  assert.equal(stats.reviewed,2);
+  assert.deepEqual(stats.firstPass,[1,2]);
+  assert.equal(stats.routing.code.codex.reviewed,2);
+  assert.equal(stats.routing.code.codex.first,1);
+
+  // rankByHistory uses reviewed denominator when present (Codex 2/4 = 50% loses to Claude 2/3 = 67%).
+  const plan=decide({
+    command:'new',kind:'code',
+    routing:{
+      code:{
+        codex:{accepted:2,reviewed:4,first:2,tokens:0,measured:0},
+        claude:{accepted:3,reviewed:3,first:2,tokens:0,measured:0}
+      }
+    }
+  },[],['codex','claude']);
+  assert.equal(plan.client,'claude');
+  assert.match(plan.reason,/2\/3/);
 });

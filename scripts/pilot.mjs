@@ -79,21 +79,25 @@ export function brief(file) {
 }
 
 function rankByHistory(pool, stats) {
-  // Compare like-for-like first pass rates. Partial costs are never treated as free.
+  // Compare like-for-like first pass rates aligned with Kit's reviewed denominator.
+  // Partial costs are never treated as free.
+  const denomOf=row=>Number.isSafeInteger(row?.reviewed)?row.reviewed:row?.accepted;
   const complete=pool.every(c=>{
     const row=stats?.[c];
+    const denom=denomOf(row);
     return row && ['accepted','first','measured','tokens'].every(k=>Number.isSafeInteger(row[k]) && row[k]>=0)
-      && row.accepted>=3 && row.first<=row.accepted && row.measured<=row.accepted;
+      && Number.isSafeInteger(denom) && denom>=3 && row.accepted<=denom && row.first<=row.accepted && row.measured<=row.accepted;
   });
   if (!complete || pool.length<2) return false;
-  const costs=pool.every(c=>stats[c].measured===stats[c].accepted);
+  const costs=pool.every(c=>stats[c].accepted>0 && stats[c].measured===stats[c].accepted);
   pool.sort((a,b)=>{
     const x=stats[a], y=stats[b];
-    return y.first/y.accepted-x.first/x.accepted ||
+    return y.first/denomOf(y)-x.first/denomOf(x) ||
       (costs ? x.tokens/x.accepted-y.tokens/y.accepted : 0);
   });
   const winner=stats[pool[0]];
-  return '同类验收首过 '+winner.first+'/'+winner.accepted+
+  const winDenom=denomOf(winner);
+  return '同类验收首过 '+winner.first+'/'+winDenom+
     (costs?'，平均 '+Math.round(winner.tokens/winner.accepted)+' Token':'，消耗缺测，未比较 Token');
 }
 

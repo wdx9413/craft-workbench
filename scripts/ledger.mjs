@@ -111,17 +111,20 @@ export function outcomes(rows, now=Date.now()) {
     if(row.feedback==='revise')item.revised=true;
     if(row.feedback==='accept')item.accepted=true;
   }
-  let corrections=0,decisions=0,accepted=0,first=0;
+  let corrections=0,decisions=0,accepted=0,first=0,reviewed=0;
   for(const item of tasks.values()) {
     decisions+=item.decisions;
     if(item.revised)corrections++;
-    if(!item.accepted)continue;
+    if(!item.accepted&&!item.revised)continue;
+    reviewed++;
     const group=routing[item.kind]??={};
-    const score=group[item.client]??={accepted:0,first:0,tokens:0,measured:0};
+    const score=group[item.client]??={accepted:0,reviewed:0,first:0,tokens:0,measured:0};
+    score.reviewed++;
+    if(!item.accepted)continue;
     accepted++;score.accepted++;
     if(!item.revised){first++;score.first++;}
   }
-  return {routing,accepted,first,decisions,choices,repeatChoices,blocks,corrections,tasks:tasks.size};
+  return {routing,accepted,reviewed,first,firstPass:[first,reviewed],decisions,choices,repeatChoices,blocks,corrections,tasks:tasks.size};
 }
 
 // Experience-based routing state (aligned with craft-experience promotion lifecycle).

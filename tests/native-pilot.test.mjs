@@ -143,7 +143,7 @@ test('CLI control handles refusals, non-matching and interrupted messages',()=>{
   assert.throws(()=>a.receive({id:4,result:{stopReason:'cancelled'}}));
   assert.throws(()=>session('agy',{session:'s'}).receive({id:1,result:{}}));
   assert.ok(argumentsFor({client:'claude',permission:'ask',session:'abc'}).includes('--resume'));
-  assert.deepEqual(childEnvironment({NODE_OPTIONS:'secret',GIT_DIR:'bad',SC_TASK_ID:'old'},'/x'),{PWD:'/x'});
+  assert.deepEqual(childEnvironment({NODE_OPTIONS:'secret',GIT_DIR:'bad',SC_TASK_ID:'old',CRAFT_WORKBENCH_TASK_ID:'stale'},'/x'),{PWD:'/x'});
 });
 test('a correction remains visible under the same task after a later acceptance',()=>{
   const row={task:'original',kind:'review',client:'codex',created:100,decisions:1};
