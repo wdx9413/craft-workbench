@@ -223,6 +223,45 @@ article,#dock{width:min(calc(100% - 40px),740px);margin:0 auto}
   border-color:var(--line-strong);
   box-shadow:0 10px 32px rgba(22,39,83,.09),0 1px 4px rgba(22,39,83,.06);
 }
+#composer.drag-over{border:1.5px dashed var(--blue);background:var(--tint)}
+.attach-strip{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:6px}
+.attach-strip:empty{display:none}
+.attach-chip{
+  display:inline-flex;align-items:center;gap:6px;padding:4px 8px 4px 4px;
+  border-radius:9px;background:var(--side);border:1px solid var(--line);font-size:12px;color:var(--ink-2);
+}
+.attach-chip img{width:24px;height:24px;border-radius:5px;object-fit:cover}
+.attach-chip button{padding:0 4px;color:var(--muted);font-size:14px;line-height:1}
+.attach-chip button:hover{color:var(--red)}
+.handoff-bar{
+  display:flex;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:8px;
+  padding:7px 10px;border-radius:10px;background:var(--tint);color:var(--blue);font-size:12.5px;
+}
+.handoff-bar select{
+  padding:3px 8px;border-radius:7px;background:var(--paper);border:1px solid var(--line-strong);color:var(--ink);font-size:12.5px;
+}
+.handoff-bar button{margin-left:auto;font-size:12px;color:var(--muted);padding:2px 6px}
+.activity-strip{
+  display:inline-flex;align-items:center;gap:8px;margin:8px 0 2px;
+  padding:5px 11px;border-radius:999px;background:var(--canvas);border:1px solid var(--line);
+  font-size:12px;color:var(--muted);
+}
+.activity-strip.live{background:var(--tint);border-color:transparent;color:var(--blue)}
+.activity-dot{width:6px;height:6px;border-radius:50%;background:currentColor}
+.step-stack{display:flex;flex-direction:column;gap:8px;margin-top:4px}
+.step-row{display:flex;align-items:center;gap:8px}
+.step-num{
+  width:22px;height:22px;border-radius:50%;background:var(--tint);color:var(--blue);
+  display:grid;place-items:center;font-size:11.5px;font-weight:620;flex:none;
+}
+.step-row select{width:132px;flex:none}
+.step-row input{flex:1}
+.step-chain{display:flex;align-items:center;flex-wrap:wrap;gap:6px;margin-top:4px}
+.step-pill{
+  padding:3px 9px;border-radius:8px;background:var(--tint);color:var(--blue);
+  font-size:12px;font-weight:560;
+}
+.step-arrow{color:var(--muted);font-size:12px}
 #context{
   display:inline-flex;align-items:center;gap:6px;margin-bottom:6px;
   padding:4px 10px;border-radius:999px;background:var(--tint);color:var(--blue);

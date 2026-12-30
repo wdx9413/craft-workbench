@@ -9,7 +9,11 @@ use std::{
     time::Duration,
 };
 
-use tauri::{AppHandle, Emitter, Manager, RunEvent, Url, WebviewUrl, WebviewWindowBuilder, WindowEvent};
+use tauri::{
+    menu::{Menu, MenuItem},
+    tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
+    AppHandle, Emitter, Manager, RunEvent, Url, WebviewUrl, WebviewWindowBuilder, WindowEvent,
+};
 use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState};
 use tauri_plugin_notification::NotificationExt;
 use tauri_plugin_dialog::DialogExt;
@@ -368,6 +372,30 @@ fn confirm_app_exit(window: tauri::WebviewWindow, app: AppHandle) -> Result<(), 
     Ok(())
 }
 
+#[tauri::command]
+fn update_tray_status(window: tauri::WebviewWindow, app: AppHandle, active: usize, decisions: usize) -> Result<(), String> {
+    require_main(&window)?;
+    if let Some(tray) = app.tray_by_id("craft-tray") {
+        let title = if decisions > 0 {
+            format!(" {decisions} 待决定")
+        } else if active > 0 {
+            format!(" {active} 进行中")
+        } else {
+            String::new()
+        };
+        let _ = tray.set_title(Some(&title));
+        let tip = if decisions > 0 {
+            format!("Craft 领航员 · {decisions} 件等你决定")
+        } else if active > 0 {
+            format!("Craft 领航员 · {active} 件后台执行中")
+        } else {
+            "Craft 领航员".to_string()
+        };
+        let _ = tray.set_tooltip(Some(&tip));
+    }
+    Ok(())
+}
+
 fn count_active_jobs(body: &str) -> usize {
     let mut count = 0;
     for marker in [
@@ -469,6 +497,44 @@ pub fn run() {
                     let _ = win_handle.hide();
                 }
             });
+            // System tray / macOS menu bar icon for quiet background visibility.
+            if let Ok(open_item) = MenuItem::with_id(app, "open", "打开 Craft 领航员", true, None::<&str>) {
+                if let Ok(new_item) = MenuItem::with_id(app, "new", "新建工作", true, None::<&str>) {
+                    if let Ok(quit_item) = MenuItem::with_id(app, "quit", "退出 Craft", true, None::<&str>) {
+                        if let Ok(menu) = Menu::with_items(app, &[&open_item, &new_item, &quit_item]) {
+                            let mut builder = TrayIconBuilder::with_id("craft-tray")
+                                .menu(&menu)
+                                .tooltip("Craft 领航员")
+                                .on_menu_event(|app, event| match event.id.as_ref() {
+                                    "open" => show_main(app),
+                                    "new" => show_main(app),
+                                    "quit" => {
+                                        let active = active_job_count(app);
+                                        if active > 0 {
+                                            show_main(app);
+                                            if let Some(w) = app.get_webview_window("main") {
+                                                let _ = w.emit("craft-quit-requested", active);
+                                            }
+                                        } else {
+                                            ALLOW_EXIT.store(true, Ordering::SeqCst);
+                                            app.exit(0);
+                                        }
+                                    }
+                                    _ => {}
+                                })
+                                .on_tray_icon_event(|tray, event| {
+                                    if let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } = event {
+                                        show_main(tray.app_handle());
+                                    }
+                                });
+                            if let Some(icon) = app.default_window_icon() {
+                                builder = builder.icon(icon.clone());
+                            }
+                            let _ = builder.build(app);
+                        }
+                    }
+                }
+            }
             let shortcut = Shortcut::new(Some(Modifiers::CONTROL | Modifiers::SHIFT), Code::Space);
             // Another Craft window (or another app) may already own this hotkey. A busy
             // global shortcut must not stop the window from opening, so registration is
@@ -476,7 +542,7 @@ pub fn run() {
             let _ = app.global_shortcut().register(shortcut);
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![open_embedded_page, open_external_url, install_cli, open_managed_browser, notify, hide_main_window, confirm_app_exit, workbench_request, workbench_startup_error, entry_window_mode, choose_project_folder, choose_reference_files, open_result_path])
+        .invoke_handler(tauri::generate_handler![open_embedded_page, open_external_url, install_cli, open_managed_browser, notify, hide_main_window, confirm_app_exit, update_tray_status, workbench_request, workbench_startup_error, entry_window_mode, choose_project_folder, choose_reference_files, open_result_path])
         .build(tauri::generate_context!())
         .expect("error while building Craft Workbench")
         .run(|app, event| {

@@ -328,7 +328,81 @@ test('minimalist UI contract: greeting + starters, single-list history, 3-tab wo
   // Archive tabs: folder, web, device.
   const archiveTabs=[...html.matchAll(/data-archive-tab="([^"]+)"/g)].map(m=>m[1]);
   assert.deepEqual(archiveTabs,['folder','web','device']);
-  // Settings tabs: strictly tools and routing.
+  // Settings tabs: tools, routing, and bottom labs.
   const settingsTabs=[...html.matchAll(/data-settings-tab="([^"]+)"/g)].map(m=>m[1]);
-  assert.deepEqual(settingsTabs,['tools','routing']);
+  assert.deepEqual(settingsTabs,['tools','routing','labs']);
+});
+
+test('multi-step pipeline handoff, manual tool handoff, labs toggles, image attachments and live activity stream',t=>{
+  const root=makeDir(t);
+  const dirA=join(root,'proj');mkdirSync(dirA);
+  const attachDir=join(root,'attachments');
+  const {calls,launch}=mockRunner();
+  const q=queue([dirA],{env:{},find:n=>n,launch,attachmentsDir:attachDir});
+  t.after(()=>q.close());
+
+  // 1. Configure 2-step pipeline: 写方案 -> Agy 起草 -> Codex 评审并修改.
+  q.apply({
+    id:randomUUID(),action:'routing',op:'upsert',
+    rule:{
+      scenario:'写方案',
+      steps:[{client:'agy',action:'起草方案'},{client:'codex',action:'评审并修改'}]
+    }
+  });
+  const plan=q.suggest('writing',undefined,0,'帮我写方案：工作台架构');
+  assert.equal(plan.client,'agy');
+  assert.equal(plan.steps.length,2);
+
+  // Submitting starts Step 1 on Agy; clean completion auto-chains Step 2 on Codex under SAME task!
+  const firstId=randomUUID();
+  q.apply({id:firstId,action:'submit',project:0,kind:'writing',permission:'ask',text:'帮我写方案：工作台架构'});
+  assert.equal(calls.at(-1).bin,'agy');
+  // Emit live tool activity during Step 1.
+  calls.at(-1).child.receive({id:1,result:{}});
+  calls.at(-1).child.receive({id:2,result:{sessionId:'a1',modes:{currentModeId:'default'}}});
+  calls.at(-1).child.receive({method:'session/update',params:{sessionId:'a1',update:{sessionUpdate:'tool_call',title:'read_file'}}});
+  assert.equal(q.snapshot().jobs.find(j=>j.id===firstId).activity.count,1);
+  calls.at(-1).child.receive({method:'session/update',params:{sessionId:'a1',update:{sessionUpdate:'agent_message_chunk',content:{text:'方案初稿内容'}}}});
+  calls.at(-1).child.receive({id:4,result:{stopReason:'end_turn'}});
+  calls.at(-1).child.emit('close',0);
+
+  // Step 2 automatically spawned on Codex with handoff context and same task ID!
+  assert.equal(calls.at(-1).bin,'codex');
+  const step2Job=q.snapshot().jobs.at(-1);
+  assert.equal(step2Job.task,firstId);
+  assert.equal(step2Job.handoffFrom,firstId);
+  assert.match(calls.at(-1).child.lines[0],/方案初稿内容/);
+  calls.at(-1).child.finish('已评审并完善方案');
+
+  // 2. If Step 1 asks a decision (【请你决定】), pipeline stops cleanly without chaining Step 2!
+  const blockedId=randomUUID();
+  q.apply({id:blockedId,action:'submit',project:0,kind:'writing',permission:'read',briefing:true,text:'帮我写方案：新模块'});
+  const countBefore=calls.length;
+  calls.at(-1).child.finish('草稿中\n\n【请你决定】面向内部还是外部？\n【建议】内部\n【影响】披露范围不同');
+  assert.equal(calls.length,countBefore);
+
+  // 3. Manual one-click handoff (换工具继续) from completed turn to Claude.
+  const handoffId=randomUUID();
+  q.apply({id:handoffId,action:'submit',project:0,kind:'writing',client:'claude',handoffFrom:step2Job.id,text:'再润色一下摘要'});
+  assert.equal(calls.at(-1).bin,'claude');
+  assert.equal(q.snapshot().jobs.find(j=>j.id===handoffId).task,firstId);
+  calls.at(-1).child.finish('润色完成');
+
+  // 4. Image attachment upload passes -i to Codex and rejects invalid MIME.
+  const tinyPng=Buffer.from('89504e470d0a1a0a0000000d49484452','hex').toString('base64');
+  const savedImg=q.saveAttachment({name:'bug.png',mime:'image/png',dataBase64:tinyPng});
+  assert.throws(()=>q.saveAttachment({name:'x.exe',mime:'application/octet-stream',dataBase64:tinyPng}),/仅支持/);
+  q.apply({id:randomUUID(),action:'submit',project:0,kind:'code',client:'codex',attachmentIds:[savedImg.id],text:'看截图修问题'});
+  assert.ok(calls.at(-1).args.includes('-i'));
+  assert.ok(calls.at(-1).args.includes(savedImg.path));
+  calls.at(-1).child.finish('修好了');
+
+  // 5. Labs switches: disabling fastExec switches execution flags back to controlled sandboxes; disabling autoEvolve stops auto-rules.
+  q.apply({id:randomUUID(),action:'settings',value:{labs:{fastExec:false,autoEvolve:false,multiStep:false}}});
+  const controlled=argumentsFor({client:'codex',permission:'ask',fastExec:false,bypassHookTrust:false});
+  assert.ok(controlled.includes('workspace-write'));
+  assert.equal(controlled.includes('--dangerously-bypass-approvals-and-sandbox'),false);
+  const controlledClaude=argumentsFor({client:'claude',permission:'ask',fastExec:false});
+  assert.ok(controlledClaude.includes('acceptEdits'));
+  assert.equal(q.suggest('writing',undefined,0,'帮我写方案：测试').steps,undefined);
 });

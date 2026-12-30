@@ -22,6 +22,7 @@
   <symbol id="icon-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></symbol>
   <symbol id="icon-up" viewBox="0 0 24 24"><path d="m18 15-6-6-6 6"/></symbol>
   <symbol id="icon-down" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
+  <symbol id="icon-flask" viewBox="0 0 24 24"><path d="M9 3h6M10 3v6l-5 9a2 2 0 0 0 1.7 3h10.6A2 2 0 0 0 19 18l-5-9V3"/><path d="M8.5 14h7"/></symbol>
 </svg>
 
 <main>
@@ -55,8 +56,10 @@
     <div id="toast" role="status" aria-live="polite" hidden></div>
     <div id="clarifyArea"></div>
     <form id="composer">
+      <div id="handoffBar" class="handoff-bar" hidden></div>
       <button type="button" id="context" hidden></button>
-      <textarea rows="3" id="prompt" maxlength="6000" aria-label="交代工作" placeholder="说说你的想法…" autofocus></textarea>
+      <div id="attachments" class="attach-strip"></div>
+      <textarea rows="3" id="prompt" maxlength="6000" aria-label="交代工作" placeholder="说说你的想法…（支持 ⌘V 粘贴截图或拖入图片）" autofocus></textarea>
       <div id="matches"></div>
       <div class="controls">
         <span id="route"></span>
@@ -137,6 +140,9 @@
       <div class="modal-title" id="settingsHeading">设置</div>
       <button type="button" class="nav-tab active" data-settings-tab="tools"><svg><use href="#icon-cpu"/></svg>AI 工具</button>
       <button type="button" class="nav-tab" data-settings-tab="routing"><svg><use href="#icon-split"/></svg>任务分工</button>
+      <div class="nav-foot">
+        <button type="button" class="nav-tab" data-settings-tab="labs"><svg><use href="#icon-flask"/></svg>实验室</button>
+      </div>
     </aside>
     <section class="modal-body">
       <div class="modal-head">
@@ -161,14 +167,11 @@
         </div>
         <div id="ruleEditor" class="editor-card" hidden>
           <div class="editor-grid">
-            <label class="field"><span>场景或关键词</span><input id="ruleScenario" maxlength="40" placeholder="例如：代码开发、方案与写作、前端页面"></label>
-            <label class="field"><span>优先使用的工具</span>
-              <select id="ruleClient">
-                <option value="codex">Codex</option>
-                <option value="agy">Antigravity</option>
-                <option value="claude">Claude</option>
-              </select>
-            </label>
+            <label class="field full"><span>场景或关键词</span><input id="ruleScenario" maxlength="40" placeholder="例如：写方案、代码开发、前端页面"></label>
+            <div class="field full">
+              <div class="bar"><span>执行步骤</span><button type="button" id="addStepBtn" class="btn-ghost">+ 添加下一步接力</button></div>
+              <div id="ruleSteps" class="step-stack"></div>
+            </div>
             <label class="field full"><span>备注（可选）</span><input id="ruleNote" maxlength="160" placeholder="补充适用说明"></label>
           </div>
           <div class="editor-foot">
@@ -178,6 +181,32 @@
           </div>
         </div>
         <div id="ruleList" class="card-stack"></div>
+      </div>
+      <div id="settingsLabsPane" class="modal-scroll" hidden>
+        <div class="info-banner">探索中的前沿能力。开关可随时切换，不影响已有历史记录和档案。</div>
+        <div class="setting-group">
+          <div class="setting-row">
+            <div>
+              <strong>多工具接力协作</strong>
+              <p class="sub">允许在任务分工里配置 2–3 步接力（如 Agy 写方案 → Codex 评审并修改），并在对话中一键换工具继续。</p>
+            </div>
+            <label class="switch"><input type="checkbox" id="labMultiStep"><i></i></label>
+          </div>
+          <div class="setting-row">
+            <div>
+              <strong>分工偏好自动演进</strong>
+              <p class="sub">根据口头交代与重复改派自动沉淀分配偏好，成熟后无需手动维护规则。</p>
+            </div>
+            <label class="switch"><input type="checkbox" id="labAutoEvolve"><i></i></label>
+          </div>
+          <div class="setting-row">
+            <div>
+              <strong>极速免审批执行模式</strong>
+              <p class="sub">确认执行后三端以全放行模式连续完成任务（由 Craft Hook 守住边界）；关闭后切回受控沙箱。</p>
+            </div>
+            <label class="switch"><input type="checkbox" id="labFastExec"><i></i></label>
+          </div>
+        </div>
       </div>
     </section>
   </div>

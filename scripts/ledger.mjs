@@ -133,12 +133,29 @@ function resolveBuiltinKind(rawKind,scenario){
   return matched?matched[0]:'';
 }
 
+function normalizeSteps(rawSteps,fallbackClient){
+  if(Array.isArray(rawSteps)&&rawSteps.length){
+    if(rawSteps.length>3)throw Error('最多支持 3 个接力步骤');
+    const out=[];
+    for(const item of rawSteps){
+      const c=typeof item?.client==='string'?item.client.trim():'';
+      if(!c||!VALID_CLIENTS.has(c))throw Error('步骤工具无效');
+      const action=typeof item?.action==='string'?clean(item.action).trim().slice(0,80):'';
+      out.push({client:c,action});
+    }
+    return out;
+  }
+  return fallbackClient?[{client:fallbackClient,action:''}]:[];
+}
+
 export function normalizeRoutingRule(input,existing){
   if(!input||typeof input!=='object')throw Error('分工规则无效');
   const scenario=typeof input.scenario==='string'?clean(input.scenario).trim():existing?.scenario||'';
   if(!scenario||scenario.length>40)throw Error('场景名称需要 1 到 40 字');
-  const client=typeof input.client==='string'?input.client.trim():existing?.client||'';
-  if(!VALID_CLIENTS.has(client))throw Error('不支持的工具');
+  const rawClient=typeof input.client==='string'?input.client.trim():(existing?.client||'');
+  if(!VALID_CLIENTS.has(rawClient))throw Error('不支持的工具');
+  const steps=normalizeSteps(input.steps??(input.client===undefined?existing?.steps:undefined),rawClient);
+  const client=steps[0]?.client||rawClient;
   const note=typeof input.note==='string'?clean(input.note).trim().slice(0,160):existing?.note||'';
   const active=input.active===undefined?(existing?.active??true):Boolean(input.active);
   // Resolve kind from scenario (both key and Chinese label). Renaming a built-in scene to a custom keyword clears kind.
@@ -148,6 +165,7 @@ export function normalizeRoutingRule(input,existing){
     scenario:BUILTIN_SCENES[scenario]||scenario,
     kind,
     client,
+    steps,
     note,
     active,
     updatedAt:Date.now()

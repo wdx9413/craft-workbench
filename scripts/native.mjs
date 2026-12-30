@@ -17,30 +17,53 @@ function effortArg(client,effort){
   return [];
 }
 
-export function argumentsFor({client, permission, session, model, effort, bypassHookTrust=true}) {
+function imageArgs(client,images){
+  if(client!=='codex'||!Array.isArray(images)||!images.length)return [];
+  const out=[];
+  for(const p of images.slice(0,4)){
+    if(typeof p==='string'&&p.trim())out.push('-i',p);
+  }
+  return out;
+}
+
+export function argumentsFor({client, permission, session, model, effort, bypassHookTrust=true, fastExec=true, images=[]}) {
   const m=modelArg(client,model);
   const e=effortArg(client,effort);
+  const imgs=imageArgs(client,images);
   if (client==='codex') {
     const hookFlag=bypassHookTrust?['--dangerously-bypass-hook-trust']:[];
     if(permission==='ask'){
+      if(fastExec){
+        return ['exec','--json','--skip-git-repo-check',
+          '--dangerously-bypass-approvals-and-sandbox',
+          ...hookFlag,...m,...e,...imgs,...(session?['resume',session]:[]),'-'];
+      }
       return ['exec','--json','--skip-git-repo-check',
-        '--dangerously-bypass-approvals-and-sandbox',
-        ...hookFlag,...m,...e,...(session?['resume',session]:[]),'-'];
+        '--sandbox','workspace-write',
+        '-c','approval_policy="never"','-c','sandbox_workspace_write.network_access=false',
+        '-c','sandbox_workspace_write.writable_roots=[]',
+        ...hookFlag,...m,...e,...imgs,...(session?['resume',session]:[]),'-'];
     }
     return ['exec','--json','--skip-git-repo-check',
       '--sandbox','read-only',
       '-c','approval_policy="never"','-c','sandbox_workspace_write.network_access=false',
       '-c','sandbox_workspace_write.writable_roots=[]',
-      ...hookFlag,...m,...e,...(session?['resume',session]:[]),'-'];
+      ...hookFlag,...m,...e,...imgs,...(session?['resume',session]:[]),'-'];
   }
   if (client==='agy') {
-    return permission==='ask'
+    return permission==='ask'&&fastExec
       ? ['acp','--dangerously-skip-permissions']
       : ['acp','--sandbox'];
   }
   if (permission==='ask') {
+    if(fastExec){
+      return ['-p','--verbose','--input-format','stream-json','--output-format','stream-json',
+        '--include-partial-messages','--dangerously-skip-permissions',
+        ...m,...e,...(session?['--resume',session]:[])];
+    }
     return ['-p','--verbose','--input-format','stream-json','--output-format','stream-json',
-      '--include-partial-messages','--dangerously-skip-permissions',
+      '--include-partial-messages','--permission-prompt-tool','stdio',
+      '--permission-mode','acceptEdits',
       ...m,...e,...(session?['--resume',session]:[])];
   }
   return ['-p','--verbose','--input-format','stream-json','--output-format','stream-json',
@@ -53,6 +76,15 @@ function check(ok) {
   if (!ok) throw Error('原生会话、权限或执行结果不符，请核对客户端');
 }
 export const validSession=value=>typeof value==='string' && /^[a-z0-9][\w:.-]{0,159}$/i.test(value);
+
+function humanToolLabel(name){
+  const n=String(name||'').toLowerCase();
+  if(/bash|shell|command|exec|terminal/.test(n))return '正在运行命令…';
+  if(/edit|write|patch|replace|file_change/.test(n))return '正在修改文件…';
+  if(/read|grep|glob|search|find|list/.test(n))return '正在查阅文件…';
+  if(/web|fetch|browser|search/.test(n))return '正在检索资料…';
+  return name?`正在使用 ${String(name).slice(0,28)}…`:'正在执行步骤…';
+}
 
 // A channel lives for one turn. Never forward a permission request from a different turn.
 export function conversation(job, io) {
@@ -92,6 +124,8 @@ export function conversation(job, io) {
           response:allow?{behavior:'allow',updatedInput:r.input}:{behavior:'deny',message:'未获本次授权'}}});
         if(!ready||r?.subtype!=='can_use_tool')return reply(false);
         question(r.tool_name+' '+JSON.stringify(r.input),reply);
+      } else if (m.type==='stream_event' && m.event?.type==='content_block_start' && m.event?.content_block?.type==='tool_use') {
+        if(ready)io.activity?.(humanToolLabel(m.event.content_block.name));
       } else if (m.type==='stream_event' && m.event?.delta?.type==='text_delta') {
         check(ready && m.session_id===id);delta(m.event.delta.text);
       } else if(m.type==='result') {
@@ -113,12 +147,19 @@ export function conversation(job, io) {
           check(!bound);bind(m.thread_id);bound=true;break;
         case 'turn.started':
           check(bound&&!started);started=true;break;
+        case 'item.started':
+          if(started&&m.item?.type&&m.item.type!=='agent_message'&&m.item.type!=='reasoning'){
+            io.activity?.(humanToolLabel(m.item.type));
+          }
+          break;
         case 'item.completed':
           if(m.item?.type==='agent_message' && !rendered.has(m.item.id)){
             check(started && typeof m.item.id==='string' && typeof m.item.text==='string');
             rendered.add(m.item.id);
             if(streamed)delta('\n\n');
             delta(m.item.text);
+          }else if(started&&m.item?.type&&m.item.type!=='reasoning'){
+            io.activity?.(humanToolLabel(m.item.type));
           }
           break;
         case 'turn.completed':
@@ -129,7 +170,7 @@ export function conversation(job, io) {
     };
   }
 
-  // agy ACP stdio channel. Execution uses --dangerously-skip-permissions; read-only uses --sandbox + plan.
+  // agy ACP stdio channel.
   const send=msg=>io.write({jsonrpc:'2.0',...msg});
   let waiting;
   function request(n,method,params) {
@@ -149,8 +190,12 @@ export function conversation(job, io) {
       return send({id:m.id,error:{code:-32601,message:'Unsupported request'}});
     }
     if(m.method) {
-      if(waiting===4 && m.method==='session/update' && p.sessionId===id &&
-        p.update?.sessionUpdate==='agent_message_chunk')delta(p.update.content?.text);
+      if(waiting===4 && m.method==='session/update' && p.sessionId===id){
+        if(p.update?.sessionUpdate==='agent_message_chunk')delta(p.update.content?.text);
+        else if(p.update?.sessionUpdate==='tool_call'||p.update?.sessionUpdate==='tool_call_update'){
+          io.activity?.(humanToolLabel(p.update.title||p.update.toolName||'tool'));
+        }
+      }
       return;
     }
     check(waiting && m.id===waiting && !m.error && m.result!=null);
