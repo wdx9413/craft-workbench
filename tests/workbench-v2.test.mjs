@@ -552,3 +552,78 @@ test('Antigravity ACP model catalog parses per-model efforts and sends session/s
   recv({id:4,result:{stopReason:'end_turn'}});
   assert.equal(done,true);
 });
+
+test('routing rules support per-step model/effort overrides across pipeline steps and persistent rule reordering',t=>{
+  const root=makeDir(t);
+  const dirA=join(root,'proj');mkdirSync(dirA);
+  const dataDir=join(root,'db');
+  const {calls,launch}=mockRunner();
+  let q=queue([dirA],{env:{},find:n=>n,launch,ledger:openLedger(dataDir)});
+
+  // Rule 1: 写方案 -> Agy (gemini-4-neon, high) -> Codex (gpt-6.2-sol, low)
+  q.apply({
+    id:randomUUID(),action:'routing',op:'upsert',
+    rule:{
+      scenario:'写方案',
+      steps:[
+        {client:'agy',action:'起草方案',model:'gemini-4-neon',effort:'high'},
+        {client:'codex',action:'评审并修改',model:'gpt-6.2-sol',effort:'low'}
+      ]
+    }
+  });
+  // Rule 2: 代码评审 -> Claude (opus)
+  q.apply({
+    id:randomUUID(),action:'routing',op:'upsert',
+    rule:{
+      scenario:'代码评审',
+      steps:[{client:'claude',action:'深度审查',model:'opus'}]
+    }
+  });
+  const [r1,r2]=q.snapshot().routing.rules;
+  assert.equal(r1.steps[0].model,'gemini-4-neon');
+  assert.equal(r1.steps[1].model,'gpt-6.2-sol');
+  assert.equal(r1.steps[1].effort,'low');
+  assert.equal(r2.steps[0].model,'opus');
+
+  // Reorder rules (move r2 ahead of r1) and verify persistence across restart.
+  q.apply({id:randomUUID(),action:'routing',op:'reorder',rule:{ids:[r2.id,r1.id]}});
+  assert.deepEqual(q.snapshot().routing.rules.map(r=>r.id),[r2.id,r1.id]);
+
+  // Execute Rule 2 -> verify Claude receives --model opus.
+  q.apply({id:randomUUID(),action:'submit',project:0,kind:'review',text:'代码评审一下当前改动'});
+  assert.equal(calls.at(-1).bin,'claude');
+  assert.ok(calls.at(-1).args.includes('--model'));
+  assert.ok(calls.at(-1).args.includes('opus'));
+  calls.at(-1).child.finish('评审完成');
+
+  // Execute Rule 1 -> Step 1 sends Agy session/set_model, Step 2 passes Codex -m gpt-6.2-sol & low effort!
+  q.apply({id:randomUUID(),action:'submit',project:0,kind:'writing',permission:'ask',text:'写方案：架构升级'});
+  assert.equal(calls.at(-1).bin,'agy');
+  const agyChild=calls.at(-1).child;
+  agyChild.receive({id:1,result:{}});
+  agyChild.receive({id:2,result:{
+    sessionId:'s-pipe-1',
+    modes:{currentModeId:'default'},
+    models:{currentModelId:'gemini-4-carbon-medium',availableModels:[{modelId:'gemini-4-neon-high'}]}
+  }});
+  assert.equal(agyChild.lines.at(-1).method,'session/set_model');
+  assert.equal(agyChild.lines.at(-1).params.modelId,'gemini-4-neon-high');
+  agyChild.receive({id:5,result:{}});
+  agyChild.receive({method:'session/update',params:{sessionId:'s-pipe-1',update:{sessionUpdate:'agent_message_chunk',content:{text:'初稿'}}}});
+  agyChild.receive({id:4,result:{stopReason:'end_turn'}});
+  agyChild.emit('close',0);
+
+  // Step 2 on Codex got step-level model & effort override!
+  assert.equal(calls.at(-1).bin,'codex');
+  assert.ok(calls.at(-1).args.includes('-m'));
+  assert.ok(calls.at(-1).args.includes('gpt-6.2-sol'));
+  assert.ok(calls.at(-1).args.includes('model_reasoning_effort="low"'));
+  calls.at(-1).child.finish('已完善');
+  q.close();
+
+  // Reopen ledger and verify reordered rules + step model/effort persisted.
+  q=queue([dirA],{env:{},find:n=>n,launch,ledger:openLedger(dataDir)});
+  t.after(()=>q.close());
+  assert.deepEqual(q.snapshot().routing.rules.map(r=>r.id),[r2.id,r1.id]);
+  assert.equal(q.snapshot().routing.rules[1].steps[1].model,'gpt-6.2-sol');
+});

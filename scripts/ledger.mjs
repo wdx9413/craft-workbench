@@ -2,9 +2,11 @@ import {DatabaseSync} from 'node:sqlite';
 import {randomUUID} from 'node:crypto';
 import {lstatSync,mkdirSync} from 'node:fs';
 import {join} from 'node:path';
+import {EFFORT_LEVELS} from './native.mjs';
 
 export const BUILTIN_SCENES={code:'代码开发',writing:'方案与写作',review:'评审与验收',research:'调研与分析'};
 const VALID_CLIENTS=new Set(['','codex','claude','agy']);
+const SAFE_MODEL=/^[a-zA-Z0-9][a-zA-Z0-9._:/-]{0,79}$/;
 const CONTROL=/[\x00-\x08\x0b-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/gu;
 const clean=s=>s.replace(CONTROL,'');
 
@@ -141,7 +143,14 @@ function normalizeSteps(rawSteps,fallbackClient){
       const c=typeof item?.client==='string'?item.client.trim():'';
       if(!c||!VALID_CLIENTS.has(c))throw Error('步骤工具无效');
       const action=typeof item?.action==='string'?clean(item.action).trim().slice(0,80):'';
-      out.push({client:c,action});
+      const rawModel=typeof item?.model==='string'?clean(item.model).trim():'';
+      if(rawModel&&!SAFE_MODEL.test(rawModel))throw Error('步骤模型无效');
+      const rawEffort=typeof item?.effort==='string'?item.effort.trim():'';
+      if(rawEffort&&!EFFORT_LEVELS.includes(rawEffort))throw Error('步骤思考深度无效');
+      const step={client:c,action};
+      if(rawModel)step.model=rawModel;
+      if(rawEffort)step.effort=rawEffort;
+      out.push(step);
     }
     return out;
   }

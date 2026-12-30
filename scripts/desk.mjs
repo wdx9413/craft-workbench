@@ -382,7 +382,14 @@ export function queue(dirs,{env=process.env,launch=spawn,find=executable,notify=
     if(!agent&&!env.CRAFT_PILOT_AGENT&&plan.reason.startsWith('目录'))
       plan.reason=panes.length?'优先空闲客户端':'自动选择可用工具';
     const steps=settings.labs.multiStep&&matchedRule?.steps?.length>1?matchedRule.steps:undefined;
-    return steps?{...plan,steps}:plan;
+    const stepModel=matchedRule?.steps?.[0]?.model||'';
+    const stepEffort=matchedRule?.steps?.[0]?.effort||'';
+    return {
+      ...plan,
+      ...(steps?{steps}:{}),
+      ...(stepModel?{model:stepModel}:{}),
+      ...(stepEffort?{effort:stepEffort}:{})
+    };
   }
   function requireFiles(job){
     if(!job.hasFiles)return;
@@ -463,10 +470,12 @@ export function queue(dirs,{env=process.env,launch=spawn,find=executable,notify=
       const envChild=childEnvironment(env,dir.root);
       envChild.SC_TASK_ID=j.task;
       const toolCfg=settings.tools[j.client]||{};
+      const effectiveModel=j.modelOverride||toolCfg.model||'';
+      const effectiveEffort=j.effortOverride||toolCfg.effort||'';
       child=j.child=launch(bins[j.client],argumentsFor({
         ...j,
-        model:toolCfg.model,
-        effort:toolCfg.effort,
+        model:effectiveModel,
+        effort:effectiveEffort,
         bypassHookTrust:settings.labs.fastExec,
         fastExec:settings.labs.fastExec,
         images:attachRecords.map(a=>a.path)
@@ -528,7 +537,9 @@ export function queue(dirs,{env=process.env,launch=spawn,find=executable,notify=
               handoffFrom:j.id,
               briefing:j.briefing,
               pipeline:restSteps,
-              stepLabel:`接力 · ${stepText}`
+              stepLabel:`接力 · ${stepText}`,
+              modelOverride:nextStep.model||'',
+              effortOverride:nextStep.effort||''
             });
           }catch{j.reason='下一步接力未启动，请检查目标工具状态。';}
         }
@@ -546,7 +557,8 @@ export function queue(dirs,{env=process.env,launch=spawn,find=executable,notify=
       pump();
       if(closing&&![...jobs.values()].some(live))ledger?.close();
     });
-    const receive=conversation({...j,text:input,cwd:dir.root,model:settings.tools[j.client]?.model||'',effort:settings.tools[j.client]?.effort||''},{
+    const toolCfgConv=settings.tools[j.client]||{};
+    const receive=conversation({...j,text:input,cwd:dir.root,model:j.modelOverride||toolCfgConv.model||'',effort:j.effortOverride||toolCfgConv.effort||''},{
       usage:n=>{if(Number.isSafeInteger(n)&&n>0)j.load=Math.max(j.load,n);},
       activity:label=>{
         j.activity={label:clean(String(label)).slice(0,80),count:(j.activity?.count||0)+1};
@@ -598,7 +610,7 @@ export function queue(dirs,{env=process.env,launch=spawn,find=executable,notify=
     }
     changed();
   }
-  function apply({action,id,project,client,kind,text,parent,handoffFrom,permission='read',key,allow,mode,nickname,refs=[],planning=false,value,reviewOf,reviewRevision,briefing=false,op,note,rule,manualOverride=false,pipeline,stepLabel,attachmentIds=[]},delegation){
+  function apply({action,id,project,client,kind,text,parent,handoffFrom,permission='read',key,allow,mode,nickname,refs=[],planning=false,value,reviewOf,reviewRevision,briefing=false,op,note,rule,manualOverride=false,pipeline,stepLabel,modelOverride,effortOverride,attachmentIds=[]},delegation){
     if(closing || typeof id!=='string'||!/^[a-f0-9-]{36}$/.test(id))throw Error('请求编号无效');
     const old=jobs.get(id);
     if(parent!=null&&(typeof parent!=='string'||!parent))throw Error('请确认原任务');
@@ -688,6 +700,15 @@ export function queue(dirs,{env=process.env,launch=spawn,find=executable,notify=
         const keyName=(removed.kind||removed.scenario).toLowerCase();
         suppressed.add(keyName);
         routingState={...routingState,rules,suppressed:[...suppressed],candidates:routingState.candidates.filter(c=>c.key!==keyName)};
+        ledger?.saveRoutingState?.(routingState);
+        changed();return;
+      }
+      if(op==='reorder'){
+        const ids=Array.isArray(rule?.ids)?rule.ids:null;
+        if(!ids||ids.length!==rules.length)throw Error('排序列表无效');
+        const byId=new Map(rules.map(r=>[r.id,r]));
+        if(new Set(ids).size!==rules.length||ids.some(rid=>!byId.has(rid)))throw Error('排序列表无效');
+        routingState={...routingState,rules:ids.map(rid=>byId.get(rid))};
         ledger?.saveRoutingState?.(routingState);
         changed();return;
       }
@@ -807,9 +828,16 @@ export function queue(dirs,{env=process.env,launch=spawn,find=executable,notify=
         fromClient:handoffSource.client,
         previousResult:handoffSource.output.slice(0,8000)
       }):'';
+      const resolvedModel=typeof modelOverride==='string'&&SAFE_MODEL.test(modelOverride.trim())
+        ? modelOverride.trim()
+        : (!prev&&!handoffSource&&!client&&plan.model?plan.model:'');
+      const resolvedEffort=typeof effortOverride==='string'&&EFFORT_LEVELS.includes(effortOverride.trim())
+        ? effortOverride.trim()
+        : (!prev&&!handoffSource&&!client&&plan.effort?plan.effort:'');
       const j={id,parent,handoffFrom,task:prev?.task||handoffSource?.task||id,session:transfer||handoffSource?undefined:prev?.session,project,client:plan.client,kind,permission,
         reviewer:chosenReviewer,reviewRevision:delegation||(chosenReviewer?effectiveRevision:''),
         pipeline:activePipeline,stepLabel:stepLabel||(!prev&&!handoffSource&&plan.steps?.[0]?.action?plan.steps[0].action:''),
+        modelOverride:resolvedModel,effortOverride:resolvedEffort,
         handoffContext,attachmentIds:[...attachmentIds],activity:null,
         expectBrief:briefing,briefing:briefing&&!strictReply.test(text.trim()),checkOf:reviewOf,transfer,renewed:!!transfer,goal:prev?.goal||handoffSource?.goal||prev?.nickname||text.trim().slice(0,360),load:transfer||handoffSource?0:prev?.load||0,
         ...dir,refs,planning,signals,nickname:prev?.nickname||handoffSource?.nickname,pinned:prev?.pinned||handoffSource?.pinned,text,title:text.trim().slice(0,96),output:'',state:'queued',requests:[],decisions:0,created:Date.now()};

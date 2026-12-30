@@ -27,7 +27,7 @@ let rev=-1,busy=false,online=false,selected='',anchor,health,lastInstall,diagnos
 let jobs=[],projects=[],clients=[],defaultPilot='',settings,notes=[],routingRules=[];
 let groups=[],choice='',summary=false;
 let pendingClarify=null,handoffTarget=null,toastTimer=0;
-let attachedImages=[],draftSteps=[],openModelPicker='';
+let attachedImages=[],draftSteps=[],openModelPicker='',openStepPicker=-1;
 let archiveTab='folder',settingsTab='tools';
 let editingNoteId='',editingRuleId='',autoDiscovered=false,lastTraySig='';
 const drafts=new Map(),uncertain=new Map(),notifiedStates=new Map();
@@ -1368,10 +1368,15 @@ function renderHostCards(hostsData,install){
         const chosen=catalog.find(m=>m.id===cfg.model);
         trigger.append(element('span',chosen?.label||cfg.model,'model-trigger-name'));
         if(chosen?.sublabel)trigger.append(element('span',chosen.sublabel,'model-trigger-tag'));
+      }else if(defaultModel){
+        trigger.append(element('span',defaultModel.label,'model-trigger-name'));
+        const defTag=defaultModel.sublabel&&defaultModel.sublabel!=='默认'
+          ? `默认 · ${defaultModel.sublabel}`
+          : '默认';
+        trigger.append(element('span',defTag,'model-trigger-tag'));
       }else{
-        trigger.append(element('span','跟随工具默认','model-trigger-name'));
-        if(defaultModel)trigger.append(element('span','当前：'+defaultModel.label,'model-trigger-tag'));
-        else if(client==='agy')trigger.append(element('span','同步模型中…','model-trigger-tag'));
+        trigger.append(element('span','默认模型','model-trigger-name'));
+        if(client==='agy')trigger.append(element('span','同步中…','model-trigger-tag'));
       }
       const chev=svgIcon('icon-chevron');
       chev.classList.add('model-trigger-chevron');
@@ -1385,36 +1390,29 @@ function renderHostCards(hostsData,install){
 
         const pickModel=async(nextModelId)=>{
           openModelPicker='';
-          const nextModel=resolveActiveModel(client,nextModelId);
+          // Picking the CLI's default model stores '' so it stays cleanly aligned with the default.
+          const storedId=defaultModel&&nextModelId===defaultModel.id?'':nextModelId;
+          const nextModel=resolveActiveModel(client,storedId);
           const nextEfforts=Array.isArray(nextModel?.efforts)?nextModel.efforts:[];
-          const patch={model:nextModelId};
+          const patch={model:storedId};
           if(cfg.effort&&!nextEfforts.includes(cfg.effort))patch.effort='';
           await saveToolConfig(client,patch);
         };
-
-        const defOpt=button('',()=>pickModel(''),'model-opt'+(!cfg.model?' selected':''));
-        defOpt.setAttribute('role','option');
-        const defMain=element('div',null,'model-opt-main');
-        const defTop=element('div',null,'model-opt-top');
-        defTop.append(element('span','跟随工具默认','model-opt-title'));
-        if(defaultModel)defTop.append(element('span',defaultModel.label,'model-opt-tag'));
-        defMain.append(defTop);
-        defMain.append(element('span',defaultModel?`使用 ${names[client]} 当前配置的默认模型`:`不覆盖 ${names[client]} 默认设置`,'model-opt-sub'));
-        const defCheck=svgIcon('icon-check');defCheck.classList.add('model-check');
-        defOpt.append(defMain,defCheck);
-        pop.append(defOpt);
 
         if(!catalog.length){
           pop.append(element('div',loadingModels.has(client)||client==='agy'?'正在获取可用模型…':'未获取到可选模型，点击重新检测','model-opt-sub'));
         }else{
           for(const m of catalog){
-            const opt=button('',()=>pickModel(m.id),'model-opt'+(cfg.model===m.id?' selected':''));
+            const isSelected=cfg.model?cfg.model===m.id:(defaultModel?.id===m.id);
+            const opt=button('',()=>pickModel(m.id),'model-opt'+(isSelected?' selected':''));
             opt.setAttribute('role','option');
             const main=element('div',null,'model-opt-main');
             const topLine=element('div',null,'model-opt-top');
             topLine.append(element('span',m.label||m.id,'model-opt-title'));
-            if(m.sublabel)topLine.append(element('span',m.sublabel,'model-opt-tag'));
-            else if(m.isDefault)topLine.append(element('span','默认','model-opt-tag'));
+            const tagText=m.isDefault&&m.sublabel&&m.sublabel!=='默认'
+              ? `默认 · ${m.sublabel}`
+              : (m.sublabel||(m.isDefault?'默认':''));
+            if(tagText)topLine.append(element('span',tagText,'model-opt-tag'));
             main.append(topLine);
             const subParts=[];
             if(m.description)subParts.push(m.description);
@@ -1512,6 +1510,12 @@ function renderScenePresets(){
   }
 }
 
+function modelLabelFor(client,modelId){
+  if(!modelId)return '';
+  const hit=(modelCatalogs.get(client)||[]).find(m=>m.id===modelId);
+  return hit?.label||modelId;
+}
+
 function renderStepEditor(){
   const box=el('ruleSteps');
   box.replaceChildren();
@@ -1526,10 +1530,19 @@ function renderStepEditor(){
     const card=element('div',null,'step-card');
     const head=element('div',null,'step-card-head');
     head.append(element('span',`第 ${idx+1} 步`,'step-badge'));
-    head.append(toolPillGroup(ordered,step.client,c=>{draftSteps[idx].client=c;}));
+    head.append(toolPillGroup(ordered,step.client,c=>{
+      if(draftSteps[idx].client===c)return;
+      draftSteps[idx].client=c;
+      draftSteps[idx].model='';
+      draftSteps[idx].effort='';
+      openStepPicker=-1;
+      if(!modelCatalogs.has(c))ensureCatalogLoaded(c);
+      renderStepEditor();
+    }));
     if(draftSteps.length>1){
       head.append(button('移除',()=>{
         draftSteps.splice(idx,1);
+        openStepPicker=-1;
         renderStepEditor();
       },'step-remove'));
     }
@@ -1550,18 +1563,109 @@ function renderStepEditor(){
       },'quick-chip'));
     }
     card.append(chips);
+
+    // Per-step optional Model & Model-Aware Thinking Effort override
+    const client=step.client;
+    const catalog=modelCatalogs.get(client)||[];
+    const toolDefaultId=settings?.tools?.[client]?.model||'';
+    const inheritedModel=resolveActiveModel(client,toolDefaultId);
+    const activeModel=step.model?resolveActiveModel(client,step.model):inheritedModel;
+    const isOpen=openStepPicker===idx;
+
+    const cfgBox=element('div',null,'step-config');
+    const mRow=element('div',null,'config-row');
+    mRow.append(element('span','指定模型','config-label'));
+    const picker=element('div',null,'model-picker'+(isOpen?' open':''));
+    const trigger=button('',e=>{
+      e.stopPropagation();
+      openStepPicker=openStepPicker===idx?-1:idx;
+      renderStepEditor();
+      if(openStepPicker===idx&&!modelCatalogs.has(client))ensureCatalogLoaded(client);
+    },'model-trigger');
+    if(step.model){
+      const chosen=catalog.find(m=>m.id===step.model);
+      trigger.append(element('span',chosen?.label||step.model,'model-trigger-name'));
+      if(chosen?.sublabel)trigger.append(element('span',chosen.sublabel,'model-trigger-tag'));
+    }else{
+      trigger.append(element('span',inheritedModel?inheritedModel.label:'跟随工具配置','model-trigger-name'));
+      trigger.append(element('span','跟随工具配置','model-trigger-tag'));
+    }
+    const chev=svgIcon('icon-chevron');
+    chev.classList.add('model-trigger-chevron');
+    trigger.append(chev);
+    picker.append(trigger);
+
+    if(isOpen){
+      const pop=element('div',null,'model-popover');
+      pop.setAttribute('role','listbox');
+      pop.onclick=e=>e.stopPropagation();
+      const choose=nextId=>{
+        draftSteps[idx].model=nextId;
+        const nextModel=nextId?resolveActiveModel(client,nextId):inheritedModel;
+        const nextEffs=Array.isArray(nextModel?.efforts)?nextModel.efforts:[];
+        if(draftSteps[idx].effort&&!nextEffs.includes(draftSteps[idx].effort))draftSteps[idx].effort='';
+        openStepPicker=-1;
+        renderStepEditor();
+      };
+      const inheritOpt=button('',()=>choose(''),'model-opt'+(!step.model?' selected':''));
+      const iMain=element('div',null,'model-opt-main');
+      const iTop=element('div',null,'model-opt-top');
+      iTop.append(element('span','跟随工具配置','model-opt-title'));
+      if(inheritedModel)iTop.append(element('span',inheritedModel.label,'model-opt-tag'));
+      iMain.append(iTop,element('span',`使用「AI 工具」里为 ${names[client]} 设定的默认模型`,'model-opt-sub'));
+      const iChk=svgIcon('icon-check');iChk.classList.add('model-check');
+      inheritOpt.append(iMain,iChk);
+      pop.append(inheritOpt);
+
+      for(const m of catalog){
+        const opt=button('',()=>choose(m.id),'model-opt'+(step.model===m.id?' selected':''));
+        const main=element('div',null,'model-opt-main');
+        const topLine=element('div',null,'model-opt-top');
+        topLine.append(element('span',m.label||m.id,'model-opt-title'));
+        if(m.sublabel)topLine.append(element('span',m.sublabel,'model-opt-tag'));
+        main.append(topLine);
+        if(m.description)main.append(element('span',m.description,'model-opt-sub'));
+        const chk=svgIcon('icon-check');chk.classList.add('model-check');
+        opt.append(main,chk);
+        pop.append(opt);
+      }
+      picker.append(pop);
+      requestAnimationFrame(()=>{if(pop.isConnected)pop.scrollIntoView({block:'nearest'});});
+    }
+    mRow.append(picker);
+    cfgBox.append(mRow);
+
+    const efforts=Array.isArray(activeModel?.efforts)?activeModel.efforts:[];
+    const eRow=element('div',null,'config-row');
+    eRow.append(element('span','思考深度','config-label'));
+    if(efforts.length){
+      const seg=element('div',null,'effort-seg');
+      const activeEff=efforts.includes(step.effort)?step.effort:'';
+      seg.append(button('跟随默认',()=>{draftSteps[idx].effort='';renderStepEditor();},'effort-pill'+(!activeEff?' active':'')));
+      for(const lvl of efforts){
+        seg.append(button(EFFORT_LABELS[lvl]||lvl,()=>{draftSteps[idx].effort=lvl;renderStepEditor();},'effort-pill'+(activeEff===lvl?' active':'')));
+      }
+      eRow.append(seg);
+    }else if(!catalog.length&&client==='agy'){
+      eRow.append(element('span','等待模型目录同步…','effort-note'));
+    }else{
+      eRow.append(element('span',activeModel?.effortNote||'该模型不支持调节思考深度','effort-note'));
+    }
+    cfgBox.append(eRow);
+    card.append(cfgBox);
     box.append(card);
   });
 }
 
 function showRuleEditor(rule){
   editingRuleId=rule?.id||'';
+  openStepPicker=-1;
   el('ruleEditorTitle').textContent=rule?'编辑任务分工':'新建任务分工';
   el('ruleScenario').value=rule?.scenario||'';
   el('ruleNote').value=rule?.note||'';
   draftSteps=rule?.steps?.length
-    ? rule.steps.map(s=>({client:s.client,action:s.action||''}))
-    : [{client:rule?.client||defaultPilot||toolOrder()[0]||'codex',action:''}];
+    ? rule.steps.map(s=>({client:s.client,action:s.action||'',model:s.model||'',effort:s.effort||''}))
+    : [{client:rule?.client||defaultPilot||toolOrder()[0]||'codex',action:'',model:'',effort:''}];
   renderScenePresets();
   renderStepEditor();
   el('ruleError').textContent='';
@@ -1570,9 +1674,19 @@ function showRuleEditor(rule){
 }
 function hideRuleEditor(){
   editingRuleId='';
+  openStepPicker=-1;
   draftSteps=[];
   el('ruleEditor').hidden=true;
   el('ruleError').textContent='';
+}
+
+async function moveRoutingOrder(ruleId,delta){
+  const ids=routingRules.map(r=>r.id);
+  const idx=ids.indexOf(ruleId);
+  const nextIdx=idx+delta;
+  if(idx<0||nextIdx<0||nextIdx>=ids.length)return;
+  [ids[idx],ids[nextIdx]]=[ids[nextIdx],ids[idx]];
+  await act({action:'routing',id:crypto.randomUUID(),op:'reorder',rule:{ids}});
 }
 
 function buildRecommendedPresets(){
@@ -1613,6 +1727,8 @@ function renderFlowTrack(steps){
     const node=element('div',null,'flow-node');
     if(steps.length>1)node.append(element('span',String(idx+1),'flow-num'));
     node.append(element('strong',names[s.client]||'自动'));
+    const specParts=[modelLabelFor(s.client,s.model),s.effort?(EFFORT_LABELS[s.effort]||s.effort):''].filter(Boolean);
+    if(specParts.length)node.append(element('span',specParts.join(' · '),'flow-meta'));
     if(s.action)node.append(element('span',s.action));
     track.append(node);
   });
@@ -1631,12 +1747,23 @@ function renderRoutingPane(){
     );
     list.append(empty);
   }else{
-    for(const rule of routingRules){
+    routingRules.forEach((rule,index)=>{
       const card=element('div',null,'rule-card'+(rule.active?'':' inactive'));
       const head=element('div',null,'rule-head');
       head.append(element('span',rule.scenario,'rule-title'));
       if(!rule.active)head.append(element('span','已停用','status-chip'));
       const actions=element('div',null,'rule-actions');
+      if(routingRules.length>1){
+        const orderBox=element('div',null,'order-btns');
+        const upBtn=button('',()=>moveRoutingOrder(rule.id,-1),'order-btn');
+        upBtn.append(svgIcon('icon-up'));
+        upBtn.title='上移';upBtn.disabled=index===0;
+        const downBtn=button('',()=>moveRoutingOrder(rule.id,1),'order-btn');
+        downBtn.append(svgIcon('icon-down'));
+        downBtn.title='下移';downBtn.disabled=index===routingRules.length-1;
+        orderBox.append(upBtn,downBtn);
+        actions.append(orderBox);
+      }
       const toggleLabel=element('label',null,'switch');
       toggleLabel.title=rule.active?'停用这条分工':'启用这条分工';
       const chk=document.createElement('input');
@@ -1660,7 +1787,7 @@ function renderRoutingPane(){
       card.append(renderFlowTrack(steps));
       if(rule.note)card.append(element('p',rule.note,'rule-note'));
       list.append(card);
-    }
+    });
   }
 
   const presetWrap=el('routingPresets');
@@ -1776,6 +1903,7 @@ function render(data){
   if(el('settingsModal').open){
     if(health)renderHostCards(health,lastInstall);
     renderRoutingPane();
+    if(!el('ruleEditor').hidden&&openStepPicker===-1)renderStepEditor();
     renderLabsPane();
   }
 }
@@ -1925,10 +2053,13 @@ for(const btn of document.querySelectorAll('[data-settings-tab]')){
 }
 el('settingsModal').addEventListener('click',()=>{
   if(openModelPicker){openModelPicker='';if(health)renderHostCards(health,lastInstall);}
+  if(openStepPicker!==-1){openStepPicker=-1;renderStepEditor();}
 });
 el('settingsModal').addEventListener('cancel',e=>{
   if(openModelPicker){
     e.preventDefault();openModelPicker='';if(health)renderHostCards(health,lastInstall);
+  }else if(openStepPicker!==-1){
+    e.preventDefault();openStepPicker=-1;renderStepEditor();
   }else if(!el('ruleEditor').hidden){
     e.preventDefault();hideRuleEditor();
   }
@@ -1945,7 +2076,7 @@ el('addStepBtn').onclick=()=>{
   if(draftSteps.length>=3)return;
   const used=draftSteps.at(-1)?.client;
   const nextClient=toolOrder().find(c=>c!==used)||toolOrder()[0];
-  draftSteps.push({client:nextClient,action:'评审并修改'});
+  draftSteps.push({client:nextClient,action:'评审并修改',model:'',effort:''});
   renderStepEditor();
 };
 el('cancelRuleBtn').onclick=hideRuleEditor;
@@ -1953,7 +2084,12 @@ el('saveRuleBtn').onclick=async()=>{
   const scenario=el('ruleScenario').value.trim();
   const note=el('ruleNote').value.trim();
   if(!scenario){el('ruleError').textContent='请填写场景或关键词。';return;}
-  const steps=draftSteps.map(s=>({client:s.client,action:s.action.trim()})).filter(s=>s.client);
+  const steps=draftSteps.map(s=>({
+    client:s.client,
+    action:s.action.trim(),
+    ...(s.model?{model:s.model}:{}),
+    ...(s.effort?{effort:s.effort}:{})
+  })).filter(s=>s.client);
   if(!steps.length){el('ruleError').textContent='请至少选择一个执行工具。';return;}
   const existingRule=editingRuleId?routingRules.find(r=>r.id===editingRuleId):null;
   const ok=await act({
