@@ -1,0 +1,27 @@
+desk/desk.css
+  s_ea1291847b1674::t_7d6c52f0665996 196-207,336-337,341,343,346-354
+scripts/ledger.mjs
+  s_ea1291847b1674::t_332a6f162d6c1e 74,76-78
+desk/desk.js
+  s_ea1291847b1674::t_bff5590b2af4ff 381-383,396-479,506,509,512-514,564-573,1340-1355,1813-1815,1819,1822-1823,1827,1830-1840
+desk/work.js
+  s_ea1291847b1674::t_d77a368e094f6b 62-63
+tests/workbench-v2.test.mjs
+  s_ea1291847b1674::t_c24b5757ef3bdd 1171-1172,1175-1178
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.10",
+  "base_commit_sha": "dc0515587a6d7db51cfb1e3253aeef12f5ff3c0f",
+  "prompts": {},
+  "sessions": {
+    "s_ea1291847b1674": {
+      "agent_id": {
+        "tool": "antigravity",
+        "id": "775617ed-9b0b-4f3d-a874-7966770fecdc",
+        "model": "gemini-4-neon-high"
+      },
+      "human_author": "weidongxuan <weidongxuan@didiglobal.com>"
+    }
+  }
+}
