@@ -1,0 +1,37 @@
+desk/desk.js
+  s_84ec1d57822c51::t_5d291019aca263 26-27,29,240,242-243,384-445,454-462,553,555,558-562,566-584,614,617,620,628,630,641,645,660-671,824,834,842-847,884-891,1057,1067-1068,1070-1071,1073,1076-1085,1335-1362,1367-1370,1377,1394-1400,1408,1484,1595-1612,1614-1620,1624-1630,1636-1637,1641,1646-1655
+scripts/desk.mjs
+  s_84ec1d57822c51::t_169789668a8b7d 4,73-79,107,188,191,328-351,357,359,369,372-373,441-447,458-460,502-523,539-542,589,694,696,708,743-745,751,756-765,784,792-798,800-803,845,880,893,910-911,936,938-939
+README.md
+  s_84ec1d57822c51::t_4f3dae25514c0b 13-16
+desktop/src-tauri/src/lib.rs
+  s_84ec1d57822c51::t_f4a1b7c21c75a0 12-16,375-398,500-537,545
+tests/workbench-v2.test.mjs
+  s_84ec1d57822c51::t_6c16e946bb1a3f 331,333-407
+desk/desk.css
+  s_84ec1d57822c51::t_2143eaf158f3bf 226-264
+desktop/src-tauri/Cargo.toml
+  s_84ec1d57822c51::t_53419aa9be5ea7 16
+scripts/ledger.mjs
+  s_84ec1d57822c51::t_4445bb22c3fb1b 136-150,155-158,168
+desk/index.html
+  s_84ec1d57822c51::t_0d3a7ab2d269e4 25,59,61-62,143-145,170-174,185-210
+scripts/native.mjs
+  s_84ec1d57822c51::t_df1e4ca3403898 20-29,32,36-40,42-45,51,54,59-63,65-66,80-88,127-128,150-154,161-162,173,193-198
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.10",
+  "base_commit_sha": "db7d6d01b36fb114095cd39ffb7be4c3be26a5a7",
+  "prompts": {},
+  "sessions": {
+    "s_84ec1d57822c51": {
+      "agent_id": {
+        "tool": "antigravity",
+        "id": "e8b20316-44e7-4c4f-af3a-2619bce43605",
+        "model": "gemini-4-neon-high"
+      },
+      "human_author": "weidongxuan <weidongxuan@didiglobal.com>"
+    }
+  }
+}
