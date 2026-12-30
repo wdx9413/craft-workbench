@@ -1,0 +1,33 @@
+desk/desk.css
+  s_84ec1d57822c51::t_14a1e93aafc538 544,547,551-561
+desktop/src-tauri/src/lib.rs
+  s_84ec1d57822c51::t_13883d6348af7b 376-378,386-392,585
+tests/tauri-desktop-contract.test.ts
+  s_84ec1d57822c51::t_cc3899e3e1fbc4 74-77
+scripts/hosts.mjs
+  s_84ec1d57822c51::t_cd30b0f6ef67b5 366,483,542-553,561,563,606,618-624,627-654,657,659,669-707,868
+desk/desk.js
+  s_84ec1d57822c51::t_2d1efc13f05ef6 28-30,1184-1235,1247-1251,1437,1455,1469,1471-1472,1474,1476-1479,2014,2063-2065,2174-2182,2267-2273,2378-2385,2407-2417
+desk/index.html
+  s_84ec1d57822c51::t_ac21ee15e7e9f4 29,41
+scripts/desk.mjs
+  s_84ec1d57822c51::t_c530a3f85f61c1 357,378,380-381,384,388,390,393-406,691-693,1160,1189,1245
+tests/workbench-v2.test.mjs
+  s_84ec1d57822c51::t_3872e4e3f26715 17,448-454,822-859
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.10",
+  "base_commit_sha": "e711339348807609e3fc6909169d996b1877d482",
+  "prompts": {},
+  "sessions": {
+    "s_84ec1d57822c51": {
+      "agent_id": {
+        "tool": "antigravity",
+        "id": "e8b20316-44e7-4c4f-af3a-2619bce43605",
+        "model": "gemini-4-neon-high"
+      },
+      "human_author": "weidongxuan <weidongxuan@didiglobal.com>"
+    }
+  }
+}
