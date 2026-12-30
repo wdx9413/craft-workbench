@@ -1,0 +1,21 @@
+desktop/scripts/sign-local-macos.mjs
+  s_ea1291847b1674::t_e1208b40d5d264 1-43
+desktop/package.json
+  s_ea1291847b1674::t_5da70c344b829b 10
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.10",
+  "base_commit_sha": "dcd93c0a2ca04153df0f187368b83329e46ff56b",
+  "prompts": {},
+  "sessions": {
+    "s_ea1291847b1674": {
+      "agent_id": {
+        "tool": "antigravity",
+        "id": "775617ed-9b0b-4f3d-a874-7966770fecdc",
+        "model": "gemini-4-neon-high"
+      },
+      "human_author": "weidongxuan <weidongxuan@didiglobal.com>"
+    }
+  }
+}
