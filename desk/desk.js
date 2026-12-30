@@ -25,7 +25,9 @@ const prompt=el('prompt');
 
 let rev=-1,busy=false,online=false,selected='',anchor,health,lastInstall,diagnosing=false;
 let jobs=[],projects=[],clients=[],defaultPilot='',settings,notes=[],routingRules=[],configPath='';
-let cachedQuotas={},historySummaries={};
+let cachedQuotas={},historySummaries={},quotaRefreshing=new Set(),lastQuotaAutoRefresh=0;
+const manualRefreshing=new Set();
+const isQuotaSpinning=client=>quotaRefreshing.has(client)||manualRefreshing.has(client);
 let groups=[],choice='',summary=false;
 let pendingClarify=null,handoffTarget=null,toastTimer=0;
 let attachedImages=[],draftSteps=[],openModelPicker='',openStepPicker=-1;
@@ -1179,6 +1181,58 @@ function buildCachedHostPreview(){
   }));
 }
 
+function quotaHasExpiredWindow(q){
+  if(!q||typeof q!=='object')return false;
+  const list=Array.isArray(q.windows)&&q.windows.length?q.windows:[q];
+  const now=Date.now();
+  for(const w of list){
+    const raw=w?.resetsAt;
+    if(raw==null||raw==='')continue;
+    const ms=typeof raw==='number'?(raw>1e12?raw:raw*1000):Date.parse(raw);
+    if(Number.isFinite(ms)&&ms<=now)return true;
+  }
+  return false;
+}
+
+async function refreshClientQuota(client,silent=false){
+  if(isQuotaSpinning(client))return;
+  manualRefreshing.add(client);
+  if(el('settingsModal').open&&settingsTab==='tools')renderHostCards(health||buildCachedHostPreview(),lastInstall);
+  try{
+    const res=await request({action:'refreshQuota',client,force:true});
+    if(res?.quota&&typeof res.quota.remainingPercent==='number'){
+      cachedQuotas={...cachedQuotas,[client]:res.quota};
+      const item=health?.find(h=>h.client===client);
+      if(item){item.quota=res.quota;if(item.login==='unknown')item.login='ready';}
+    }
+    if(res?.refreshing){
+      quotaRefreshing.add(client);
+    }else{
+      quotaRefreshing.delete(client);
+      if(!silent&&res?.quota)showToast(`已刷新 ${names[client]} 额度`);
+    }
+  }catch{
+    quotaRefreshing.delete(client);
+    if(!silent)showToast(`刷新 ${names[client]} 额度失败`);
+  }finally{
+    manualRefreshing.delete(client);
+  }
+  if(el('settingsModal').open&&settingsTab==='tools')renderHostCards(health||buildCachedHostPreview(),lastInstall);
+}
+
+function makeQuotaRefreshBtn(client){
+  const spinning=isQuotaSpinning(client);
+  const btn=element('button',null,'quota-refresh'+(spinning?' spinning':''));
+  btn.type='button';
+  btn.disabled=spinning;
+  btn.setAttribute('aria-label',spinning?'正在刷新额度':'刷新额度');
+  btn.dataset.tipTitle=spinning?'正在刷新额度…':'刷新额度';
+  btn.dataset.tipDesc=`立即重新获取 ${names[client]} 最新剩余额度`;
+  btn.append(svgIcon('icon-refresh'));
+  btn.onclick=()=>refreshClientQuota(client);
+  return btn;
+}
+
 function openSettingsModal(tab='tools'){
   settingsTab=tab;
   openModelPicker='';
@@ -1190,6 +1244,11 @@ function openSettingsModal(tab='tools'){
   renderLabsPane();
   if(!el('settingsModal').open)el('settingsModal').showModal();
   diagnose(false);
+  for(const c of ['codex','agy']){
+    if(clients.includes(c)&&quotaHasExpiredWindow(cachedQuotas[c])){
+      refreshClientQuota(c,true);
+    }
+  }
 }
 
 function renderSettingsTabs(){
@@ -1375,6 +1434,7 @@ function renderHostCards(hostsData,install){
     // Remaining quota windows (supports 5-hour + weekly windows for Codex Plus/Pro & Antigravity).
     if(available&&quota&&typeof quota.remainingPercent==='number'){
       const box=element('div',null,'quota-box');
+      const content=element('div',null,'quota-content');
       const winList=Array.isArray(quota.windows)&&quota.windows.length
         ? quota.windows
         : [{label:'剩余额度',remainingPercent:quota.remainingPercent,resetsAt:quota.resetsAt}];
@@ -1392,7 +1452,7 @@ function renderHostCards(hostsData,install){
         );
         const resetText=formatReset(w.resetsAt);
         if(resetText)qRow.append(element('span',resetText,'quota-reset'));
-        box.append(qRow);
+        content.append(qRow);
       }
       if(Array.isArray(quota.extraGroups)&&quota.extraGroups.length){
         const extra=element('div',null,'quota-extra');
@@ -1406,12 +1466,17 @@ function renderHostCards(hostsData,install){
           item.append(element('strong',g.name+' 池：'),document.createTextNode(summary));
           extra.append(item);
         }
-        box.append(extra);
+        content.append(extra);
       }
+      box.append(content);
+      if(client==='codex'||client==='agy')box.append(makeQuotaRefreshBtn(client));
       card.append(box);
-    }else if(available&&client==='agy'&&login!=='missing'){
+    }else if(available&&(client==='agy'||client==='codex')&&login!=='missing'){
       const qSync=element('div',null,'quota-row syncing');
-      qSync.append(element('span','正在后台同步剩余额度，几秒后自动显示…'));
+      qSync.append(
+        element('span',isQuotaSpinning(client)?'正在刷新最新剩余额度…':'暂未获取到剩余额度，可点击右侧刷新'),
+        makeQuotaRefreshBtn(client)
+      );
       card.append(qSync);
     }
 
@@ -1946,6 +2011,7 @@ async function diagnose(force=false){
   diagnosing=true;el('refreshHosts').disabled=true;
   try{
     const {hosts:hostsData,install}=await request({action:'hosts',force});
+    lastQuotaAutoRefresh=Date.now();
     health=hostsData;lastInstall=install;
     hydrateCatalogs(hostsData);
     if(el('settingsModal').open)renderHostCards(hostsData,install);
@@ -1994,6 +2060,9 @@ function render(data){
   if(typeof data.configPath==='string')configPath=data.configPath;
   notes=data.notes||[];
   routingRules=data.routing?.rules||[];
+  if(Array.isArray(data.quotaRefreshing)){
+    quotaRefreshing=new Set(data.quotaRefreshing);
+  }
   if(data.quotas&&typeof data.quotas==='object'){
     cachedQuotas={...cachedQuotas,...data.quotas};
     if(Array.isArray(health)){
@@ -2102,9 +2171,15 @@ if(invoke){
   const controls=el(isMac?'winControlsMac':'winControlsWin');
   if(controls)controls.hidden=false;
   for(const btn of document.querySelectorAll('[data-win]')){
-    btn.onclick=()=>{
-      const actMap={min:'window_minimize',max:'window_toggle_maximize',close:'window_close'};
-      if(actMap[btn.dataset.win])invoke(actMap[btn.dataset.win]).catch(()=>{});
+    btn.onclick=e=>{
+      const kind=btn.dataset.win;
+      if(kind==='max'){
+        const cmd=isMac&&!e.altKey?'window_toggle_fullscreen':'window_toggle_maximize';
+        invoke(cmd).catch(()=>{});
+        return;
+      }
+      const actMap={min:'window_minimize',close:'window_close'};
+      if(actMap[kind])invoke(actMap[kind]).catch(()=>{});
     };
   }
   const bar=el('titlebar');
@@ -2189,7 +2264,13 @@ composerEl.addEventListener('drop',e=>{
     if(f.type.startsWith('image/'))attachImageFile(f);
   }
 });
-window.addEventListener('focus',()=>{if(!selected)showHomeState();});
+window.addEventListener('focus',()=>{
+  if(!selected)showHomeState();
+  if(el('settingsModal').open&&settingsTab==='tools'&&Date.now()-lastQuotaAutoRefresh>180000){
+    lastQuotaAutoRefresh=Date.now();
+    diagnose(false);
+  }
+});
 
 for(const btn of document.querySelectorAll('[data-settings-tab]')){
   btn.onclick=()=>{
@@ -2294,6 +2375,14 @@ el('quitForce').onclick=()=>{
 
 document.addEventListener('keydown',event=>{
   if(event.isComposing)return;
+  if(invoke){
+    const isMac=/mac/i.test(navigator.platform);
+    if((isMac&&event.ctrlKey&&event.metaKey&&event.key.toLowerCase()==='f')||(!isMac&&event.key==='F11')){
+      event.preventDefault();
+      invoke('window_toggle_fullscreen').catch(()=>{});
+      return;
+    }
+  }
   if(event.key==='Escape'&&pendingClarify&&!modal()){
     pendingClarify=null;renderClarify();prompt.focus();return;
   }
@@ -2315,6 +2404,17 @@ async function poll(){
     const data=await request({action:'status',rev});
     online=true;render(data);
   }catch{online=false;}
+  if(online&&el('settingsModal').open&&settingsTab==='tools'&&!diagnosing){
+    const now=Date.now();
+    const expired=['codex','agy'].filter(c=>clients.includes(c)&&!isQuotaSpinning(c)&&quotaHasExpiredWindow(cachedQuotas[c]));
+    if(expired.length&&now-lastQuotaAutoRefresh>15000){
+      lastQuotaAutoRefresh=now;
+      for(const c of expired)refreshClientQuota(c,true);
+    }else if(now-lastQuotaAutoRefresh>300000){
+      lastQuotaAutoRefresh=now;
+      diagnose(false);
+    }
+  }
   updateHealth();sync();
   setTimeout(poll,document.hidden?6000:1100);
 }

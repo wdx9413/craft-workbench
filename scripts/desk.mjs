@@ -354,6 +354,7 @@ export function queue(dirs,{env=process.env,launch=spawn,find=executable,notify=
   let signedOut=new Set();
   const quotas=new Map();
   const modelCatalogs=new Map();
+  const quotaRefreshing=new Set();
   const hostCache=hostCachePath?openHostCache(hostCachePath):null;
   const cachedHostData=hostCache?.read();
   if(cachedHostData?.quotas&&typeof cachedHostData.quotas==='object'){
@@ -374,16 +375,35 @@ export function queue(dirs,{env=process.env,launch=spawn,find=executable,notify=
   }
   const manager=hostManager(bins,env,undefined,undefined,update=>{
     if(!update?.client)return;
+    let shouldPersist=false;
     if(update.login==='ready')signedOut.delete(update.client);
+    if(update.quotaRefreshing===true)quotaRefreshing.add(update.client);
+    else if(update.quotaRefreshing===false)quotaRefreshing.delete(update.client);
     if(update.quota&&typeof update.quota.remainingPercent==='number'){
       quotas.set(update.client,update.quota);
+      shouldPersist=true;
     }
     if(Array.isArray(update.modelCatalog)&&update.modelCatalog.length){
       modelCatalogs.set(update.client,update.modelCatalog);
+      shouldPersist=true;
     }
-    saveHostCache();
+    if(shouldPersist)saveHostCache();
     changed();
   });
+  async function refreshQuota(client,force=true){
+    refreshBins();
+    const res=await manager.refreshQuota(client,force);
+    if(res?.quota&&typeof res.quota.remainingPercent==='number'){
+      quotas.set(client,res.quota);
+      saveHostCache();
+      changed();
+    }
+    return {
+      client,
+      quota:res?.quota??quotas.get(client)??null,
+      refreshing:!!res?.refreshing||quotaRefreshing.has(client)
+    };
+  }
   function refreshBins(){
     for(const c of hosts){
       const found=find(c,env);
@@ -668,6 +688,9 @@ export function queue(dirs,{env=process.env,launch=spawn,find=executable,notify=
       }
       delete j.child;delete j.timer;delete j.force;j.requests=[];
       save(j);
+      if(!closing&&launch===spawn&&(j.client==='codex'||j.client==='agy')&&bins[j.client]){
+        manager.refreshQuota(j.client,true).catch(()=>{});
+      }
       // Auto-dispatch queued follow-up for this task if the turn finished cleanly.
       if(!closing&&pendingFollowups.has(j.task)){
         const fu=pendingFollowups.get(j.task);
@@ -1134,6 +1157,7 @@ export function queue(dirs,{env=process.env,launch=spawn,find=executable,notify=
       rev,clients,defaultPilot:defaultPilot(),settings,stats:stats(),
       configPath:configStore?.path||'',
       quotas:Object.fromEntries(quotas),
+      quotaRefreshing:[...quotaRefreshing],
       modelCatalogs:Object.fromEntries(modelCatalogs),
       notes:[...envNotes.values()].filter(n=>n.status!=='revoked'&&NOTE_KINDS.includes(n.kind)),
       routing:{rules:routingState.rules},
@@ -1162,7 +1186,7 @@ export function queue(dirs,{env=process.env,launch=spawn,find=executable,notify=
   }
   const summaries=()=>Object.fromEntries([...jobs.values()].filter(j=>visible(j)&&j.summary).map(j=>[j.id,j.summary]));
   const hasFolderNote=dir=>typeof dir==='string'&&[...envNotes.values()].some(n=>n.kind==='folder'&&n.status!=='revoked'&&n.target.toLowerCase()===dir.toLowerCase());
-  return {apply,snapshot,summaries,suggest,add,hasFolderNote,saveAttachment,manager,diagnose,reference,resultRoot,brief:id=>jobs.get(id)?.brief,output:id=>jobs.get(id)?.output||'',close(){
+  return {apply,snapshot,summaries,suggest,add,hasFolderNote,saveAttachment,manager,diagnose,refreshQuota,reference,resultRoot,brief:id=>jobs.get(id)?.brief,output:id=>jobs.get(id)?.output||'',close(){
     if(closing)return;
     closing=true;
     configStore?.close();
@@ -1218,6 +1242,7 @@ export async function start(dirs,options={}){
       if(r.action==='output')return json({text:tasks.output(r.id),brief:tasks.brief(r.id)});
       if(r.action==='summaries')return json({summaries:tasks.summaries()});
       if(r.action==='hosts')return json({hosts:await tasks.diagnose(!!r.force),install});
+      if(r.action==='refreshQuota')return json(await tasks.refreshQuota(r.client,r.force!==false));
       if(r.action==='models'){
         const catalog=await tasks.manager.modelCatalog(r.client);
         return json({client:r.client,models:catalog.map(m=>m.id),catalog});

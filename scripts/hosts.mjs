@@ -363,7 +363,7 @@ export function parseAgyQuota(payload){
   return null;
 }
 
-export function defaultCodexProbe(bin,env,cwd,timeoutMs=4500,spawnFn=spawn){
+export function defaultCodexProbe(bin,env,cwd,timeoutMs=8000,spawnFn=spawn){
   return new Promise(resolve=>{
     let settled=false,buf='',quota=null,hooks=null,models=[],modelCatalog=[],got=0;
     let child;
@@ -480,7 +480,7 @@ export function parseAgyModelCatalog(sessionResult){
   });
 }
 
-export function defaultAgyModelProbe(bin,env,cwd,timeoutMs=7500,spawnFn=spawn){
+export function defaultAgyModelProbe(bin,env,cwd,timeoutMs=12000,spawnFn=spawn){
   return new Promise(resolve=>{
     let settled=false,buf='',catalog=[];
     let child;
@@ -539,6 +539,18 @@ export function isExplicitLoggedOut(client,error){
   return false;
 }
 
+export function quotaWindowExpired(quota,now=Date.now()){
+  if(!quota||typeof quota!=='object')return false;
+  const list=Array.isArray(quota.windows)&&quota.windows.length?quota.windows:[quota];
+  for(const w of list){
+    const raw=w?.resetsAt;
+    if(raw==null||raw==='')continue;
+    const ms=typeof raw==='number'?(raw>1e12?raw:raw*1000):Date.parse(raw);
+    if(Number.isFinite(ms)&&ms<=now)return true;
+  }
+  return false;
+}
+
 export function hostManager(bins,env,invoke=execute,probe,onUpdate) {
   let checking,installing;
   const cwd=tmpdir();
@@ -546,7 +558,9 @@ export function hostManager(bins,env,invoke=execute,probe,onUpdate) {
   const catalogCache=new Map();
   const quotaCache=new Map();
   const loginCache=new Map();
+  const quotaRefreshing=new Set();
   let agyQuotaInFlight=null;
+  let codexQuotaInFlight=null;
   let agyModelsInFlight=null;
   let agyModelsAt=0;
   const QUOTA_TTL_MS=60000;
@@ -589,7 +603,7 @@ export function hostManager(bins,env,invoke=execute,probe,onUpdate) {
   };
   const fetchAgyQuota=async(bin)=>{
     try{
-      const raw=await run(bin,['usage','--json'],15000);
+      const raw=await run(bin,['usage','--json'],45000);
       const parsed=parseAgyQuota(JSON.parse(raw));
       if(parsed){
         quotaCache.set('agy',{at:Date.now(),value:parsed});
@@ -601,14 +615,48 @@ export function hostManager(bins,env,invoke=execute,probe,onUpdate) {
   };
   const scheduleAgyQuota=(bin)=>{
     if(agyQuotaInFlight)return agyQuotaInFlight;
-    agyQuotaInFlight=fetchAgyQuota(bin).finally(()=>{agyQuotaInFlight=null;});
+    quotaRefreshing.add('agy');
+    onUpdate?.({client:'agy',quotaRefreshing:true});
+    agyQuotaInFlight=fetchAgyQuota(bin).finally(()=>{
+      agyQuotaInFlight=null;
+      quotaRefreshing.delete('agy');
+      onUpdate?.({client:'agy',quotaRefreshing:false});
+    });
     return agyQuotaInFlight;
+  };
+  const scheduleCodexQuota=(bin)=>{
+    if(codexQuotaInFlight)return codexQuotaInFlight;
+    quotaRefreshing.add('codex');
+    onUpdate?.({client:'codex',quotaRefreshing:true});
+    codexQuotaInFlight=codexProbe(bin).then(extra=>{
+      const q=extra?.quota??null;
+      const catalog=Array.isArray(extra?.modelCatalog)&&extra.modelCatalog.length
+        ? extra.modelCatalog
+        : parseCodexModelCatalog({models:extra?.models||[]});
+      if(catalog.length){
+        catalogCache.set('codex',catalog);
+        modelCache.set('codex',catalog.map(m=>m.id));
+      }
+      if(q){
+        quotaCache.set('codex',{at:Date.now(),value:q});
+        loginCache.set('codex','ready');
+      }
+      if(q||catalog.length){
+        onUpdate?.({client:'codex',login:'ready',...(q?{quota:q}:{}),...(catalog.length?{modelCatalog:catalog}:{})});
+      }
+      return q;
+    }).catch(()=>quotaCache.get('codex')?.value??null).finally(()=>{
+      codexQuotaInFlight=null;
+      quotaRefreshing.delete('codex');
+      onUpdate?.({client:'codex',quotaRefreshing:false});
+    });
+    return codexQuotaInFlight;
   };
   const agyQuotaProbe=probe?.agy||(async(bin)=>{
     const cached=quotaCache.get('agy');
-    if(cached&&Date.now()-cached.at<QUOTA_TTL_MS)return cached.value;
+    if(cached&&Date.now()-cached.at<QUOTA_TTL_MS&&!quotaWindowExpired(cached.value))return cached.value;
     // Non-blocking background refresh: wait at most 120ms so fast mocks/local hits return inline,
-    // while slow 5-15s `agy usage --json` network calls never stall Settings/boot and push via onUpdate.
+    // while slower `agy usage --json` network calls (15-25s) never stall Settings/boot and push via onUpdate.
     const pending=scheduleAgyQuota(bin);
     return new Promise(resolve=>{
       let settled=false;
@@ -618,6 +666,45 @@ export function hostManager(bins,env,invoke=execute,probe,onUpdate) {
       pending.then(val=>done(val??cached?.value??null),()=>done(cached?.value??null));
     });
   });
+  async function refreshQuota(client,force=true){
+    if(!hosts.includes(client))throw Error('不支持的工具');
+    const bin=bins[client];
+    if(!bin)return {client,quota:null,refreshing:false};
+    const cached=quotaCache.get(client);
+    if(!force&&cached&&Date.now()-cached.at<QUOTA_TTL_MS&&!quotaWindowExpired(cached.value)){
+      return {client,quota:cached.value,refreshing:quotaRefreshing.has(client)};
+    }
+    if(force)quotaCache.delete(client);
+    if(client==='agy'){
+      if(probe?.agy){
+        const val=await probe.agy(bin).catch(()=>null);
+        if(val){
+          quotaCache.set('agy',{at:Date.now(),value:val});
+          onUpdate?.({client:'agy',login:'ready',quota:val});
+        }
+        return {client:'agy',quota:val??cached?.value??null,refreshing:false};
+      }
+      const pending=scheduleAgyQuota(bin);
+      return new Promise(resolve=>{
+        let settled=false;
+        const done=(quota,refreshing)=>{if(settled)return;settled=true;clearTimeout(timer);resolve({client:'agy',quota,refreshing});};
+        const timer=setTimeout(()=>done(cached?.value??null,quotaRefreshing.has('agy')),120);
+        timer.unref?.();
+        pending.then(val=>done(val??cached?.value??null,false),()=>done(cached?.value??null,false));
+      });
+    }
+    if(client==='codex'){
+      const pending=scheduleCodexQuota(bin);
+      return new Promise(resolve=>{
+        let settled=false;
+        const done=(quota,refreshing)=>{if(settled)return;settled=true;clearTimeout(timer);resolve({client:'codex',quota,refreshing});};
+        const timer=setTimeout(()=>done(cached?.value??null,quotaRefreshing.has('codex')),120);
+        timer.unref?.();
+        pending.then(val=>done(val??cached?.value??null,false),()=>done(cached?.value??null,false));
+      });
+    }
+    return {client,quota:cached?.value??null,refreshing:false};
+  }
   async function checkAgyLogin(bin){
     const attempt=()=>run(bin,['login','--status'],4000);
     try{
@@ -778,5 +865,5 @@ export function hostManager(bins,env,invoke=execute,probe,onUpdate) {
       return after;
     } finally{installing=false;}
   }
-  return {status,models,modelCatalog,launchLogin,install};
+  return {status,models,modelCatalog,refreshQuota,isQuotaRefreshing:()=>[...quotaRefreshing],launchLogin,install};
 }

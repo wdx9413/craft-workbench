@@ -14,7 +14,7 @@ import {
 import {
   parseCodexQuota,parseCodexHooks,parseCodexModels,parseCodexModelCatalog,
   readClaudeModelCatalog,parseClaudeQuota,parseAgyQuota,parseAgyModelCatalog,
-  isExplicitLoggedOut,defaultCodexProbe,hostManager,CLAUDE_MODELS
+  isExplicitLoggedOut,defaultCodexProbe,quotaWindowExpired,hostManager,CLAUDE_MODELS
 } from '../scripts/hosts.mjs';
 import {argumentsFor,conversation,resolveAgyModelId} from '../scripts/native.mjs';
 import {
@@ -445,10 +445,13 @@ test('agy login timeout never misclassifies as missing and quota refreshes async
   assert.equal(agy.quota,null);
   await usageStarted;
   await new Promise(r=>setTimeout(r,220));
-  assert.equal(updates.length,1);
-  assert.equal(updates[0].client,'agy');
-  assert.equal(updates[0].login,'ready');
-  assert.equal(updates[0].quota.remainingPercent,64);
+  const quotaUpdates=updates.filter(u=>u.quota);
+  assert.equal(quotaUpdates.length,1);
+  assert.equal(quotaUpdates[0].client,'agy');
+  assert.equal(quotaUpdates[0].login,'ready');
+  assert.equal(quotaUpdates[0].quota.remainingPercent,64);
+  assert.ok(updates.some(u=>u.client==='agy'&&u.quotaRefreshing===true));
+  assert.ok(updates.some(u=>u.client==='agy'&&u.quotaRefreshing===false));
 });
 
 test('model catalog extracts Codex per-model reasoning efforts and Claude underlying proxy models without reading secrets',t=>{
@@ -815,4 +818,42 @@ test('Craft Notes curated AI-native app discovery, conversational auto-extractio
   q.apply({id:randomUUID(),action:'submit',project:0,kind:'research',text:'对照 Figma 再核对一下按钮间距'});
   calls.at(-1).child.finish('间距核对完毕');
   assert.ok(q.snapshot().notes.some(n=>n.kind==='app'&&n.name==='Figma'));
+});
+
+test('quotaWindowExpired detects past reset timestamps and refreshQuota pushes live background updates',async()=>{
+  const now=Date.parse('2026-12-30T08:20:00Z');
+  assert.equal(quotaWindowExpired({windows:[{window:'5h',remainingPercent:11,resetsAt:'2026-12-30T08:06:16Z'}]},now),true);
+  assert.equal(quotaWindowExpired({windows:[{window:'5h',remainingPercent:96,resetsAt:'2026-12-30T13:06:16Z'}]},now),false);
+  assert.equal(quotaWindowExpired({resetsAt:Math.floor(now/1000)-10},now),true);
+
+  let agyCalls=0;
+  const updates=[];
+  const invoke=async(bin,args)=>{
+    if(args[0]==='usage'){
+      agyCalls++;
+      await new Promise(r=>setTimeout(r,20));
+      return {stdout:JSON.stringify({
+        command:{name:'usage',data:{groups:[{
+          name:'Gemini Models',
+          buckets:[
+            {window:'5h',remaining_fraction:agyCalls===1?0.11:0.96,reset_time:agyCalls===1?'2026-12-30T08:06:16Z':'2026-12-30T13:06:16Z'},
+            {window:'weekly',remaining_fraction:0.58,reset_time:'2027-01-04T07:36:47Z'}
+          ]
+        }]}}
+      })};
+    }
+    return {stdout:'[]'};
+  };
+  const hm=hostManager({agy:'/usr/local/bin/agy'},{},invoke,undefined,u=>updates.push(u));
+  const first=await hm.refreshQuota('agy',true);
+  assert.equal(first.quota.remainingPercent,11);
+  assert.equal(first.refreshing,false);
+  // Because the 5h window reset_time is already in the past, non-forced refreshQuota must re-fetch immediately.
+  const second=await hm.refreshQuota('agy',false);
+  assert.equal(agyCalls,2);
+  assert.equal(second.quota.windows.find(w=>w.window==='5h')?.remainingPercent,96);
+  assert.equal(second.quota.remainingPercent,58);
+  assert.ok(updates.some(u=>u.client==='agy'&&u.quotaRefreshing===true));
+  assert.ok(updates.some(u=>u.client==='agy'&&u.quotaRefreshing===false));
+  assert.ok(updates.some(u=>u.client==='agy'&&u.quota?.windows?.some(w=>w.window==='5h'&&w.remainingPercent===96)));
 });

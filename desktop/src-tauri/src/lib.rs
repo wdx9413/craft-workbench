@@ -373,11 +373,21 @@ fn window_minimize(window: tauri::WebviewWindow) -> Result<(), String> {
 #[tauri::command]
 fn window_toggle_maximize(window: tauri::WebviewWindow) -> Result<(), String> {
     require_main(&window)?;
+    if window.is_fullscreen().map_err(|error| error.to_string())? {
+        return window.set_fullscreen(false).map_err(|error| error.to_string());
+    }
     if window.is_maximized().map_err(|error| error.to_string())? {
         window.unmaximize().map_err(|error| error.to_string())
     } else {
         window.maximize().map_err(|error| error.to_string())
     }
+}
+
+#[tauri::command]
+fn window_toggle_fullscreen(window: tauri::WebviewWindow) -> Result<(), String> {
+    require_main(&window)?;
+    let next = !window.is_fullscreen().map_err(|error| error.to_string())?;
+    window.set_fullscreen(next).map_err(|error| error.to_string())
 }
 
 #[tauri::command]
@@ -572,7 +582,7 @@ pub fn run() {
             let _ = app.global_shortcut().register(shortcut);
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![open_embedded_page, open_external_url, install_cli, open_managed_browser, notify, hide_main_window, window_minimize, window_toggle_maximize, window_close, window_start_dragging, confirm_app_exit, update_tray_status, workbench_request, workbench_startup_error, entry_window_mode, choose_project_folder, choose_reference_files, open_result_path])
+        .invoke_handler(tauri::generate_handler![open_embedded_page, open_external_url, install_cli, open_managed_browser, notify, hide_main_window, window_minimize, window_toggle_maximize, window_toggle_fullscreen, window_close, window_start_dragging, confirm_app_exit, update_tray_status, workbench_request, workbench_startup_error, entry_window_mode, choose_project_folder, choose_reference_files, open_result_path])
         .build(tauri::generate_context!())
         .expect("error while building Craft Workbench")
         .run(|app, event| {
