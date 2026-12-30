@@ -187,10 +187,13 @@ test('three-client execution flags use full-auto dangerously modes while read-on
 });
 
 test('host quota (including real Agy TSV format), live Codex model list, login status and launcher work cleanly',async()=>{
-  assert.deepEqual(parseCodexQuota({rateLimits:{primary:{usedPercent:1,windowDurationMins:10080,resetsAt:1799200810},secondary:{usedPercent:40,windowDurationMins:300,resetsAt:1799100000}}}),{
-    remainingPercent:99,windowMins:10080,resetsAt:1799200810,
-    secondary:{remainingPercent:60,windowMins:300,resetsAt:1799100000}
-  });
+  const codexParsed=parseCodexQuota({rateLimits:{primary:{usedPercent:1,windowDurationMins:10080,resetsAt:1799200810},secondary:{usedPercent:40,windowDurationMins:300,resetsAt:1799100000}}});
+  assert.equal(codexParsed.remainingPercent,60);
+  assert.equal(codexParsed.windows.length,2);
+  assert.equal(codexParsed.windows[0].label,'5 小时额度');
+  assert.equal(codexParsed.windows[0].remainingPercent,60);
+  assert.equal(codexParsed.windows[1].label,'本周额度');
+  assert.equal(codexParsed.windows[1].remainingPercent,99);
   assert.equal(parseCodexQuota({}),null);
 
   assert.deepEqual(parseCodexModels({data:[{id:'gpt-6.3-astra'},{slug:'gpt-6.2-sol'},{id:'gpt-6.3-astra'}]}),['gpt-6.3-astra','gpt-6.2-sol']);
@@ -202,7 +205,8 @@ test('host quota (including real Agy TSV format), live Codex model list, login s
   });
   assert.equal(agyLive.remainingPercent,73);
   assert.equal(agyLive.resetsAt,'2026-12-30T08:06:16Z');
-  assert.match(agyLive.detail,/74%.*73%|73%.*74%/);
+  assert.deepEqual(agyLive.windows.map(w=>[w.label,w.remainingPercent]),[['5 小时额度',73],['本周额度',74]]);
+  assert.equal(agyLive.extraGroups[0].name,'Claude / GPT');
 
   assert.equal(parseAgyQuota({remainingPercent:72}).remainingPercent,72);
   assert.equal(parseAgyQuota({used_percent:25}).remainingPercent,75);
@@ -626,4 +630,56 @@ test('routing rules support per-step model/effort overrides across pipeline step
   t.after(()=>q.close());
   assert.deepEqual(q.snapshot().routing.rules.map(r=>r.id),[r2.id,r1.id]);
   assert.equal(q.snapshot().routing.rules[1].steps[1].model,'gpt-6.2-sol');
+});
+
+test('multi-window quota parsing extracts 5-hour + weekly windows for Codex Plus/Pro and Antigravity groups',()=>{
+  // Codex Plus/Pro with both 5h (300m) and weekly (10080m) windows.
+  const codexDual=parseCodexQuota({
+    rateLimits:{
+      planType:'plus',
+      primary:{usedPercent:22,windowDurationMins:300,resetsAt:1800000000},
+      secondary:{usedPercent:10,windowDurationMins:10080,resetsAt:1800500000}
+    }
+  });
+  assert.equal(codexDual.remainingPercent,78);
+  assert.equal(codexDual.windows.length,2);
+  assert.equal(codexDual.windows[0].label,'5 小时额度');
+  assert.equal(codexDual.windows[0].remainingPercent,78);
+  assert.equal(codexDual.windows[1].label,'本周额度');
+  assert.equal(codexDual.windows[1].remainingPercent,90);
+
+  // Antigravity structured command.data.groups with Gemini (5h + weekly) and Claude/GPT extra pool.
+  const agyDual=parseAgyQuota({
+    command:{
+      name:'usage',
+      data:{
+        groups:[
+          {
+            name:'Gemini Models',
+            buckets:[
+              {id:'gemini-weekly',window:'weekly',remaining_fraction:0.6488,reset_time:'2027-01-04T07:36:47Z'},
+              {id:'gemini-5h',window:'5h',remaining_fraction:0.3511,reset_time:'2026-12-30T08:06:16Z'}
+            ]
+          },
+          {
+            name:'Claude and GPT models',
+            buckets:[
+              {id:'3p-weekly',window:'weekly',remaining_fraction:1},
+              {id:'3p-5h',window:'5h',remaining_fraction:1}
+            ]
+          }
+        ]
+      }
+    }
+  });
+  assert.equal(agyDual.remainingPercent,35);
+  assert.equal(agyDual.windows.length,2);
+  assert.equal(agyDual.windows[0].label,'5 小时额度');
+  assert.equal(agyDual.windows[0].remainingPercent,35);
+  assert.equal(agyDual.windows[0].resetsAt,'2026-12-30T08:06:16Z');
+  assert.equal(agyDual.windows[1].label,'本周额度');
+  assert.equal(agyDual.windows[1].remainingPercent,65);
+  assert.equal(agyDual.windows[1].resetsAt,'2027-01-04T07:36:47Z');
+  assert.equal(agyDual.extraGroups.length,1);
+  assert.equal(agyDual.extraGroups[0].name,'Claude / GPT');
 });

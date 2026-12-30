@@ -46,20 +46,56 @@ function clampPercent(value){
   return Math.max(0,Math.min(100,Math.round(value)));
 }
 
+function windowLabelFromMins(mins){
+  if(!Number.isFinite(mins)||mins<=0)return '剩余额度';
+  if(mins===300)return '5 小时额度';
+  if(mins<1440)return `${Math.round(mins/60)} 小时额度`;
+  if(mins===1440)return '24 小时额度';
+  if(mins>=10000&&mins<=10200)return '本周额度';
+  return `${Math.round(mins/1440)} 天额度`;
+}
+
+function windowKeyFromMins(mins){
+  if(!Number.isFinite(mins)||mins<=0)return 'primary';
+  if(mins<=360)return '5h';
+  if(mins>=10000)return 'weekly';
+  return `${mins}m`;
+}
+
 export function parseCodexQuota(payload){
   const limits=payload?.rateLimits||payload?.rateLimitsByLimitId?.codex;
   const primary=limits?.primary;
   if(!primary||typeof primary.usedPercent!=='number')return null;
-  const remainingPercent=clampPercent(100-primary.usedPercent);
-  if(remainingPercent===null)return null;
+  const primaryRemain=clampPercent(100-primary.usedPercent);
+  if(primaryRemain===null)return null;
   const secondary=limits?.secondary&&typeof limits.secondary.usedPercent==='number'
     ? {remainingPercent:clampPercent(100-limits.secondary.usedPercent),windowMins:limits.secondary.windowDurationMins||null,resetsAt:limits.secondary.resetsAt||null}
     : null;
+  const windows=[{
+    label:windowLabelFromMins(primary.windowDurationMins),
+    window:windowKeyFromMins(primary.windowDurationMins),
+    windowMins:primary.windowDurationMins||null,
+    remainingPercent:primaryRemain,
+    resetsAt:primary.resetsAt||null
+  }];
+  if(secondary&&secondary.remainingPercent!==null){
+    windows.push({
+      label:windowLabelFromMins(secondary.windowMins),
+      window:windowKeyFromMins(secondary.windowMins),
+      windowMins:secondary.windowMins,
+      remainingPercent:secondary.remainingPercent,
+      resetsAt:secondary.resetsAt
+    });
+  }
+  windows.sort((a,b)=>(a.windowMins||999999)-(b.windowMins||999999));
+  const remainingPercent=Math.min(...windows.map(w=>w.remainingPercent));
   return {
     remainingPercent,
     windowMins:primary.windowDurationMins||null,
-    resetsAt:primary.resetsAt||null,
-    secondary
+    resetsAt:windows[0]?.resetsAt??primary.resetsAt??null,
+    planType:typeof limits?.planType==='string'?limits.planType:'',
+    secondary,
+    windows
   };
 }
 
@@ -164,11 +200,64 @@ export function readClaudeModelCatalog(env={},homeDir){
   return catalog;
 }
 
+function agyWindowLabel(win,rawLabel){
+  if(win==='5h'||/five hour|5\s*h/i.test(String(rawLabel||'')))return '5 小时额度';
+  if(win==='weekly'||/weekly/i.test(String(rawLabel||'')))return '本周额度';
+  return String(rawLabel||'剩余额度');
+}
+function agyWindowRank(win){
+  if(win==='5h')return 1;
+  if(win==='weekly')return 2;
+  return 3;
+}
+function agyGroupDisplayName(name){
+  const s=String(name||'').trim();
+  if(/gemini/i.test(s))return 'Gemini';
+  if(/claude.*gpt|gpt.*claude/i.test(s))return 'Claude / GPT';
+  return s||'其他模型';
+}
+
 export function parseAgyQuota(payload){
   if(!payload||typeof payload!=='object')return null;
-  // Official `agy usage --json` format: TSV lines in `response` (e.g. "Gemini Models\tFive Hour Limit Remaining\t73%\t2026-12-30T08:06:16Z").
+  // 1. Official structured `agy usage --json` groups & buckets (has exact remaining_fraction, window, reset_time).
+  const rawGroups=payload?.command?.data?.groups;
+  if(Array.isArray(rawGroups)&&rawGroups.length){
+    const parsedGroups=[];
+    for(const g of rawGroups){
+      const buckets=[];
+      for(const b of Array.isArray(g?.buckets)?g.buckets:[]){
+        const frac=typeof b?.remaining_fraction==='number'?b.remaining_fraction:null;
+        const pct=frac!==null?clampPercent(frac*100):null;
+        if(pct===null)continue;
+        const win=b?.window==='5h'||/five hour/i.test(String(b?.name||''))?'5h':b?.window==='weekly'||/weekly/i.test(String(b?.name||''))?'weekly':'other';
+        buckets.push({
+          label:agyWindowLabel(win,b?.name),
+          window:win,
+          remainingPercent:pct,
+          resetsAt:b?.reset_time||null
+        });
+      }
+      if(!buckets.length)continue;
+      buckets.sort((a,b)=>agyWindowRank(a.window)-agyWindowRank(b.window));
+      parsedGroups.push({name:agyGroupDisplayName(g?.name),rawName:String(g?.name||''),windows:buckets});
+    }
+    if(parsedGroups.length){
+      const primaryIdx=parsedGroups.findIndex(g=>/gemini/i.test(g.rawName));
+      const primaryGroup=parsedGroups[primaryIdx>=0?primaryIdx:0];
+      const extraGroups=parsedGroups.filter(g=>g!==primaryGroup);
+      const remainingPercent=Math.min(...primaryGroup.windows.map(w=>w.remainingPercent));
+      const nearest=primaryGroup.windows.find(w=>w.resetsAt)||primaryGroup.windows[0];
+      return {
+        remainingPercent,
+        resetsAt:nearest?.resetsAt||null,
+        windows:primaryGroup.windows,
+        ...(extraGroups.length?{extraGroups}:{})
+      };
+    }
+  }
+  // 2. Fallback: official `agy usage --json` TSV lines in `response`.
   if(typeof payload.response==='string'&&payload.response.includes('%')){
-    const rows=[];
+    const byGroup=new Map();
     for(const line of payload.response.split(/\r?\n/u)){
       const cols=line.split('\t').map(s=>s.trim());
       if(cols.length<3)continue;
@@ -176,20 +265,25 @@ export function parseAgyQuota(payload){
       if(!match)continue;
       const pct=clampPercent(Number(match[1]));
       if(pct===null)continue;
-      const reset=cols[3]||null;
-      rows.push({group:cols[0],label:cols[1],remainingPercent:pct,resetsAt:reset});
+      const win=/five hour/i.test(cols[1])?'5h':/weekly/i.test(cols[1])?'weekly':'other';
+      const entry={label:agyWindowLabel(win,cols[1]),window:win,remainingPercent:pct,resetsAt:cols[3]||null};
+      if(!byGroup.has(cols[0]))byGroup.set(cols[0],[]);
+      byGroup.get(cols[0]).push(entry);
     }
-    if(rows.length){
-      // Prioritize primary Gemini 5-hour/weekly pool if present; otherwise lowest remaining pool.
-      const gemini=rows.filter(r=>/gemini/i.test(r.group));
-      const pool=gemini.length?gemini:rows;
-      pool.sort((a,b)=>a.remainingPercent-b.remainingPercent);
-      const primary=pool[0];
-      const summaryParts=rows.slice(0,2).map(r=>`${/five hour/i.test(r.label)?'5h':/weekly/i.test(r.label)?'周':r.label} ${r.remainingPercent}%`);
+    if(byGroup.size){
+      const parsedGroups=[...byGroup.entries()].map(([rawName,windows])=>{
+        windows.sort((a,b)=>agyWindowRank(a.window)-agyWindowRank(b.window));
+        return {name:agyGroupDisplayName(rawName),rawName,windows};
+      });
+      const primaryGroup=parsedGroups.find(g=>/gemini/i.test(g.rawName))||parsedGroups[0];
+      const extraGroups=parsedGroups.filter(g=>g!==primaryGroup);
+      const remainingPercent=Math.min(...primaryGroup.windows.map(w=>w.remainingPercent));
+      const nearest=primaryGroup.windows.find(w=>w.resetsAt)||primaryGroup.windows[0];
       return {
-        remainingPercent:primary.remainingPercent,
-        resetsAt:primary.resetsAt||rows.find(r=>r.resetsAt)?.resetsAt||null,
-        detail:summaryParts.join(' · ')
+        remainingPercent,
+        resetsAt:nearest?.resetsAt||null,
+        windows:primaryGroup.windows,
+        ...(extraGroups.length?{extraGroups}:{})
       };
     }
   }

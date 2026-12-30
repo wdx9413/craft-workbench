@@ -1165,7 +1165,10 @@ function formatReset(resetsAt){
   if(!resetsAt)return '';
   const ts=typeof resetsAt==='number'?(resetsAt<1e12?resetsAt*1000:resetsAt):Date.parse(resetsAt);
   if(!Number.isFinite(ts)||ts<=Date.now())return '';
-  return new Date(ts).toLocaleString('zh-CN',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'})+' 重置';
+  const d=new Date(ts),now=new Date();
+  const sameDay=d.getFullYear()===now.getFullYear()&&d.getMonth()===now.getMonth()&&d.getDate()===now.getDate();
+  const hm=d.toLocaleTimeString('zh-CN',{hour:'2-digit',minute:'2-digit',hour12:false});
+  return sameDay?`今天 ${hm} 重置`:`${d.getMonth()+1}/${d.getDate()} ${hm} 重置`;
 }
 
 async function saveToolConfig(client,patch){
@@ -1299,19 +1302,43 @@ function renderHostCards(hostsData,install){
       card.append(cd);
     }
 
-    // Remaining quota percentage — ONLY rendered when supported (Codex & Antigravity).
+    // Remaining quota windows (supports 5-hour + weekly windows for Codex Plus/Pro & Antigravity).
     if(available&&quota&&typeof quota.remainingPercent==='number'){
-      const qRow=element('div',null,'quota-row');
-      const pct=quota.remainingPercent;
-      const bar=element('div',null,'quota-bar');
-      const fill=element('div',null,'quota-fill'+(pct<=15?' low':pct<=40?' mid':''));
-      fill.style.width=pct+'%';
-      bar.append(fill);
-      qRow.append(element('span','剩余额度 '+pct+'%','quota-text'),bar);
-      if(quota.detail)qRow.append(element('span',quota.detail,'quota-detail'));
-      const resetText=formatReset(quota.resetsAt);
-      if(resetText)qRow.append(element('span',resetText,'quota-reset'));
-      card.append(qRow);
+      const box=element('div',null,'quota-box');
+      const winList=Array.isArray(quota.windows)&&quota.windows.length
+        ? quota.windows
+        : [{label:'剩余额度',remainingPercent:quota.remainingPercent,resetsAt:quota.resetsAt}];
+      for(const w of winList){
+        const qRow=element('div',null,'quota-row');
+        const pct=w.remainingPercent;
+        const bar=element('div',null,'quota-bar');
+        const fill=element('div',null,'quota-fill'+(pct<=15?' low':pct<=40?' mid':''));
+        fill.style.width=pct+'%';
+        bar.append(fill);
+        qRow.append(
+          element('span',w.label||'剩余额度','quota-label'),
+          bar,
+          element('span',pct+'%','quota-text')
+        );
+        const resetText=formatReset(w.resetsAt);
+        if(resetText)qRow.append(element('span',resetText,'quota-reset'));
+        box.append(qRow);
+      }
+      if(Array.isArray(quota.extraGroups)&&quota.extraGroups.length){
+        const extra=element('div',null,'quota-extra');
+        for(const g of quota.extraGroups){
+          const item=element('span');
+          const summary=g.windows.map(w=>{
+            const shortLbl=w.window==='5h'?'5 小时':w.window==='weekly'?'本周':w.label;
+            const rt=w.remainingPercent<100?formatReset(w.resetsAt):'';
+            return `${shortLbl} ${w.remainingPercent}%${rt?'（'+rt+'）':''}`;
+          }).join(' · ');
+          item.append(element('strong',g.name+' 池：'),document.createTextNode(summary));
+          extra.append(item);
+        }
+        box.append(extra);
+      }
+      card.append(box);
     }else if(available&&client==='agy'&&login!=='missing'){
       const qSync=element('div',null,'quota-row syncing');
       qSync.append(element('span','正在后台同步剩余额度，几秒后自动显示…'));
