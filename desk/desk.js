@@ -947,40 +947,7 @@ function renderClarify(){
   if(!pendingClarify){showHomeState();return;}
   const card=element('div',null,'clarify-card');
 
-  if(pendingClarify.type==='continue'){
-    const {text,candidates=[]}=pendingClarify;
-    card.append(
-      element('h3',t('clarify.continueTitle')),
-      element('p',t('clarify.continueDesc'))
-    );
-    const foot=element('div',null,'editor-foot');
-    for(const [idx,g] of candidates.entries()){
-      const latest=g.last;
-      const shortTitle=idx===0
-        ? (g.title.slice(0,28)+(g.title.length>28?'…':''))
-        : (g.title.slice(0,22)+(g.title.length>22?'…':''));
-      const label=idx===0?t('clarify.continueBtn',{title:shortTitle}):t('clarify.mergeBtn',{title:shortTitle});
-      foot.append(button(label,async()=>{
-        if(busy)return;
-        pendingClarify=null;renderClarify();
-        const dir=projects[latest.project];
-        const nextPerm=dir&&!dir.inbox?'ask':'read';
-        selected=g.id;lastViewedWorkId=g.id;
-        await dispatchSubmit({
-          text,project:latest.project,permission:nextPerm,client:latest.client,
-          bound:latest.id,extraDirs:latest.extraDirs||[]
-        });
-        openHistoryModal(g.id);
-      },idx===0?'btn-primary':'btn-soft'));
-    }
-    foot.append(button(t('clarify.newWork'),async()=>{
-      if(busy)return;
-      const q=text;pendingClarify=null;renderClarify();
-      await submitAsNewWithoutRelated(q);
-    },'btn-soft'));
-    foot.append(button(t('clarify.cancel'),()=>{pendingClarify=null;renderClarify();prompt.focus();},'btn-ghost'));
-    card.append(foot);
-  }else if(pendingClarify.type==='folder'){
+  if(pendingClarify.type==='folder'){
     const {text,matched=[],discovered=[],unresolved=[],fallback=[],selectedPaths=new Set()}=pendingClarify;
     const allItems=[...matched,...discovered,...fallback];
     const hasFound=matched.length+discovered.length>0;
@@ -1152,6 +1119,45 @@ async function dispatchSubmit({text,project,permission,client,bound,handoffFrom,
   });
 }
 
+async function autoContinueConversation(group,text,extraMatchedPaths=[]){
+  const latest=group?.last;
+  if(!latest)return false;
+  const dir=projects[latest.project];
+  if(!dir||dir.locked)return false;
+  if(dir.inbox&&(extraMatchedPaths.length||writeIntent(text)))return false;
+  const nextPerm=dir.inbox?'read':'ask';
+  const primaryLower=(dir.path||'').toLowerCase();
+  const mergedExtra=[];
+  const seen=new Set(primaryLower?[primaryLower]:[]);
+  for(const p of [...(latest.extraDirs||[]),...extraMatchedPaths]){
+    if(!p)continue;
+    const k=p.toLowerCase();
+    if(seen.has(k))continue;
+    seen.add(k);
+    mergedExtra.push(p);
+  }
+  lastViewedWorkId=group.id;
+  const shortTitle=group.title.length>24?group.title.slice(0,24)+'…':group.title;
+  if(active(latest)){
+    const ok=await act({
+      action:'followup',
+      id:crypto.randomUUID(),
+      parent:latest.id,
+      permission:nextPerm,
+      text,
+      attachmentIds:attachedImages.map(a=>a.id)
+    });
+    if(ok){resetDraft();showToast(t('home.autoContinued',{title:shortTitle}));}
+    return ok;
+  }
+  await dispatchSubmit({
+    text,project:latest.project,permission:nextPerm,client:latest.client,
+    bound:latest.id,extraDirs:mergedExtra
+  });
+  showToast(t('home.autoContinued',{title:shortTitle}));
+  return true;
+}
+
 el('composer').onsubmit=async e=>{
   e.preventDefault();
   if(el('send').disabled)return;
@@ -1208,6 +1214,18 @@ el('composer').onsubmit=async e=>{
 
   // Case 1: All matched cleanly from archive/attachments, nothing newly discovered or unresolved.
   if(matched.length>=1&&!discovered.length&&!unresolved.length){
+    const matchedPaths=matched.map(m=>m.path).filter(Boolean);
+    const projectPaths=projects.map(p=>p.path||'');
+    const relatedForMatched=related(groups,null,text,selected,{
+      recentOnly:true,
+      maxAgeMs:72*3600*1000,
+      matchedPaths,
+      projectPaths,
+      preferId:lastViewedWorkId
+    });
+    if(relatedForMatched.length&&await autoContinueConversation(relatedForMatched[0],text,matchedPaths)){
+      return;
+    }
     try{
       busy=true;sync();
       const primary=matched[0];
@@ -1227,15 +1245,13 @@ el('composer').onsubmit=async e=>{
     return;
   }
 
-  // Case 2.5: No explicit folder matched, but prompt strongly relates to a recent conversation (e.g., "那就把相关的 ainative...").
+  // Case 2.5: No explicit folder matched, but prompt strongly relates to a recent conversation -> auto-continue directly.
   const relatedCandidates=related(groups,null,text,selected,{
     recentOnly:true,
     maxAgeMs:72*3600*1000,
     preferId:lastViewedWorkId
   });
-  if(relatedCandidates.length&&(isContinuationCue(text)||!needsFolderIntent(text))){
-    pendingClarify={type:'continue',text,candidates:relatedCandidates};
-    renderClarify();
+  if(relatedCandidates.length&&await autoContinueConversation(relatedCandidates[0],text)){
     return;
   }
 

@@ -1173,6 +1173,8 @@ test('desk UI removes analyze-vs-execute confirmation gates, uses split-pane his
   assert.match(js,/openBindFoldersForBlocked/);
   assert.match(js,/buildOutcomeActionButtons/);
   assert.match(js,/ensureDefaultExecWorkspace/);
+  assert.match(js,/autoContinueConversation/);
+  assert.doesNotMatch(js,/type:\s*'continue'|type===\s*'continue'/);
   assert.match(js,/copy-icon-btn/);
   assert.match(js,/history-archive-btn/);
   assert.match(css,/\.unblock-panel\{/);
