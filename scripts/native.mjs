@@ -1,4 +1,7 @@
 import {randomUUID} from 'node:crypto';
+import {readdirSync,readFileSync,statSync} from 'node:fs';
+import {homedir} from 'node:os';
+import {join} from 'node:path';
 
 export const EFFORT_LEVELS=['low','medium','high','xhigh','max','ultra','persistent'];
 const SAFE_MODEL=/^[a-zA-Z0-9][a-zA-Z0-9._:/-]{0,79}$/;
@@ -282,4 +285,145 @@ export function conversation(job, io) {
       case 4:check(r.stopReason==='end_turn');io.done();
     }
   };
+}
+
+const TRANSCRIPT_OUTPUT_LIMIT=32000;
+const TRANSCRIPT_FILE_LIMIT=12*1024*1024;
+const CLEAN_CTRL=/[\x00-\x08\x0b-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/gu;
+
+function cleanPromptText(raw){
+  let text=String(raw||'').replace(/\r\n/g,'\n').replace(CLEAN_CTRL,'').trim();
+  if(!text)return '';
+  const briefAnchor='无法完成时用受阻结尾。';
+  const anchorIdx=text.indexOf(briefAnchor);
+  if(anchorIdx!==-1)text=text.slice(anchorIdx+briefAnchor.length).trim();
+  const suffixPatterns=[
+    '\n\n【本次关联的多个工作目录】',
+    '\n\n【用户附带',
+    '\n\n【参考资料】'
+  ];
+  for(const marker of suffixPatterns){
+    const idx=text.indexOf(marker);
+    if(idx!==-1)text=text.slice(0,idx).trim();
+  }
+  // Strip single-line Craft preambles when briefing instruction was omitted.
+  const lines=text.split('\n');
+  while(lines.length&&/^(?:用户确认的背景|分工说明|接续同一工作|回答偏好（本次要求优先）|【上一步工具交接】)/.test(lines[0].trim())){
+    lines.shift();
+  }
+  const cleaned=lines.join('\n').trim().replace(/\s+/g,' ');
+  if(!cleaned)return '';
+  return cleaned.length>96?cleaned.slice(0,95)+'…':cleaned;
+}
+
+function findSessionFile(rootDir,matcher,maxDepth=4){
+  if(!rootDir)return '';
+  const queue=[{dir:rootDir,depth:0}];
+  let inspected=0;
+  while(queue.length&&inspected<600){
+    const {dir,depth}=queue.shift();
+    let entries;
+    try{entries=readdirSync(dir,{withFileTypes:true});}catch{continue;}
+    // Prefer newest date subdirectories first (e.g. ~/.codex/sessions/YYYY/MM/DD).
+    entries.sort((a,b)=>b.name.localeCompare(a.name));
+    for(const entry of entries){
+      inspected++;
+      const full=join(dir,entry.name);
+      if(entry.isFile()&&matcher(entry.name))return full;
+      if(entry.isDirectory()&&depth<maxDepth&&!entry.name.startsWith('.')){
+        queue.push({dir:full,depth:depth+1});
+      }
+    }
+  }
+  return '';
+}
+
+function extractTextContent(content){
+  if(typeof content==='string')return content;
+  if(!Array.isArray(content))return '';
+  return content
+    .filter(part=>part&&typeof part==='object'&&(part.type==='text'||part.type==='input_text'||part.type==='output_text')&&typeof part.text==='string')
+    .map(part=>part.text)
+    .join('\n');
+}
+
+function parseCodexTranscript(raw){
+  let title='',lastComplete='',lastFinal='',lastAssistant='',lastAgentMsg='';
+  for(const line of raw.split('\n')){
+    if(!line.trim())continue;
+    let obj;
+    try{obj=JSON.parse(line);}catch{continue;}
+    const p=obj?.payload;
+    if(!p||typeof p!=='object')continue;
+    if(obj.type==='event_msg'){
+      if(p.type==='task_complete'&&typeof p.last_agent_message==='string'&&p.last_agent_message.trim()){
+        lastComplete=p.last_agent_message.trim();
+      }else if(p.type==='agent_message'&&typeof p.message==='string'&&p.message.trim()){
+        lastAgentMsg=p.message.trim();
+      }else if(!title&&p.type==='user_message'&&typeof p.message==='string'){
+        const cand=cleanPromptText(p.message);
+        if(cand)title=cand;
+      }
+    }else if(obj.type==='response_item'&&p.type==='message'){
+      const txt=extractTextContent(p.content).trim();
+      if(!txt)continue;
+      if(p.role==='user'&&!title&&!/^#\s*AGENTS\.md\b|<INSTRUCTIONS>|<environment_context>/i.test(txt)){
+        const cand=cleanPromptText(txt);
+        if(cand)title=cand;
+      }else if(p.role==='assistant'){
+        if(p.phase==='final_answer')lastFinal=txt;
+        lastAssistant=txt;
+      }
+    }
+  }
+  const output=lastComplete||lastFinal||lastAgentMsg||lastAssistant;
+  if(!output&&!title)return null;
+  const clipped=output.length>TRANSCRIPT_OUTPUT_LIMIT;
+  return {title,output:clipped?output.slice(0,TRANSCRIPT_OUTPUT_LIMIT):output,clipped};
+}
+
+function parseClaudeTranscript(raw){
+  let title='',lastAssistant='';
+  for(const line of raw.split('\n')){
+    if(!line.trim())continue;
+    let obj;
+    try{obj=JSON.parse(line);}catch{continue;}
+    if(obj.type==='user'&&!title){
+      const txt=extractTextContent(obj.message?.content).trim();
+      if(txt){
+        const cand=cleanPromptText(txt);
+        if(cand)title=cand;
+      }
+    }else if(obj.type==='assistant'){
+      const txt=extractTextContent(obj.message?.content).trim();
+      if(txt)lastAssistant=txt;
+    }
+  }
+  if(!lastAssistant&&!title)return null;
+  const clipped=lastAssistant.length>TRANSCRIPT_OUTPUT_LIMIT;
+  return {title,output:clipped?lastAssistant.slice(0,TRANSCRIPT_OUTPUT_LIMIT):lastAssistant,clipped};
+}
+
+// Read-only fallback to display restored conversations across restarts without
+// persisting raw conversation text into tasks.sqlite.
+export function readNativeTranscript({client,session,env=process.env}={}){
+  if(!validSession(session)||!['codex','claude'].includes(client))return null;
+  const home=env?.HOME||env?.USERPROFILE||homedir();
+  let filePath='';
+  if(client==='codex'){
+    const baseDir=env?.CRAFT_CODEX_SESSIONS_DIR||join(home,'.codex','sessions');
+    filePath=findSessionFile(baseDir,name=>name.endsWith('.jsonl')&&name.includes(session),4);
+  }else if(client==='claude'){
+    const baseDir=env?.CRAFT_CLAUDE_PROJECTS_DIR||join(home,'.claude','projects');
+    filePath=findSessionFile(baseDir,name=>name===`${session}.jsonl`||(name.endsWith('.jsonl')&&name.includes(session)),3);
+  }
+  if(!filePath)return null;
+  try{
+    const st=statSync(filePath);
+    if(!st.isFile()||st.size>TRANSCRIPT_FILE_LIMIT)return null;
+    const raw=readFileSync(filePath,'utf8');
+    return client==='codex'?parseCodexTranscript(raw):parseClaudeTranscript(raw);
+  }catch{
+    return null;
+  }
 }

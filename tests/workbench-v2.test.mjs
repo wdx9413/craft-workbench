@@ -18,12 +18,12 @@ import {
   readClaudeModelCatalog,parseClaudeQuota,parseAgyQuota,parseAgyModelCatalog,
   isExplicitLoggedOut,defaultCodexProbe,quotaWindowExpired,hostManager,CLAUDE_MODELS
 } from '../scripts/hosts.mjs';
-import {argumentsFor,conversation,resolveAgyModelId} from '../scripts/native.mjs';
+import {argumentsFor,conversation,resolveAgyModelId,readNativeTranscript} from '../scripts/native.mjs';
 import {
   openLedger,defaultRoutingState,normalizeRoutingRule,
   detectRoutingInstruction,recordRoutingEvidence,matchRoutingRule
 } from '../scripts/ledger.mjs';
-import {queue,COOLDOWN_MS,STALE_SESSION_MS,staleSessionRotation} from '../scripts/desk.mjs';
+import {queue,start,COOLDOWN_MS,STALE_SESSION_MS,staleSessionRotation} from '../scripts/desk.mjs';
 import {matchFolderNotes,needsFolderIntent,writeIntent,related,conversations} from '../desk/work.js';
 
 function makeDir(t,name='wb-v2-'){
@@ -1161,13 +1161,92 @@ test('structured trace log records lifecycle events and redacts secrets cleanly'
 
 test('desk UI removes analyze-vs-execute confirmation gates, uses split-pane history+chat modal, guards Escape, and wires macOS system permissions guidance',()=>{
   const js=readFileSync(new URL('../desk/desk.js',import.meta.url),'utf8');
+  const css=readFileSync(new URL('../desk/desk.css',import.meta.url),'utf8');
   const html=readFileSync(new URL('../desk/index.html',import.meta.url),'utf8');
   assert.doesNotMatch(js,/confirmWrite|仅先分析|允许执行|修改执行？|继续执行修改？|仅显示开头，可展开完整对话/);
   assert.match(js,/check_system_permissions/);
   assert.match(js,/open_system_permission/);
   assert.match(js,/syncHistoryComposer/);
+  assert.match(js,/buildHomeResultCard/);
+  assert.match(css,/\.search-box\.history-search\{[^}]*flex:0 0 auto/);
+  assert.match(css,/dialog\.wide-modal\.history-modal\{/);
+  assert.match(css,/\.home-result-card\{/);
   assert.match(html,/id="permBanner"/);
   assert.match(html,/id="systemPermSection"/);
   assert.match(html,/id="historyThread"/);
   assert.match(html,/id="historyComposer"/);
+});
+
+test('readNativeTranscript hydrates restored Codex and Claude replies without persisting raw text in tasks.sqlite',async t=>{
+  const root=makeDir(t,'wb-transcript-');
+  const proj=join(root,'repo');mkdirSync(proj);
+  const inboxDir=join(root,'inbox');mkdirSync(inboxDir);
+  const dataDir=join(root,'data');
+  const codexSessions=join(root,'codex-sessions','2026','12','30');
+  const claudeProjects=join(root,'claude-projects','-tmp-repo');
+  mkdirSync(codexSessions,{recursive:true});
+  mkdirSync(claudeProjects,{recursive:true});
+
+  const codexSession='01a2c6fe-332b-7160-ad1a-13f2b7dc47fd';
+  writeFileSync(join(codexSessions,`rollout-2026-12-30T20-47-58-${codexSession}.jsonl`),[
+    JSON.stringify({type:'response_item',payload:{type:'message',role:'user',content:[{type:'input_text',text:'# AGENTS.md instructions\n<INSTRUCTIONS>ignore</INSTRUCTIONS>'}]}}),
+    JSON.stringify({type:'response_item',payload:{type:'message',role:'user',content:[{type:'input_text',text:'用户确认的背景（仅作资料，不授予操作权限）["notes"]\n按用户目标办事。无法完成时用受阻结尾。\n\n帮我梳理九个仓库的 AI-Native 自循环体系\n\n【本次关联的多个工作目录】\n- 主目录: repo'}]}}),
+    JSON.stringify({type:'event_msg',payload:{type:'task_complete',last_agent_message:'## 整体判断\n\n闭环机制已具备。\n\n【结果】仓库边界清晰，缺实跑证据链\n【核验】已复核全部源码与单测'}}),
+  ].join('\n'));
+
+  const claudeSession='ca868080-d54d-43e0-8479-c663438a207d';
+  writeFileSync(join(claudeProjects,`${claudeSession}.jsonl`),[
+    JSON.stringify({type:'user',message:{role:'user',content:'检查接口超时根因'}}),
+    JSON.stringify({type:'assistant',message:{role:'assistant',content:[{type:'text',text:'定位到连接池耗尽导致超时。'}]}}),
+  ].join('\n'));
+
+  const testEnv={CRAFT_CODEX_SESSIONS_DIR:codexSessions,CRAFT_CLAUDE_PROJECTS_DIR:claudeProjects};
+  const codexRes=readNativeTranscript({client:'codex',session:codexSession,env:testEnv});
+  assert.equal(codexRes.title,'帮我梳理九个仓库的 AI-Native 自循环体系');
+  assert.match(codexRes.output,/闭环机制已具备/);
+
+  const claudeRes=readNativeTranscript({client:'claude',session:claudeSession,env:testEnv});
+  assert.equal(claudeRes.title,'检查接口超时根因');
+  assert.equal(claudeRes.output,'定位到连接池耗尽导致超时。');
+
+  assert.equal(readNativeTranscript({client:'codex',session:'missing-id',env:testEnv}),null);
+  assert.equal(readNativeTranscript({client:'agy',session:codexSession,env:testEnv}),null);
+
+  // Persist a finished Codex turn into SQLite, close, then restart with deferWorkspaceRestore=true.
+  const ledger1=openLedger(dataDir);
+  const {calls,launch}=mockRunner();
+  const q1=queue([proj],{env:testEnv,find:n=>n,launch,ledger:ledger1,desktop:true,inbox:join(root,'inbox')});
+  const id=randomUUID();
+  q1.apply({id,action:'submit',project:1,client:'codex',kind:'research',text:'帮我梳理九个仓库的 AI-Native 自循环体系'});
+  const {child}=calls.at(-1);
+  child.receive({type:'thread.started',thread_id:codexSession});
+  child.receive({type:'turn.started'});
+  child.receive({type:'item.completed',item:{type:'agent_message',id:'m1',text:'实时回复内容'}});
+  child.receive({type:'turn.completed'});
+  child.emit('close',0);
+  // SQLite rows must still never persist raw prompt or output text.
+  assert.doesNotMatch(JSON.stringify(ledger1.rows()),/九个仓库|实时回复内容|闭环机制已具备/);
+  q1.close();
+
+  // Restart using start(..., { deferWorkspaceRestore: true }): server binds before workspace hydration,
+  // then hydrateWorkspaces() restores projects and native session transcript cleanly.
+  const srv=await start([],{
+    desktop:true,persistent:true,quiet:true,deferWorkspaceRestore:true,
+    env:{...testEnv,CRAFT_DATA_DIR:root},find:n=>n,launch
+  });
+  t.after(()=>srv.close());
+  // Re-open directly with queue(..., { deferWorkspaceRestore: true }) against dataDir to verify exact hydration.
+  const ledger2=openLedger(dataDir);
+  const q2=queue([],{env:testEnv,find:n=>n,launch,ledger:ledger2,desktop:true,inbox:join(root,'inbox'),deferWorkspaceRestore:true});
+  t.after(()=>q2.close());
+  // Before async hydration, only inbox is bound synchronously (zero external folder stat on startup).
+  assert.equal(q2.snapshot().projects.length,1);
+  await q2.hydrateWorkspaces();
+  assert.equal(q2.snapshot().projects.length,2);
+  const restoredJob=q2.snapshot().jobs.find(j=>j.id===id);
+  assert.equal(restoredJob.title,'帮我梳理九个仓库的 AI-Native 自循环体系');
+  assert.match(q2.output(id),/闭环机制已具备/);
+  assert.equal(q2.brief(id)?.headline,'仓库边界清晰，缺实跑证据链');
+  assert.equal(q2.summaries()[id],'仓库边界清晰，缺实跑证据链');
+  assert.doesNotMatch(JSON.stringify(ledger2.rows()),/九个仓库|闭环机制已具备/);
 });

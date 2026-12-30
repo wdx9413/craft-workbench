@@ -2,12 +2,13 @@ import {createServer} from 'node:http';
 import {randomBytes,randomUUID} from 'node:crypto';
 import {spawn,execFile,execFileSync} from 'node:child_process';
 import {readFileSync,realpathSync,statSync,lstatSync,existsSync,mkdirSync,writeFileSync} from 'node:fs';
+import {access as accessAsync,realpath as realpathAsync,stat as statAsync,lstat as lstatAsync} from 'node:fs/promises';
 import {basename,dirname,extname,join,sep,isAbsolute} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {homedir} from 'node:os';
 import {executable,brief,decide} from './pilot.mjs';
 import {childEnvironment,hostManager,hosts,parseClaudeQuota} from './hosts.mjs';
-import {argumentsFor,conversation,validSession,EFFORT_LEVELS} from './native.mjs';
+import {argumentsFor,conversation,validSession,EFFORT_LEVELS,readNativeTranscript} from './native.mjs';
 import {
   openLedger,outcomes,correction,learn,preferences,styleFor,
   defaultRoutingState,normalizeRoutingRule,detectRoutingInstruction,recordRoutingEvidence,matchRoutingRule
@@ -232,10 +233,12 @@ function summarizeReply(j){
   return '';
 }
 
-export function queue(dirs,{env=process.env,launch=spawn,find=executable,notify=()=>{},timeout=900000,forceGraceMs,ledger,desktop=false,inbox,discover=discoverEnvironment,attachmentsDir,configPath,hostCachePath,tracePath}={}){
+export function queue(dirs,{env=process.env,launch=spawn,find=executable,notify=()=>{},timeout=900000,forceGraceMs,ledger,desktop=false,inbox,discover=discoverEnvironment,attachmentsDir,configPath,hostCachePath,tracePath,deferWorkspaceRestore=false}={}){
   if(dirs.length>12 || (!desktop&&!dirs.length))throw Error('可指定 1 至 12 个工作区');
   const trace=openTraceLog(tracePath);
   const projects=[];
+  const missingFolders=new Set();
+  let folderPresenceHydrated=!deferWorkspaceRestore;
   const attachments=new Map();
   const pendingFollowups=new Map();
   const noteCandidates=new Map();
@@ -292,7 +295,7 @@ export function queue(dirs,{env=process.env,launch=spawn,find=executable,notify=
       for(const item of doc.notes){
         try{
           const norm=normalizeNote(item);
-          if(norm.kind==='folder'&&(isGitWorktree(norm.target)||isStaleTempFolder(norm.target)))continue;
+          if(norm.kind==='folder'&&(isStaleTempFolder(norm.target)||(!deferWorkspaceRestore&&isGitWorktree(norm.target))))continue;
           nextMap.set(norm.id,norm);
         }catch{ /* skip invalid note */ }
       }
@@ -500,8 +503,13 @@ export function queue(dirs,{env=process.env,launch=spawn,find=executable,notify=
     changed();
     return projects.length-1;
   }
+  const deferredWorkspaceCandidates=[];
   if(desktop)for(const entry of ledger?.listed?.()||[]){
-    try{if(same(entry,workspace(entry.root)))add(entry.root);}catch{ /* unavailable or replaced */ }
+    if(deferWorkspaceRestore){
+      deferredWorkspaceCandidates.push(entry);
+    }else{
+      try{if(same(entry,workspace(entry.root)))add(entry.root);}catch{ /* unavailable or replaced */ }
+    }
   }
   // Keep Craft Notes environment inventory cleanly decoupled from active execution projects.
   // Folders from Notes are bound into `projects` on demand when used or confirmed.
@@ -522,8 +530,79 @@ export function queue(dirs,{env=process.env,launch=spawn,find=executable,notify=
     if(job.state==='review'&&job.hasFiles)job.outcome='unchecked';
     jobs.set(job.id,job);
     if(desktop&&!row.archived){
-      try{if(same(row,workspace(row.root)))add(row.root);}catch{ /* missing directories stay unbound */ }
+      if(deferWorkspaceRestore){
+        deferredWorkspaceCandidates.push(row);
+      }else{
+        try{if(same(row,workspace(row.root)))add(row.root);}catch{ /* missing directories stay unbound */ }
+      }
     }
+  }
+  function hydrateJobTranscript(j,{emit=false}={}){
+    if(!j||!j.restored||j._transcriptChecked||!validSession(j.session))return false;
+    j._transcriptChecked=true;
+    const loaded=readNativeTranscript({client:j.client,session:j.session,env});
+    if(!loaded)return false;
+    let mutated=false;
+    if(loaded.output&&!j.output){
+      j.output=loaded.output;
+      if(loaded.clipped)j.clipped=true;
+      const parsed=readBrief(loaded.output);
+      if(parsed)j.brief=parsed;
+      const sum=summarizeReply(j);
+      if(sum)j.summary=sum;
+    }
+    if(loaded.title&&j.title.startsWith('历史任务 · ')){
+      j.title=loaded.title;
+      mutated=true;
+    }
+    if(emit&&mutated)changed();
+    return mutated||!!j.output;
+  }
+  async function workspaceAsync(dir){
+    const root=await realpathAsync(dir);
+    const st=await statAsync(root,{bigint:true});
+    if(!st.isDirectory()||root===dirname(root))throw Error('请指定项目目录');
+    let lock=root;
+    for(let p=root;p!==dirname(p);p=dirname(p)){
+      try{await lstatAsync(join(p,'.git'));lock=p;break;}catch{ /* walk up */ }
+    }
+    return {root,lock,device:String(st.dev),inode:String(st.ino)};
+  }
+  async function hydrateWorkspaces(){
+    if(!deferWorkspaceRestore)return;
+    let updated=false;
+    // Restore persisted desktop workspaces on libuv worker threads so macOS TCC
+    // folder prompts never block initial HTTP bind or Tauri startup timeout.
+    const seenRoots=new Set();
+    for(const entry of deferredWorkspaceCandidates){
+      if(!entry?.root||seenRoots.has(entry.root))continue;
+      seenRoots.add(entry.root);
+      try{
+        const resolved=await workspaceAsync(entry.root);
+        if(!same(entry,resolved))continue;
+        if(!projects.some(p=>same(p,resolved))&&projects.length<(inbox?25:24)){
+          projects.push(resolved);
+          updated=true;
+        }
+      }catch{ /* unavailable, replaced, or denied */ }
+    }
+    // Refresh folder note existence without blocking snapshot() on TCC paths.
+    const nextMissing=new Set();
+    for(const n of envNotes.values()){
+      if(n.kind!=='folder'||n.status==='revoked'||!n.target)continue;
+      try{await accessAsync(n.target);}catch{nextMissing.add(n.target.toLowerCase());}
+    }
+    missingFolders.clear();
+    for(const key of nextMissing)missingFolders.add(key);
+    folderPresenceHydrated=true;
+    // Hydrate readable titles and summaries for restored conversations in memory.
+    for(const j of jobs.values()){
+      if(j.restored&&!j.archived&&validSession(j.session)){
+        if(hydrateJobTranscript(j,{emit:false}))updated=true;
+      }
+    }
+    if(updated||nextMissing.size)changed();
+    trace.record('desk.hydrated',{projectsCount:projects.length,missingCount:missingFolders.size});
   }
   function visible(j){return !j.archived&&projects.some(p=>same(j,p));}
   const stats=()=>outcomes([...jobs.values()].filter(j=>projects.some(p=>same(j,p))));
@@ -1343,7 +1422,7 @@ export function queue(dirs,{env=process.env,launch=spawn,find=executable,notify=
       modelCatalogs:Object.fromEntries(modelCatalogs),
       notes:[...envNotes.values()]
         .filter(n=>n.status!=='revoked'&&NOTE_KINDS.includes(n.kind))
-        .map(n=>n.kind==='folder'?{...n,missing:!existsSync(n.target)}:n),
+        .map(n=>n.kind==='folder'?{...n,missing:folderPresenceHydrated?(deferWorkspaceRestore?missingFolders.has(n.target.toLowerCase()):!existsSync(n.target)):false}:n),
       routing:{rules:routingState.rules},
       projects:projects.map(p=>({name:p.inbox?'':clean(basename(p.root)),
         inbox:!!p.inbox,card:card(p),path:clean(p.root),locked:locked(p),learning:preferences(profile(p))})),
@@ -1436,9 +1515,24 @@ export function queue(dirs,{env=process.env,launch=spawn,find=executable,notify=
     return {ok:true};
   }
   trace.record('desk.boot',{desktop,clients,notesCount:envNotes.size,projectsCount:projects.length,configPath:configStore?.path||''});
-  const summaries=()=>Object.fromEntries([...jobs.values()].filter(j=>visible(j)&&j.summary).map(j=>[j.id,j.summary]));
+  const summaries=()=>{
+    for(const j of jobs.values()){
+      if(visible(j)&&j.restored&&!j.summary&&validSession(j.session))hydrateJobTranscript(j,{emit:true});
+    }
+    return Object.fromEntries([...jobs.values()].filter(j=>visible(j)&&j.summary).map(j=>[j.id,j.summary]));
+  };
+  const readOutput=id=>{
+    const j=jobs.get(id);
+    if(j&&j.restored&&!j.output)hydrateJobTranscript(j,{emit:true});
+    return j?.output||'';
+  };
+  const readJobBrief=id=>{
+    const j=jobs.get(id);
+    if(j&&j.restored&&!j.output)hydrateJobTranscript(j,{emit:true});
+    return j?.brief;
+  };
   const hasFolderNote=dir=>typeof dir==='string'&&[...envNotes.values()].some(n=>n.kind==='folder'&&n.status!=='revoked'&&n.target.toLowerCase()===dir.toLowerCase());
-  return {apply,snapshot,summaries,suggest,add,hasFolderNote,resolveFolders,recordUiTrace,saveAttachment,manager,diagnose,refreshQuota,reference,resultRoot,brief:id=>jobs.get(id)?.brief,output:id=>jobs.get(id)?.output||'',close(){
+  return {apply,snapshot,summaries,suggest,add,hasFolderNote,resolveFolders,recordUiTrace,saveAttachment,manager,diagnose,refreshQuota,reference,resultRoot,hydrateWorkspaces,brief:readJobBrief,output:readOutput,close(){
     if(closing)return;
     closing=true;
     configStore?.close();
@@ -1527,5 +1621,8 @@ export async function start(dirs,options={}){
     console.log(desktop?'Craft API: '+url:'领航员 · 仅本机使用，请勿转发链接\n'+url+'\n按 Ctrl+C 停止后台任务并关闭服务。');
     process.once('SIGINT',close);process.once('SIGTERM',close);
   }
-  return {url,close};
+  if(options.deferWorkspaceRestore){
+    void tasks.hydrateWorkspaces();
+  }
+  return {url,close,hydrateWorkspaces:tasks.hydrateWorkspaces};
 }
