@@ -13,7 +13,7 @@ import {
 } from '../scripts/notes.mjs';
 import {
   parseCodexQuota,parseCodexHooks,parseCodexModels,parseAgyQuota,
-  defaultCodexProbe,hostManager,CLAUDE_MODELS
+  isExplicitLoggedOut,defaultCodexProbe,hostManager,CLAUDE_MODELS
 } from '../scripts/hosts.mjs';
 import {argumentsFor,conversation} from '../scripts/native.mjs';
 import {
@@ -405,4 +405,43 @@ test('multi-step pipeline handoff, manual tool handoff, labs toggles, image atta
   const controlledClaude=argumentsFor({client:'claude',permission:'ask',fastExec:false});
   assert.ok(controlledClaude.includes('acceptEdits'));
   assert.equal(q.suggest('writing',undefined,0,'帮我写方案：测试').steps,undefined);
+});
+
+test('agy login timeout never misclassifies as missing and quota refreshes asynchronously without blocking status',async()=>{
+  assert.equal(isExplicitLoggedOut('agy',{killed:true,signal:'SIGPIPE',code:null,stdout:'',stderr:''}),false);
+  assert.equal(isExplicitLoggedOut('agy',{code:'ETIMEDOUT',stdout:'',stderr:''}),false);
+  assert.equal(isExplicitLoggedOut('agy',{code:1,stdout:'Not signed in.\n',stderr:''}),true);
+  assert.equal(isExplicitLoggedOut('agy',{code:1,stdout:'',stderr:''}),true);
+
+  let loginAttempts=0;
+  let releaseUsage;
+  const usageStarted=new Promise(r=>{releaseUsage=r;});
+  const updates=[];
+  const invoke=async(bin,args)=>{
+    if(args[0]==='plugin')return {stdout:'[]'};
+    if(args[0]==='login'&&args[1]==='--status'){
+      loginAttempts++;
+      const err=Object.assign(new Error('timeout'),{killed:true,signal:'SIGPIPE',code:null,stdout:'',stderr:''});
+      throw err;
+    }
+    if(args[0]==='usage'&&args[1]==='--json'){
+      releaseUsage();
+      await new Promise(r=>setTimeout(r,180));
+      return {stdout:JSON.stringify({response:'Gemini Models\tFive Hour Limit Remaining\t64%\t2026-12-30T08:06:16Z'})};
+    }
+    throw new Error('unexpected');
+  };
+  const mgr=hostManager({agy:'/bin/agy'},{},invoke,undefined,u=>updates.push(u));
+  const status=await mgr.status();
+  const agy=status.find(h=>h.client==='agy');
+  // Retried once after timeout, never falsely marked 'missing', returned without waiting for slow usage.
+  assert.equal(loginAttempts,2);
+  assert.equal(agy.login,'unknown');
+  assert.equal(agy.quota,null);
+  await usageStarted;
+  await new Promise(r=>setTimeout(r,220));
+  assert.equal(updates.length,1);
+  assert.equal(updates[0].client,'agy');
+  assert.equal(updates[0].login,'ready');
+  assert.equal(updates[0].quota.remainingPercent,64);
 });

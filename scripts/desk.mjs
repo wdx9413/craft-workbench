@@ -239,7 +239,14 @@ export function queue(dirs,{env=process.env,launch=spawn,find=executable,notify=
   const jobs=new Map();
   let signedOut=new Set();
   const quotas=new Map();
-  const manager=hostManager(bins,env);
+  const manager=hostManager(bins,env,undefined,undefined,update=>{
+    if(!update?.client)return;
+    if(update.login==='ready')signedOut.delete(update.client);
+    if(update.quota&&typeof update.quota.remainingPercent==='number'){
+      quotas.set(update.client,update.quota);
+    }
+    changed();
+  });
   function refreshBins(){
     for(const c of hosts){
       const found=find(c,env);
@@ -866,6 +873,7 @@ export function queue(dirs,{env=process.env,launch=spawn,find=executable,notify=
     const parents=new Set([...jobs.values()].map(j=>j.parent));
     return {
       rev,clients,defaultPilot:defaultPilot(),settings,stats:stats(),
+      quotas:Object.fromEntries(quotas),
       notes:[...envNotes.values()].filter(n=>n.status!=='revoked'&&['folder','web','device'].includes(n.kind)),
       routing:{rules:routingState.rules},
       projects:projects.map(p=>({name:p.inbox?'':clean(basename(p.root)),

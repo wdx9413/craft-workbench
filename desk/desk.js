@@ -1465,6 +1465,15 @@ function render(data){
   defaultPilot=data.defaultPilot||'';
   notes=data.notes||[];
   routingRules=data.routing?.rules||[];
+  if(data.quotas&&Array.isArray(health)){
+    for(const h of health){
+      const q=data.quotas[h.client];
+      if(q&&typeof q.remainingPercent==='number'){
+        h.quota=q;
+        if(h.login==='unknown')h.login='ready';
+      }
+    }
+  }
 
   for(const [key,submission] of uncertain){
     if(!jobs.some(j=>j.id===submission.id))continue;

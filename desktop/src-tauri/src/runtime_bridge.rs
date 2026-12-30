@@ -8,8 +8,10 @@ pub fn valid_token(token: &str) -> bool {
 }
 
 pub fn validate_request(method: &str, path: &str, body: &str) -> Result<(), String> {
+    // Allow up to 9 MiB on POST /api/desk to carry pasted screenshot attachments (matching desk.mjs's 9 MiB cap).
+    let limit = if method == "POST" && path == "/api/desk" { 9_437_184 } else { 65_536 };
     if !matches!(method, "GET" | "POST" | "PATCH" | "DELETE") || !path.starts_with("/api/")
-        || path.contains(['\r', '\n', '#']) || path.contains("..") || body.len() > 65_536 {
+        || path.contains(['\r', '\n', '#']) || path.contains("..") || body.len() > limit {
         return Err("Unsupported Workbench request".into());
     }
     Ok(())
@@ -37,7 +39,7 @@ impl Backend {
         let address = SocketAddr::from((Ipv4Addr::LOCALHOST, self.port));
         let mut stream = TcpStream::connect_timeout(&address, Duration::from_secs(2)).map_err(|e| e.to_string())?;
         stream.set_read_timeout(Some(Duration::from_secs(30))).map_err(|e| e.to_string())?;
-        stream.set_write_timeout(Some(Duration::from_secs(2))).map_err(|e| e.to_string())?;
+        stream.set_write_timeout(Some(Duration::from_secs(10))).map_err(|e| e.to_string())?;
         let request = format!("{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nAuthorization: Bearer {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", self.port, self.token, body.len());
         stream.write_all(request.as_bytes()).map_err(|e| e.to_string())?;
         let mut raw = Vec::new();
@@ -61,6 +63,8 @@ mod tests {
         for method in ["GET", "POST", "PATCH", "DELETE"] { assert!(validate_request(method, "/api/test", "{}").is_ok()); }
         for (method, path) in [("CONNECT", "/api/x"), ("GET", "https://evil.test"), ("GET", "/api/../x"), ("GET", "/api/x\r\n"), ("GET", "/api/x#x")] { assert!(validate_request(method, path, "").is_err()); }
         assert!(validate_request("POST", "/api/x", &"x".repeat(65_537)).is_err());
+        assert!(validate_request("POST", "/api/desk", &"x".repeat(100_000)).is_ok());
+        assert!(validate_request("POST", "/api/desk", &"x".repeat(9_437_185)).is_err());
     }
     #[test] fn response_contract() {
         assert_eq!(decode_response(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}").unwrap(), (200, "{}".into()));
