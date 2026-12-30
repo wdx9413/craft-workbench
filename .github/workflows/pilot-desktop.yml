@@ -6,6 +6,14 @@ on:
         description: Run on Apple Silicon instead of cross-compiling on Intel
         type: boolean
         default: true
+      publish_release:
+        description: Publish macOS (Apple Silicon) and Windows installers to GitHub Releases
+        type: boolean
+        default: false
+      release_tag:
+        description: Release tag (e.g. v0.18.5; defaults to package.json version when publish_release=true)
+        type: string
+        default: ''
   push:
     branches: ['feat/csc-*-native-pilot']
     tags: ['v*']
@@ -20,11 +28,11 @@ jobs:
           - os: windows-latest
             platform: windows
             format: nsis
-            artifact: 'desktop/src-tauri/target/release/bundle/nsis/*-setup.exe'
+            artifact: 'dist/release/Craft-Workbench-Windows-x64-setup.exe'
           - os: ${{ github.event_name == 'workflow_dispatch' && !inputs.native_mac && 'macos-15-intel' || 'macos-latest' }}
             platform: macos
             format: dmg
-            artifact: 'desktop/src-tauri/target/aarch64-apple-darwin/release/bundle/dmg/*.dmg'
+            artifact: 'dist/release/Craft-Workbench-macOS-AppleSilicon.dmg'
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     steps:
@@ -40,7 +48,13 @@ jobs:
       - run: node desktop/scripts/prepare-sidecar.mjs
       - run: cargo test --locked --release --manifest-path desktop/src-tauri/Cargo.toml
       - if: runner.os == 'Windows'
-        run: npm --prefix desktop run build:tauri -- --bundles ${{ matrix.format }}
+        shell: pwsh
+        run: |
+          npm --prefix desktop run build:tauri -- --bundles ${{ matrix.format }}
+          New-Item -ItemType Directory -Force -Path dist/release | Out-Null
+          $exe = Get-ChildItem -Path desktop/src-tauri/target/release/bundle/nsis -Filter "*-setup.exe" | Select-Object -First 1
+          if (-not $exe) { throw "Windows NSIS installer not found" }
+          Copy-Item $exe.FullName dist/release/Craft-Workbench-Windows-x64-setup.exe
       - name: Prepare matching Apple Silicon runtime
         if: runner.os == 'macOS' && runner.arch == 'X64'
         working-directory: ${{ runner.temp }}
@@ -73,9 +87,50 @@ jobs:
           lipo "$app/Contents/MacOS/craft-workbench-desktop" -verify_arch arm64
           lipo "$app/Contents/Resources/app/node" -verify_arch arm64
           codesign --verify --strict --deep "$app"
+          mkdir -p dist/release
+          cp "$bundle"/dmg/*.dmg dist/release/Craft-Workbench-macOS-AppleSilicon.dmg
       - uses: actions/upload-artifact@v4
         with:
           name: Craft-Workbench-${{ matrix.platform }}
           path: ${{ matrix.artifact }}
           if-no-files-found: error
-          retention-days: 7
+          retention-days: 14
+
+  release:
+    needs: package
+    if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.publish_release)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          INPUT_TAG: ${{ inputs.release_tag }}
+        run: |
+          set -euo pipefail
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            TAG="${GITHUB_REF#refs/tags/}"
+          elif [[ -n "${INPUT_TAG}" ]]; then
+            TAG="${INPUT_TAG}"
+          else
+            VER=$(node -p "require('./package.json').version")
+            TAG="v${VER}"
+          fi
+          ls -la artifacts
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" artifacts/Craft-Workbench-macOS-AppleSilicon.dmg artifacts/Craft-Workbench-Windows-x64-setup.exe --clobber
+          else
+            gh release create "$TAG" \
+              artifacts/Craft-Workbench-macOS-AppleSilicon.dmg \
+              artifacts/Craft-Workbench-Windows-x64-setup.exe \
+              --title "Craft Workbench ${TAG}" \
+              --generate-notes
+          fi

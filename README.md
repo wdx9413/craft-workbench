@@ -1,74 +1,145 @@
-# Craft Workbench
+<p align="center">
+  <img src="desk/icon.svg" width="76" height="76" alt="Craft Workbench Logo" />
+</p>
 
-## 用一个输入框交代工作
+<h1 align="center">Craft Workbench</h1>
 
-桌面版打开后直接呈现极简浅色领航员界面：主输入框不设文件夹选择器、工具选择器、「随手问」标签、「专注」按钮或手动权限下拉。直接在「说说你的想法…」里交代目标即可：
+<p align="center">
+  <strong>Local-First AI-Native Personal Command Center</strong><br/>
+  一个输入框统筹多端 AI 智能体，把分散的 CLI、仓库、记忆与决策收束为可验证的自演进工作流。
+</p>
 
-- **对话自动匹配目录与授权**：纯问答和文案起草直接静默分析回答；涉及具体项目或文件时，工作台先在本机对照「档案」中的文件夹名称与说明自动匹配。命中唯一文件夹直接推进，命中多个或未登记新目录时在对话区直接给出清晰选项确认并渐进记入档案；识别到修改文件或执行命令意图时，前置弹出一步确认卡片，确认后放手执行（Codex 使用 `--dangerously-bypass-approvals-and-sandbox --dangerously-bypass-hook-trust`，Claude 与 Antigravity 使用 `--dangerously-skip-permissions`），依托 Craft Hook 体系守住边界。
-- **首页两态**：空闲时展示克制温暖的时段问候与 3 个基于你高频工作区的快捷胶囊；有待决定或进行中任务时问候自动让位，焦点全部集中在输入框上方的关键事项。
-- **顶栏纯图标与三大宽弹窗**：右上角统一为纯图标工具栏（**历史**、`⌘B`；**档案** 图书图标、`⌘K`；**设置** 齿轮图标、`⌘,`），悬停约 `600ms` 弹出名称、快捷键与用途说明卡片（相邻图标切换无延迟）。**历史**为极简单栏搜索 + 全部工作列表（待决定自动置顶高亮）。
-- **档案（Craft Notes 工作地图）**：分「文件夹」「常用网页」「设备」三类，无需手工点击确认。文件夹自动排除 Git worktree、按 Git 仓库归并去重，并从 `package.json` / `README.md` / `CONTEXT.md` 提炼真实职责说明；常用网页记录高频产品入口与用途。个人偏好与记忆由后台 `craft-context` 静默管理。
-- **设置（极简两分区：AI 工具 + 任务分工）**：
-  - **AI 工具**：按从上到下的顺序自动选用（初始顺序 **Codex → Antigravity → Claude**），首位可用工具即当前「默认领航员」，可通过上移/下移随时调整顺位；启动时后台异步加载 Codex 与 Antigravity 的剩余额度 `%` 及重置时间（不支持的客户端干净隐藏），点击模型下拉按需加载真实可用模型列表；未安装支持一键安装，未登录支持一键唤起浏览器完成官方 OAuth；某端额度不足或执行异常自动进入 24 小时冷却并顺延下一顺位（随时可手动恢复）。
-  - **任务分工**：默认零配置可用，支持单步偏好与 2–3 步多工具接力（如 Antigravity 起草 → Codex 评审并修改），并在对话回复中提供「换工具继续」；长对话自动接续与额度不足自动降级默认静默开启。
-  - **实验室**：收纳多工具接力协作、分工偏好自动演进与极速免审批执行模式三项前沿开关，可按需启停。
-- **截图与实时进度**：输入框支持 `⌘V` 粘贴截图或拖入图片；执行过程中实时展示工具操作进度（如正在查阅/修改文件或运行命令）。
-- **后台常驻、菜单栏状态与退出保护**：桌面版点窗口 `×` 只隐藏到后台，不中断任何在途 AI 任务，顶部菜单栏/系统托盘静默显示进行中与待决定数量；显式退出（`⌘Q`）若存在在途任务会弹出确认，防止误杀。
-- 工具在结果和核验说明后用 `【文件】报告/周报.pdf` 声明交付时，工作台会在本机检查项目内的文件是否存在且非空。每行一份，最多三份。只查文件属性，不读内容。文件缺失、为空或范围不符时，先「重新核对文件」或「起草复核请求」。重新核对不会调用模型。验收和引用前会再检查一次。没有声明的普通链接不在检查范围内。
-- 点击最近结果下的文件或网址即可查看，首页最多列两个，详情最多列十六个。HTTP 和 HTTPS 网址用系统默认浏览器打开。桌面版会用默认应用打开项目和下载目录里的常用文档、图片和影音，脚本、安装包、其他类型和范围外文件只在文件管理器中定位。网页版本地文件只能复制路径。没有点击时不会自动打开。含空格的路径可以用反引号包住。
-- 用 ⌘ / Ctrl + Enter 发送。从右上角「历史」打开工作列表，同一件事可以连续追问。输入「另外，帮我准备周会」会提示作为新工作发送。工作台按措辞和同文件夹的标题、追问匹配，最多提示两件相关工作。点击建议会把草稿带到指定对话，仍需手动发送。原会话继续使用原文件夹和工具。
-- 用 ⌘ / Ctrl + J 新建工作，⌘ / Ctrl + L 聚焦输入，⌘ / Ctrl + B 切换列表。桌面版会尝试注册 Ctrl + Shift + 空格唤起新工作，快捷键被其他应用占用时可能不可用。切换工作会在本窗口暂存草稿，刷新或退出后清空。切回时权限回到分析。
-- 首页发送后可以继续输入。输入框上方优先显示中断、授权、需要取舍或受阻的事项，再显示进行中或排队的工作。点「专注」隐藏进度和普通结果。点开待决定事项可看问题、建议和影响。「按建议起草回复」只填写一段可编辑的只读追问，需要你发送。审批仍需单独确认。
-- 空闲时首页展示一件待看的回复，优先显示你标为优先的工作。点开先看本轮摘要，核验情况来自工具自述。识别到严格格式要求时会跳过摘要提示。没有可靠摘要时只展示回复开头，可展开完整对话。「收起」或「移到历史」保留会话，不计为验收。在历史中点「恢复到待看」可撤销。
-- 在「历史」中点「安排今天」，最多显示三件工作。中断、授权和待处理事项优先。点击标题旁的「…」可命名，普通回复还能标为优先或一小时后再看。搁置不暂停执行，也不发通知。搜索范围为可见标题和文件夹名称。
-- 输入「今天先做什么」或「有什么需要我决定」只在本地查看。点「起草安排」把当前文件夹最多十二件未结束工作的可见标题和状态填入输入框。你可以删改清单，点击发送后才由所选工具分析依赖、重复和顺序。专注时首页隐藏推荐，仍可主动查询。
-- 新工作可以点「＋」下的「引用结果」预览并引用同一文件夹的结果。只提供本次启动后完成、未归档的结果，每项最多 1600 字，最多三项。引用和规划草稿只能用于分析，切换工作会保留原文件夹。发送时所选客户端能看到这些内容，请检查摘录是否适合分享。
-- 设置里可以检查工具、插件和一周反馈。默认直接运行 `codex exec --json` 或 `claude -p`，正文从标准输入传入。手选 Antigravity 时按任务启动 `agy acp --sandbox`，保留逐项审批。当前 agy 打印模式即使选 plan 也报告 always-proceed。
-- 连续发送不同目标即可并行。每次发送由一个原生会话处理，复杂目标可交给该会话拆解。每个工作台进程最多同时执行两项，同一工作树、父子目录顺序执行。不能约束另一个应用或终端，请避免并发操作同一共享资源。
-- 在原工作下直接追问。保留原项目和客户端，权限重新回到只读。长对话自动接续默认开启，可在分工设置里关闭。工作台用可见字符数和工具上报的输入量估算长度，达到 8 万后，连续两轮只读工作之间会用同一工具新开会话，带上目标和上一轮摘录。原生上下文剩余量不一定可见。执行、未完成、回答被截断和重启后缺少正文的轮次不会自动切换。新任务上下文独立，先核对当前工作目录。任务流式更新，点开查看正文，单次输入最多 6000 字，结果仅显示前 32000 字。15 分钟超时请求停止，不自动重发。停止进程不会回滚已发生的写入。
-- 「只读」分别使用 Codex 只读沙箱、Claude 读取工具限制、agy 的 plan 加 sandbox。各端限制能力不同，宿主配置、插件和网络权限仍生效。确认「本次申请执行」后，Codex 以工作区写入权限执行，不再逐项询问，也不申请提权，Claude 使用 manual，agy 使用 default 加 sandbox。原客户端可能在已授权范围内直接执行。需要决定的操作在原任务显示，批准只对本次原生请求有效。
-- 在完整对话中点「需要调整」记录纠正并准备追问，点「符合预期」登记验收。「归档本轮」会清除这轮的内存正文，不能从这里继续。近七天复盘按工作统计调整和验收，另列工具提出取舍、报告受阻的轮次及原生审批请求次数。首次通过只统计已验收的工作。样本充足时参考历史选择客户端，缺测的用量不计为免费。任务编号传给 Craft 插件，经验仍需独立复验，工作台不会自动写知识库。
-- 右上角设置里检查客户端和六个 Craft 插件。核对来源后可确认安装缺少的插件，已停用项保持原状。要求已有宿主和网络，agy 还要求 Git。按客户端提示重新打开会话并检查 Hook 信任。清单、信任和实际触发分别核对，agy 无可靠的静默登录检查时显示待核对。
+---
 
-在「需要调整」后的只读追问里提出「先说结论」「再简短一点」「给出依据」「分步说明」或「用表格比较」，验收这轮结果后计入本机偏好。即使重启后才验收，待验证的格式类别仍然有效。按文件夹、工作类型分别统计，最近 120 件有纠正样本的工作中，两件不同工作验证过的偏好才会生效。新的分析与起草最多采用两条，追问、执行、规划、引用或识别到明确格式时不加提示。设置里可以查看、暂停或清除当前文件夹的回答偏好，暂停同时停止采集和使用。学习只记录固定的格式类别，不保存纠正原文，不改变授权，也不会训练模型。
+## 下载桌面版 / Download
 
-工作台用本机私有目录保存手动填写的档案、分工、任务编号、项目路径、会话关联、时间、反馈、你填写的工作名称和优先级，默认在 `~/.craft_data` 的 `pilot-desktop` 或 `pilot-web` 下。工作台不保存对话正文，原客户端有各自的历史策略。重启后尚未启动的排队任务取消，执行中断的任务标为待确认，不会自动重放。先检查原客户端是否还在运行，确认停止后点「核对中断的工作」解除工作区锁。桌面会重新识别历史项目，网页只显示本次指定的项目。同一数据目录只打开一个工作台。
+> 桌面端内置独立 Node 运行时与原生 Tauri 外壳，开箱即用；支持 **简体中文 / English / 日本語** 三语界面。
 
-取舍、受阻或等待核对时保留原会话，不触发长对话自动切换。工作台额外记录回复类型、是否收起和是否需要复核文件。重启后不保留文件名清单、问题或建议的原文。尚未验收的文件交付需要原工具重新列出。设计依据和评估方法见[怎样减少不必要的打断](docs/research/human-ai-collaboration.md)。
+| 平台 / Platform | 架构 / Arch | 安装包直链 / Direct Download | 说明 |
+| --- | --- | --- | --- |
+| **macOS** | Apple Silicon (M1 / M2 / M3 / M4) | [**Craft-Workbench-macOS-AppleSilicon.dmg**](https://github.com/wdx9413/craft-workbench/releases/latest/download/Craft-Workbench-macOS-AppleSilicon.dmg) | 拖入「应用程序」后启动 |
+| **Windows** | x64 (Windows 10 / 11) | [**Craft-Workbench-Windows-x64-setup.exe**](https://github.com/wdx9413/craft-workbench/releases/latest/download/Craft-Workbench-Windows-x64-setup.exe) | 标准用户直接安装，无需管理员权限 |
+| **全部历史版本** | macOS & Windows | [**GitHub Releases**](https://github.com/wdx9413/craft-workbench/releases/latest) | 查看更新日志与全量构建产物 |
 
-「设置 → 近七天」会提示多次请求你决定的工作数量。点查看用时可暂停或清除本机统计。只在本地按天汇总摘要与完整对话的查看次数和估算时长。计时不包含首页、其他应用和后台等待，连续 15 秒无操作后停止。此估算不能衡量全部投入。网页版按站点保存，地址变更后可能无法延续。
+> **macOS 首次打开提示**：开源免费构建当前未经过 Apple Developer 商业公证；首次双击若提示“无法验证开发者”，右键应用选择「打开」或在终端执行 `xattr -cr "/Applications/Craft Workbench.app"` 后即可正常启动。
 
-## 本机网页与终端
+---
 
-使用官方 Node 24，无需安装 Craft 内核。只在本机打开终端打印的私有链接，不转发。关闭页面不会停止执行，退出终端服务会请求停止。
+## 为什么构建 Craft Workbench？
+
+今天的 AI 编程与协作工具已经足够强大（Codex、Antigravity、Claude 等各自擅长不同场景），但人与 AI 协作的瓶颈却转移到了**调度与上下文碎片化**：
+
+- 每天在十几个终端、仓库目录、浏览器窗口之间切换，手动决定“该用哪个模型、切哪个目录、上次聊到哪了”；
+- 上下文越滚越长、压缩多次后质量下滑，却缺乏自动交接与清晰任务边界；
+- 所谓“AI 记忆”往往沦为黑盒提示词拼接，无法区分已验证经验与未验证猜测，更无法量化真实收益。
+
+**Craft Workbench 的答案不是再造一个封闭的聊天套壳，而是做你的本地 AI-Native 指挥台**：以人为决策核心、以本机原生 CLI 为执行引擎、以可验证证据为进化燃料。
+
+---
+
+## 核心理念与四大支柱
+
+### 1. Intent-First · 意图即入口，零配置心智
+- **单一极简输入框**：首页不堆砌文件夹下拉、模型选择器或繁琐权限开关，直接说出你要推进的目标即可。
+- **自动目录发现与跨仓协作**：工作台对照「档案（Craft Notes）」与本机工作区（支持 macOS 用户目录与 Windows 多盘符常见开发目录）自动识别目标项目与隐藏 Git 仓库，排除 Git worktree 并按仓库去重；首次确认新目录后自动沉淀，下次无感直达，并支持单任务关联多个仓库协同执行。
+- **原地决策与静默续聊**：高度相关的追问自动接续原对话上下文与工作目录；需要你拍板时直接在首页卡片一键「按推荐方案继续」或原地输入决定，不再反复弹窗打断思路。
+
+### 2. Multi-Host Orchestration · 多智能体编排与无感容灾
+- **原生驱动三端 CLI**：统一编排 **Codex**、**Antigravity** 与 **Claude**，直接复用本机登录态与完整插件生态，无云端代理中转。
+- **实时配额感知与自动顺延**：后台静默同步 5 小时 / 周额度与重置时间，按优先顺位自动调度；遇额度耗尽自动冷却并无缝顺延下一顺位，也可在设置里一键拖拽调整顺位、挑选具体模型与思考深度。
+- **多工具接力与健康会话轮换**：支持在「任务分工」中配置 2–3 步接力流水线（例如 *Antigravity 起草方案 → Codex 评审并实施*）；同一任务在经历 3 次上下文压缩、高水位占用、分支变更或跨天后，自动轮换全新原生会话并携带结构化交接摘要，保持长程任务不失真。
+
+### 3. Local-First & Transparent Boundaries · 本地优先与透明边界
+- **隐私与数据完全留在你手里**：所有配置（`workbench.json`）、目录档案、配额缓存与任务台账全部存储在 `~/.craft_data`，零远端遥测上传。
+- **正文不落库，按需只读回看**：工作台 SQLite 台账不持久化原始对话文本，历史对话按需只读回放原生 CLI 会话记录；应用关闭窗口仅隐藏至菜单栏/系统托盘，不中断任何后台在途任务。
+- **安全边界清晰可控**：默认由 Craft Hook 与读写策略守护执行边界，也可在「实验室」按需切换沙箱模式；macOS 启动一次性引导系统权限，Windows 保持标准权限即可流畅运行。
+
+### 4. Closed-Loop Self-Evolution · 可验证的 AI-Native 自循环
+Craft Workbench 并非孤立应用，而是整套 **AI-Native 个人研发自循环体系** 的交互与编排中枢：
+
+```mermaid
+flowchart LR
+    U["用户意图与关键决策"] --> WB["Craft Workbench\n统一入口 · 目录发现 · 多端编排 · 原地决策"]
+    WB --> CLI["原生执行层\nCodex / Antigravity / Claude"]
+    CLI --> CAP["Craft Capability 插件层\ncraft-context · craft-super-code · craft-usage"]
+    CAP --> KIT["personal-agent-kit\n跨端复盘简报 · 首验率与成本统计"]
+    CAP --> BRN["personal-brain\n个人知识库 · 待验证试验隔离与沉淀"]
+    KIT --> WB
+    BRN --> WB
+```
+
+- **显式目标关联（Goal-Linked Evidence）**：工作台为每次任务注入独立的 `CRAFT_WORKBENCH_TASK_ID`（与插件内部 `SC_TASK_ID` 解耦），将工具调用、文件交付核验、记忆采用与首验结果串成可追溯证据链。
+- **经验必须经复验才能生效**：未验证的试验笔记自动从正式检索隔离，避免未经证实的假设反向污染后续执行；首验通过率、返工成本与任务时间线全部基于本地真实样本统计，推动分工与知识库持续迭代。
+
+---
+
+## 核心能力一览
+
+- **极简首页与三语支持**：内置 **简体中文 / English / 日本語** 实时切换；空闲展示温暖时段问候与高频工作区快捷入口，运行中与待决定事项自动置顶。
+- **单层左右分栏历史**：`⌘B` / `Ctrl+B` 打开历史大弹窗，左侧搜索/列表/一键归档，右侧完整 Markdown 渲染（支持表格、代码块、自动贴底）与直接追问。
+- **Craft Notes 工作档案**：`⌘K` / `Ctrl+K` 管理文件夹、常用网页、AI 协作应用与设备；对话中提及常用入口自动沉淀，支持拖入/粘贴图片与本地文件路径。
+- **统一设置与实验室**：`⌘,` / `Ctrl+,` 调整工具优先级、模型与思考深度、一键安装/OAuth 登录、任务分工接力规则与前沿开关；支持编辑 `~/.craft_data/workbench.json` 实时热加载。
+- **终端领航员（Pilot CLI）**：同时提供轻量无 GUI 的本地 Web 模式与终端 `pilot.mjs` 命令，适配 iTerm2 / herdr 与本机复盘简报。
+
+---
+
+## 本地开发与构建
+
+### 环境要求
+- 官方 **Node.js 24+**（macOS 构建请使用官方安装包，避免依赖 Homebrew 动态库）
+- **Rust** 工具链（桌面端 Tauri v2 构建）
+- 至少安装并登录一个本机 AI CLI（`codex`、`agy` 或 `claude`，也可在应用「设置」内一键安装）
+
+### 启动网页版 / 运行测试
 
 ```sh
-node scripts/pilot.mjs desk /项目目录 /另一个项目
+# 启动本地工作台（无需打包桌面外壳）
+node scripts/pilot.mjs desk /path/to/your-project
+
+# 运行核心单测与桌面契约测试
 npm run test:desk
+node --experimental-strip-types --test tests/tauri-desktop-contract.test.ts
+(cd desktop/src-tauri && cargo test --quiet)
 ```
 
-在 iTerm2 或 herdr 里，从项目目录调用本仓的 `scripts/pilot.mjs`。下面假设已将它的绝对路径赋给当前终端的 PILOT 变量。无需安装服务。
+### 本地打包桌面端
 
 ```sh
-"$PILOT"                         # 看最需要关注的三个窗格
-"$PILOT" next                    # 仅有一个阻塞时跳过去，否则不抢焦点
-"$PILOT" go                      # 找当前目录的原会话，有多个就列出
-"$PILOT" focus w1:p0             # 使用列表中的实际编号
-"$PILOT" new --agent agy         # 在当前终端开交互会话
-"$PILOT" resume ID --agent codex # 明确指定原客户端和会话编号
+# 安装桌面端 Tauri CLI 依赖
+npm --prefix desktop install --no-save --no-package-lock --ignore-scripts --registry=https://registry.npmjs.org @tauri-apps/cli@2.11.5
+
+# 开发模式启动桌面端
+npm run desktop:dev
+
+# 正式打包（macOS 自动附带本地证书签名脚本；Windows 自动生成 NSIS 安装包）
+npm run desktop:build
 ```
 
-添加 `--plan` 或 `--json` 只读预览。go 在确认当前目录无匹配后启动客户端，显式选择优先，其次读取环境变量 `CRAFT_PILOT_AGENT`，最后参考目录和忙碌窗格数。平局依次使用 codex、claude、agy。客户端选择不评判任务难度或模型能力。未识别的宿主状态不当成已完成。只读 herdr 元数据，不读屏、不发消息、不继承权限。启动失败不自动重试。缺少 herdr 时可用 new 或 resume。
+### 自动化跨平台构建与发版
 
-### 让领航员参考本机简报
+[`.github/workflows/pilot-desktop.yml`](.github/workflows/pilot-desktop.yml) 自动在 GitHub Actions 的 **macOS (Apple Silicon)** 与 **Windows (x64)** Runner 上并行完成全量单测、架构校验、签名检查与安装包构建：
 
-在 personal-agent-kit 里用 `python3 brief.py refresh` 生成本人私有快照。将 `CRAFT_PILOT_BRIEF` 指向 brief-latest.json 的真实绝对路径，或单次使用 `--brief`。status 先列阻塞窗格，再列决定、验收和可执行任务，合计最多三项。next 只切窗格。简报只用于查看和选择客户端，不向模型传递任务。过期两小时、权限过宽或演示数据不能使用，显式文件无效时报错，环境配置无效时提示后沿用原选择。
+- 推送 `v*` 标签（如 `git tag v0.18.5 && git push origin v0.18.5`）或在 GitHub Actions 手动勾选 `publish_release` 运行工作流，即可自动发布 / 更新 **GitHub Release** 并刷新本页顶部下载直链。
 
-用 `"$PILOT" go --kind review --plan` 预览。kind 可选 code、review、research、writing。已有会话和显式偏好优先。可按当前实际额度临时设置 `CRAFT_PILOT_EXHAUSTED=agy,claude` 排除已用尽的客户端，额度恢复后清除。工具不查询账号余额。所有可选客户端各有至少三条同类有效验收时，先比较七天内已验收任务的首验通过比例，平局且计数完整时优先每项 Token 较少者，再看窗格负载。未验收的任务不进分母，不能推断总体成功率或费用。
+---
 
-## macOS 本机固定版本管理
+## 终端领航员与扩展工具
 
-对已经取得的 `Craft Workbench.app` 可查看版本状态、安装、升级或回滚。稳定应用路径固定为 `~/Applications/Craft Workbench.app`；`CRAFT_DATA_DIR` 只用于状态显示，未设置时显示 `~/.craft_data`。命令不会覆盖这些路径参数，也不改动数据根目录：
+### 终端 Pilot CLI（适配 iTerm2 / herdr）
+
+```sh
+"$PILOT"                         # 查看最需要关注的最多 3 个窗格
+"$PILOT" next                    # 仅在唯一阻塞时切过去，不乱抢焦点
+"$PILOT" go                      # 自动定位当前目录会话或按策略启动
+"$PILOT" new --agent agy         # 在当前终端新开指定客户端交互会话
+"$PILOT" resume ID --agent codex # 明确恢复指定会话
+```
+
+配合 `personal-agent-kit` 生成的本机简报（`CRAFT_PILOT_BRIEF=/path/to/brief-latest.json`），`pilot.mjs` 可基于近 7 天真实首验通过率与 Token 成本只读推荐最优客户端。
+
+### macOS 本机固定版本管理
+
+支持对本地已有 `Craft Workbench.app` 进行状态检查、固定路径安装（`~/Applications/Craft Workbench.app`）、升级与回滚，详见 [desktop/FIXED_VERSION_MANAGEMENT.md](desktop/FIXED_VERSION_MANAGEMENT.md)：
 
 ```sh
 pnpm --dir desktop run version-manager -- status
@@ -77,25 +148,6 @@ pnpm --dir desktop run version-manager -- upgrade "/path/to/Craft Workbench.app"
 pnpm --dir desktop run version-manager -- rollback
 ```
 
-此功能只管理本机已有的固定版本包，不负责签名、公证、下载或自动升级。完整边界见 [desktop/FIXED_VERSION_MANAGEMENT.md](desktop/FIXED_VERSION_MANAGEMENT.md)。
+### 评测面板与任务时间线
 
-## 构建桌面应用
-
-首页和桌面应用共用 `desk/icon.svg`。准备桌面运行环境时调用项目已有的 Tauri CLI 生成 macOS、Windows 和通用图标，无需手工替换安装包内的资源。
-
-使用官方独立 Node 24、Rust 和目标系统 Tauri 工具链。由 GitHub Actions 在对应系统上构建安装包，桌面携带 Node 和原生会话脚本。本地仅开发与验证，推送源码和测试，不上传本地安装包。macOS 用 Homebrew 动态链接的 Node 时会拒绝打包。Windows 优先查找原生 exe，也支持 Codex 官方 npm 安装目录。可用 CRAFT_CODEX_EXECUTABLE、CRAFT_CLAUDE_EXECUTABLE、CRAFT_AGY_EXECUTABLE 指定原生可执行文件的绝对路径。
-
-```sh
-npm --prefix desktop install --no-save --no-package-lock --ignore-scripts --registry=https://registry.npmjs.org @tauri-apps/cli@2.11.5
-npm run desktop:dev
-```
-
-[构建工作流](.github/workflows/pilot-desktop.yml)默认在 GitHub 的 Apple Silicon 和 Windows 主机上原生构建。手动触发时可以选择 Intel Mac 交叉编译 Apple Silicon 应用，并校验下载的 Node 发布包摘要。构建后只读挂载 DMG，检查应用和内置 Node 的架构及应用签名。工作流只产出临时测试包，不发布、不签发证书、不公证。手动更新时核对来源并保留旧安装包。
-
-## 原有 Craft 服务
-
-需要查旧任务、评测或详细证据时，可在具有锁定 Craft 包和内部依赖的环境执行 `pnpm install --frozen-lockfile`、`pnpm build:runtime`、`pnpm serve:craft`，打开原网页。该入口使用 Craft 自身的任务与执行策略。新领航员独立运行，不迁移原任务，不通过旧的 Craft-only API 转交原生任务。
-
-### 在评测面板查看任务时间线
-
-在仓库外私有目录执行 `craft-usage timeline 10 > timeline.json`，展开评测面板中的「任务时间线」，选择文件，再按任务和轮次查看插件调用、关键决策、记忆采用、用量及交付结果。浏览器仅在内存中读取所选 JSON，不上传或保存。单文件最多 32 MiB、1 万组，每组展示前 500 条。超出时缩短统计窗口。报告可信度由来源决定，不能替代独立验收。
+在仓库外私有目录执行 `craft-usage timeline 10 > timeline.json`，即可在评测面板的「任务时间线」中纯前端内存读取（不上传、不落盘），按任务与轮次审视插件调用、关键决策、记忆采用、用量与交付核验结果。更多交互设计原则与人机协同评估见 [docs/research/human-ai-collaboration.md](docs/research/human-ai-collaboration.md)。
