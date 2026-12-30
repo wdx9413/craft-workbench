@@ -41,7 +41,7 @@ let cachedQuotas={},historySummaries={},quotaRefreshing=new Set(),lastQuotaAutoR
 const manualRefreshing=new Set();
 const isQuotaSpinning=client=>quotaRefreshing.has(client)||manualRefreshing.has(client);
 let groups=[],choice='',summary=false;
-let pendingClarify=null,handoffTarget=null,toastTimer=0;
+let pendingClarify=null,handoffTarget=null,replyTargetId='',toastTimer=0;
 let attachedImages=[],draftSteps=[],openModelPicker='',openStepPicker=-1;
 let archiveTab='folder',settingsTab='tools';
 let editingNoteId='',editingRuleId='',autoDiscovered=false,lastTraySig='',lastViewedWorkId='';
@@ -284,7 +284,7 @@ const local=()=>!(parent()&&needsReply(parent()))&&!uncertain.has(selected)&&loc
 const toolOrder=()=>settings?.order?.length?settings.order:DEFAULT_ORDER;
 
 function resetDraft(){
-  prompt.value='';choice='';anchor=null;pendingClarify=null;handoffTarget=null;attachedImages=[];
+  prompt.value='';choice='';anchor=null;pendingClarify=null;handoffTarget=null;replyTargetId='';attachedImages=[];
   resizePrompt();
   renderAttachments();
   renderHandoffBar();
@@ -454,6 +454,15 @@ async function openBindFoldersForBlocked(group,brief){
   sync();
 }
 
+function focusHomeReply(group){
+  if(!group)return;
+  replyTargetId=group.id;
+  lastViewedWorkId=group.id;
+  renderHandoffBar();
+  sync();
+  prompt.focus();
+}
+
 function buildOutcomeActionButtons(group,job,text,brief,{inModal=false}={}){
   const bar=element('div',null,'unblock-actions');
   if(job.outcome==='blocked'){
@@ -463,9 +472,9 @@ function buildOutcomeActionButtons(group,job,text,brief,{inModal=false}={}){
     if(invoke&&isOsPermissionBlocked(brief,text)){
       bar.append(button(t('unblock.openSysPerm'),()=>openSystemPermission('full_disk_access',true),'btn-primary'));
     }
-    if(!inModal){
-      bar.append(button(t('unblock.openReply'),()=>openHistoryModal(group.id),'btn-soft'));
-    }else if(job.resumable){
+    if(!inModal&&job.resumable){
+      bar.append(button(t('unblock.replyInline'),()=>focusHomeReply(group),'btn-soft'));
+    }else if(inModal&&job.resumable){
       bar.append(button(t('unblock.replyInline'),()=>el('historyPrompt')?.focus(),'btn-soft'));
     }
   }else if(job.outcome==='choice'){
@@ -474,17 +483,18 @@ function buildOutcomeActionButtons(group,job,text,brief,{inModal=false}={}){
         if(busy)return;
         const dir=projects[job.project];
         const nextPerm=dir&&!dir.inbox?'ask':'read';
-        selected=group.id;lastViewedWorkId=group.id;
+        lastViewedWorkId=group.id;
+        replyTargetId='';
+        renderHandoffBar();
         await dispatchSubmit({
           text:'按推荐方案继续执行',
           project:job.project,permission:nextPerm,client:job.client,
           bound:job.id,extraDirs:job.extraDirs||[]
         });
-        openHistoryModal(group.id);
       },'btn-primary'));
     }
     bar.append(button(t('unblock.enterDecision'),()=>{
-      if(!inModal)openHistoryModal(group.id);
+      if(!inModal)focusHomeReply(group);
       else el('historyPrompt')?.focus();
     },'btn-soft'));
   }
@@ -583,7 +593,7 @@ function buildHomeResultCard(group,{isDecision=false}={}){
         foot.append(button(t('home.expandFull'),()=>openUpdate(group),'home-result-more'));
       }
       if(job.resumable){
-        foot.append(button(t('home.continueChat'),()=>openHistoryModal(job.task||job.id),'btn-ghost home-result-reply'));
+        foot.append(button(t('home.continueChat'),()=>focusHomeReply(group),'btn-ghost home-result-reply'));
       }
     }
   }).catch(()=>{
@@ -817,18 +827,32 @@ function renderHandoffBar(){
   const bar=el('handoffBar');
   if(!bar)return;
   bar.replaceChildren();
-  if(!handoffTarget){bar.hidden=true;return;}
-  bar.hidden=false;
-  bar.append(element('span',t('handoff.prefix')));
-  bar.append(toolPillGroup(availableActiveClients(),handoffTarget.client,c=>{handoffTarget.client=c;}));
-  bar.append(button(t('handoff.reviewEdit'),()=>{
-    if(!prompt.value.trim()){
-      prompt.value='请评审上一步的成果，指出关键问题并直接修改完善。';
-      prompt.oninput();
-    }
-    prompt.focus();
-  },'btn-soft'));
-  bar.append(button(t('handoff.cancel'),()=>{handoffTarget=null;renderHandoffBar();sync();}));
+  if(handoffTarget){
+    bar.hidden=false;
+    bar.append(element('span',t('handoff.prefix')));
+    bar.append(toolPillGroup(availableActiveClients(),handoffTarget.client,c=>{handoffTarget.client=c;}));
+    bar.append(button(t('handoff.reviewEdit'),()=>{
+      if(!prompt.value.trim()){
+        prompt.value='请评审上一步的成果，指出关键问题并直接修改完善。';
+        prompt.oninput();
+      }
+      prompt.focus();
+    },'btn-soft'));
+    bar.append(button(t('handoff.cancel'),()=>{handoffTarget=null;renderHandoffBar();sync();}));
+    return;
+  }
+  if(replyTargetId){
+    const targetGroup=groups.find(g=>g.id===replyTargetId);
+    if(!targetGroup){replyTargetId='';bar.hidden=true;return;}
+    bar.hidden=false;
+    const shortTitle=targetGroup.title.length>30?targetGroup.title.slice(0,30)+'…':targetGroup.title;
+    bar.append(
+      element('span',t('home.replyingTo',{title:shortTitle})),
+      button(t('clarify.cancel'),()=>{replyTargetId='';renderHandoffBar();sync();})
+    );
+    return;
+  }
+  bar.hidden=true;
 }
 
 function updatePendingPill(){
@@ -873,18 +897,12 @@ function showRelatedMatches(){
   });
   for(const g of options){
     if(drafts.has(g.id)||uncertain.has(g.id))continue;
-    matches.append(button(t('home.continueExisting',{title:g.title}),()=>{
+    matches.append(button(t('home.continueExisting',{title:g.title}),async()=>{
       const latest=groups.find(item=>item.id===g.id)?.last;
       if(busy||modal()||drafts.has(g.id)||latest?.id!==g.last.id||!latest.resumable)return;
-      const text=prompt.value;
-      resetDraft();
-      openHistoryModal(g.id);
-      const hp=el('historyPrompt');
-      if(hp){
-        hp.value=text;
-        syncHistoryComposer();
-        hp.focus();
-      }
+      const text=prompt.value.trim();
+      if(!text){focusHomeReply(g);return;}
+      await autoContinueConversation(g,text);
     }));
   }
 }
@@ -1174,6 +1192,13 @@ el('composer').onsubmit=async e=>{
     handoffTarget=null;renderHandoffBar();
     await dispatchSubmit({text,project:h.project,permission:dir&&!dir.inbox?'ask':'read',client:h.client,handoffFrom:h.fromId});
     return;
+  }
+  if(replyTargetId){
+    const targetGroup=groups.find(g=>g.id===replyTargetId);
+    replyTargetId='';renderHandoffBar();
+    if(targetGroup&&await autoContinueConversation(targetGroup,text)){
+      return;
+    }
   }
   const prev=parent();
   if(prev){
