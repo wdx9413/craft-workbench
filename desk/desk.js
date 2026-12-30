@@ -2587,8 +2587,16 @@ function render(data){
       resetDraft();warn('已确认接收，无需重发。');
     }
   }
-  if(selected&&!current()&&!prompt.value&&!busy)openWork('',false);
-  drawThread();
+  let threadSwitched=false;
+  if(selected&&!current()&&!prompt.value&&!busy){
+    if(el('historyModal')?.open){
+      selected=groups[0]?.id||'';
+      threadSwitched=true;
+    }else{
+      openWork('',false);
+    }
+  }
+  drawThread(threadSwitched);
   sync();
   if(el('historyModal').open)renderHistoryModal();
   if(el('archiveModal').open)renderArchiveModal();
@@ -2635,7 +2643,14 @@ async function act(body){
     return false;
   }finally{
     busy=false;
-    if(backToHome||selected&&!current()&&!prompt.value)openWork('',false);
+    if(backToHome||selected&&!current()&&!prompt.value){
+      if(!backToHome&&el('historyModal')?.open){
+        selected=groups[0]?.id||'';
+        drawThread(true);
+      }else{
+        openWork('',false);
+      }
+    }
     sync();
   }
 }
