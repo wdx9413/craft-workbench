@@ -10,7 +10,7 @@
   },
   "scripts": {
     "desk": "node scripts/pilot.mjs desk",
-    "test:desk": "node --test tests/desk.test.mjs tests/pilot.test.mjs tests/native-pilot.test.mjs",
+    "test:desk": "node --test tests/desk.test.mjs tests/pilot.test.mjs tests/native-pilot.test.mjs tests/workbench-v2.test.mjs",
     "build:runtime": "node scripts/run-runtime.mjs check",
     "start": "node scripts/pilot.mjs desk",
     "serve": "node scripts/pilot.mjs desk",

@@ -2,14 +2,19 @@ use std::{
     io::{BufRead, BufReader},
     path::PathBuf,
     process::{Child, Command, Stdio},
-    sync::Mutex,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Mutex,
+    },
     time::Duration,
 };
 
-use tauri::{AppHandle, Emitter, Manager, RunEvent, Url, WebviewUrl, WebviewWindowBuilder};
+use tauri::{AppHandle, Emitter, Manager, RunEvent, Url, WebviewUrl, WebviewWindowBuilder, WindowEvent};
 use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState};
 use tauri_plugin_notification::NotificationExt;
 use tauri_plugin_dialog::DialogExt;
+
+static ALLOW_EXIT: AtomicBool = AtomicBool::new(false);
 
 struct RuntimeState {
     child: Mutex<Option<Child>>,
@@ -91,6 +96,13 @@ mod window_identity_tests {
         let message = startup_failure_message();
         assert!(message.contains("检查 Craft 数据目录的访问权限和磁盘空间"));
         assert!(message.contains("不会清空或切换到模拟数据"));
+    }
+
+    #[test]
+    fn active_job_counter_detects_in_flight_states_only() {
+        let json = r#"{"jobs":[{"state":"running"},{"state":"queued"},{"state":"review"},{"state":"accepted"},{"state":"approval"}]}"#;
+        assert_eq!(count_active_jobs(json), 3);
+        assert_eq!(count_active_jobs(r#"{"jobs":[{"state":"review"}]}"#), 0);
     }
 }
 
@@ -343,6 +355,48 @@ fn open_managed_browser(window: tauri::WebviewWindow, app: AppHandle, url: Strin
 }
 
 #[tauri::command]
+fn hide_main_window(window: tauri::WebviewWindow) -> Result<(), String> {
+    require_main(&window)?;
+    window.hide().map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+fn confirm_app_exit(window: tauri::WebviewWindow, app: AppHandle) -> Result<(), String> {
+    require_main(&window)?;
+    ALLOW_EXIT.store(true, Ordering::SeqCst);
+    app.exit(0);
+    Ok(())
+}
+
+fn count_active_jobs(body: &str) -> usize {
+    let mut count = 0;
+    for marker in [
+        "\"state\":\"running\"",
+        "\"state\":\"queued\"",
+        "\"state\":\"approval\"",
+        "\"state\":\"stopping\"",
+    ] {
+        count += body.matches(marker).count();
+    }
+    count
+}
+
+fn active_job_count(app: &AppHandle) -> usize {
+    let Some(state) = app.try_state::<RuntimeState>() else { return 0; };
+    let Ok(guard) = state.backend.lock() else { return 0; };
+    let Some(backend) = guard.as_ref() else { return 0; };
+    let client = runtime_bridge::Backend {
+        port: backend.port,
+        token: backend.token.clone(),
+    };
+    drop(guard);
+    match client.request("POST", "/api/desk", "{\"action\":\"status\"}") {
+        Ok((200, body)) => count_active_jobs(&body),
+        _ => 0,
+    }
+}
+
+#[tauri::command]
 fn notify(window: tauri::WebviewWindow, app: AppHandle, title: String, body: String) -> Result<(), String> {
     require_main(&window)?;
     app.notification()
@@ -405,7 +459,16 @@ pub fn run() {
             if !debug_args.is_empty() {
                 window = window.additional_browser_args(debug_args);
             }
-            window.build()?;
+            let main_window = window.build()?;
+            let win_handle = main_window.clone();
+            main_window.on_window_event(move |event| {
+                if let WindowEvent::CloseRequested { api, .. } = event {
+                    // Closing the window hides Craft to the background so running
+                    // AI tasks continue uninterrupted. Explicit Quit handles exit.
+                    api.prevent_close();
+                    let _ = win_handle.hide();
+                }
+            });
             let shortcut = Shortcut::new(Some(Modifiers::CONTROL | Modifiers::SHIFT), Code::Space);
             // Another Craft window (or another app) may already own this hotkey. A busy
             // global shortcut must not stop the window from opening, so registration is
@@ -413,23 +476,44 @@ pub fn run() {
             let _ = app.global_shortcut().register(shortcut);
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![open_embedded_page, open_external_url, install_cli, open_managed_browser, notify, workbench_request, workbench_startup_error, entry_window_mode, choose_project_folder, choose_reference_files, open_result_path])
+        .invoke_handler(tauri::generate_handler![open_embedded_page, open_external_url, install_cli, open_managed_browser, notify, hide_main_window, confirm_app_exit, workbench_request, workbench_startup_error, entry_window_mode, choose_project_folder, choose_reference_files, open_result_path])
         .build(tauri::generate_context!())
         .expect("error while building Craft Workbench")
         .run(|app, event| {
-            if let RunEvent::Exit = event {
-                if let Some(state) = app.try_state::<RuntimeState>() {
-                    if let Some(mut child) = state.child.lock().expect("runtime state").take() {
-                        drop(child.stdin.take());
-                        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
-                        loop {
-                            if matches!(child.try_wait(), Ok(Some(_))) { break; }
-                            if std::time::Instant::now() >= deadline { let _ = child.kill(); break; }
-                            std::thread::sleep(std::time::Duration::from_millis(50));
-                        }
-                        let _ = child.wait();
+            match event {
+                #[cfg(target_os = "macos")]
+                RunEvent::Reopen { has_visible_windows, .. } => {
+                    if !has_visible_windows {
+                        show_main(app);
                     }
                 }
+                RunEvent::ExitRequested { api, .. } => {
+                    if !ALLOW_EXIT.load(Ordering::SeqCst) {
+                        let active = active_job_count(app);
+                        if active > 0 {
+                            api.prevent_exit();
+                            show_main(app);
+                            if let Some(window) = app.get_webview_window("main") {
+                                let _ = window.emit("craft-quit-requested", active);
+                            }
+                        }
+                    }
+                }
+                RunEvent::Exit => {
+                    if let Some(state) = app.try_state::<RuntimeState>() {
+                        if let Some(mut child) = state.child.lock().expect("runtime state").take() {
+                            drop(child.stdin.take());
+                            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+                            loop {
+                                if matches!(child.try_wait(), Ok(Some(_))) { break; }
+                                if std::time::Instant::now() >= deadline { let _ = child.kill(); break; }
+                                std::thread::sleep(std::time::Duration::from_millis(50));
+                            }
+                            let _ = child.wait();
+                        }
+                    }
+                }
+                _ => {}
             }
         });
 }

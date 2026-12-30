@@ -1,4 +1,4 @@
-// One conversation in the sidebar, one native turn for each submission.
+// One conversation in the sidebar/history, one native turn for each submission.
 export const active = j => ['queued','running','approval','stopping'].includes(j.state);
 export const needsReply = j => !j.superseded&&j.state==='review'&&['choice','blocked','unchecked'].includes(j.outcome);
 export const attention = j => j.state==='approval' || j.state==='unknown' || (!j.filed&&needsReply(j));
@@ -56,6 +56,24 @@ export function category(text){
   if(/修改|修复|重构|实现|代码|测试|开发|构建|编译|打包|部署|build|fix|bug/i.test(text))return 'code';
   return /写|文档|总结|整理|提纲/.test(text)?'writing':'research';
 }
+
+const READ_ONLY_GUARD=/^(?:只(?:分析|查看|看看|检查|解释|读)|不要(?:改|修改|写|删|动)|别(?:改|修改|删|动)|为什么|解释一下|润色|翻译|总结这段|帮我(?:理解|分析|对比|比较|评估|起草|润色))/u;
+const WRITE_ACTION=/(?:修改|改一下|改成|删掉|删除|移除|重构|实现|开发|新增|补上|修复|修一下|解决这个\s*bug|创建(?:文件|目录|组件|页面)?|生成(?:代码|文件|脚本)|写一个(?:脚本|函数|组件|测试)|运行(?:测试|单测|构建|脚本)|跑一下(?:测试|单测)|编译|打包|构建|安装依赖|升级依赖|提交代码|(?:\b(?:fix|edit|refactor|implement|delete|remove|build|patch|rename)\b))/iu;
+const FOLDER_CUE=/(?:文件夹|目录|项目|仓库|代码|脚本|单测|测试|构建|编译|打包|重构|提交|分支|git|repo|workspace|bug|报错|接口|页面|组件|模块|文件里|文件内)/iu;
+
+export function writeIntent(text){
+  const q=String(text||'').trim();
+  if(!q||READ_ONLY_GUARD.test(q))return false;
+  if(/(?:不要|别|无需|先不|暂不)(?:改|修改|写|删|动文件|执行)/.test(q))return false;
+  return WRITE_ACTION.test(q);
+}
+
+export function needsFolderIntent(text){
+  const q=String(text||'').trim();
+  if(!q)return false;
+  return writeIntent(q)||FOLDER_CUE.test(q);
+}
+
 const priorities={
   unknown:[0,'核对中断，解锁文件夹'],approval:[1,'等你决定才能继续'],
   choice:[2,'选择方案'],blocked:[3,'查看受阻原因'],unchecked:[3,'核对交付内容'],
@@ -129,34 +147,78 @@ export function homeStatus(groups,now=Date.now()){
   return rows;
 }
 
+function termMatches(input,rawTerm){
+  const term=rawTerm.trim().normalize('NFKC').toLowerCase();
+  if(term.length<2)return false;
+  if(!/^[a-z0-9_.-]+$/.test(term))return input.includes(term);
+  return input.split(/[^a-z0-9_.-]+/).includes(term);
+}
+
 // Project matching stays on this device. Names are evidence, never permission.
 export function destinations(projects,text){
   const input=text.normalize('NFKC').toLowerCase();
   return projects.flatMap((p,i)=>{
     if(p.inbox)return [];
     const words=[p.name,...(p.card?.aliases||'').split(/[,，、\n]+/)];
-    return words.some(word=>{
-      const term=word.trim().normalize('NFKC').toLowerCase();
-      if(term.length<2)return false;
-      if(!/^[a-z0-9_.-]+$/.test(term))return input.includes(term);
-      return input.split(/[^a-z0-9_.-]+/).includes(term);
-    })?[i]:[];
+    return words.some(word=>termMatches(input,word))?[i]:[];
   });
+}
+
+// Match Craft Notes folders and active workspaces in conversation without requiring
+// the user to pre-pick a folder in the composer.
+export function matchFolderNotes(notes,projects,text){
+  const input=String(text||'').normalize('NFKC').toLowerCase();
+  if(!input.trim())return [];
+  const catalog=[];
+  const seen=new Set();
+  for(const n of notes||[]){
+    if(n.kind!=='folder'||n.status==='revoked'||!n.target)continue;
+    const key=n.target.toLowerCase();
+    if(seen.has(key))continue;
+    seen.add(key);
+    const projectIndex=(projects||[]).findIndex(p=>!p.inbox&&p.path?.toLowerCase()===key);
+    const base=n.target.split(/[\\/]/).filter(Boolean).at(-1)||'';
+    catalog.push({
+      id:n.id,name:n.name,path:n.target,description:n.description||'',
+      projectIndex,base,aliases:projectIndex>=0?(projects[projectIndex].card?.aliases||''):''
+    });
+  }
+  for(const [i,p] of (projects||[]).entries()){
+    if(p.inbox||!p.path)continue;
+    const key=p.path.toLowerCase();
+    if(seen.has(key))continue;
+    seen.add(key);
+    const base=p.path.split(/[\\/]/).filter(Boolean).at(-1)||'';
+    catalog.push({id:'project:'+i,name:p.name||base,path:p.path,description:p.card?.goal||'',projectIndex:i,base,aliases:p.card?.aliases||''});
+  }
+  const direct=catalog.filter(item=>{
+    const keys=[item.name,item.base,...item.aliases.split(/[,，、\n]+/)];
+    return keys.some(k=>k&&termMatches(input,k));
+  });
+  if(direct.length)return direct;
+  // Fallback: distinctive phrase match in folder description (at least 4 Han chars or 5-char tech term).
+  const query=phrases(input);
+  if(!query.size)return [];
+  return catalog.filter(item=>{
+    const terms=phrases(item.description);
+    return [...terms].some(t=>query.has(t));
+  });
+}
+
+function phrases(value){
+  const chunks=String(value||'').normalize('NFKC').toLowerCase().match(/[a-z0-9_.-]+|[\p{Script=Han}]+/gu)||[];
+  const result=new Set();
+  for(const chunk of chunks){
+    if(/^[a-z0-9_.-]/.test(chunk)){
+      if(chunk.length>=5&&/[a-z]/.test(chunk))result.add(chunk);
+    }else for(let i=0;i+4<=chunk.length;i++)result.add(chunk.slice(i,i+4));
+  }
+  return result;
 }
 
 // Local hints never choose the working directory. Require a shared phrase
 // or a whole technical term and abstain when two projects match.
 export function projectHint(projects,text){
-  function phrases(value){
-    const chunks=value.normalize('NFKC').toLowerCase().match(/[a-z0-9_.-]+|[\p{Script=Han}]+/gu)||[];
-    const result=new Set();
-    for(const chunk of chunks){
-      if(/^[a-z0-9_.-]/.test(chunk)){
-        if(chunk.length>=5&&/[a-z]/.test(chunk))result.add(chunk);
-      }else for(let i=0;i+4<=chunk.length;i++)result.add(chunk.slice(i,i+4));
-    }
-    return result;
-  }
   const query=phrases(text);
   if(!query.size)return -1;
   const matches=projects.flatMap(({inbox,card},i)=>{

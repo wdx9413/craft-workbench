@@ -6,8 +6,12 @@ import {basename,dirname,join,sep,isAbsolute} from 'node:path';
 import {homedir} from 'node:os';
 import {executable,brief,decide} from './pilot.mjs';
 import {childEnvironment,hostManager,hosts} from './hosts.mjs';
-import {argumentsFor,conversation,validSession} from './native.mjs';
-import {openLedger,outcomes,correction,learn,preferences,styleFor} from './ledger.mjs';
+import {argumentsFor,conversation,validSession,EFFORT_LEVELS} from './native.mjs';
+import {
+  openLedger,outcomes,correction,learn,preferences,styleFor,
+  defaultRoutingState,normalizeRoutingRule,detectRoutingInstruction,recordRoutingEvidence,matchRoutingRule
+} from './ledger.mjs';
+import {normalizeNote,discoverEnvironment,mergeDiscoveredNotes} from './notes.mjs';
 
 const live=j=>['running','approval','stopping'].includes(j.state);
 const clean=s=>s.replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/gu,'');
@@ -39,12 +43,16 @@ function terminate(child,force){
 }
 
 const roles=['lead','research','code','review','writing'];
+const SAFE_MODEL=/^[a-zA-Z0-9][a-zA-Z0-9._:/-]{0,79}$/;
 function field(value,limit=400){
   if(value===undefined)return '';
   if(typeof value!=='string'||value.length>limit||clean(value)!==value)throw Error('档案内容无效');
   return value.trim();
 }
-function personal(value){
+function defaultTools(){
+  return Object.fromEntries(hosts.map(c=>[c,{paused:false,model:'',effort:''}]));
+}
+function personal(value={}){
   const assignments={};
   for(const key of roles){
     const row=value.roles?.[key]||{};
@@ -52,7 +60,26 @@ function personal(value){
     if(client&&!hosts.includes(client))throw Error('未知工具');
     assignments[key]={client,description:field(row.description,260)};
   }
-  return {about:field(value.about,900),roles:assignments,rollover:value.rollover!==false};
+  const tools=defaultTools();
+  for(const c of hosts){
+    const cfg=value.tools?.[c]||{};
+    const model=field(cfg.model,80);
+    if(model&&!SAFE_MODEL.test(model))throw Error('模型名称无效');
+    const effort=field(cfg.effort,16);
+    if(effort&&!EFFORT_LEVELS.includes(effort))throw Error('思考深度无效');
+    tools[c]={paused:cfg.paused===true,model,effort};
+  }
+  const rawReview=value.crossReview||{};
+  const reviewer=field(rawReview.reviewer,12);
+  if(reviewer&&!hosts.includes(reviewer))throw Error('未知复核工具');
+  const crossReview={enabled:rawReview.enabled===true&&!!reviewer,reviewer};
+  return {
+    about:field(value.about,900),
+    roles:assignments,
+    tools,
+    crossReview,
+    rollover:value.rollover!==false
+  };
 }
 function projectNotes(value){
   const reviewer=field(value.reviewer,12);
@@ -130,18 +157,43 @@ export function continuation(prev,permission,enabled){
   return JSON.stringify({goal:prev.goal,previous:prev.title,result:excerpt});
 }
 
-export function queue(dirs,{env=process.env,launch=spawn,find=executable,notify=()=>{},timeout=900000,ledger,desktop=false,inbox}={}){
+export function queue(dirs,{env=process.env,launch=spawn,find=executable,notify=()=>{},timeout=900000,ledger,desktop=false,inbox,discover=discoverEnvironment}={}){
   if(dirs.length>12 || (!desktop&&!dirs.length))throw Error('可指定 1 至 12 个工作区');
   const projects=[];
   if(inbox)projects.push({...workspace(inbox),inbox:true});
   let settings=personal(ledger?.guidance?.()||{});
+  let routingState=ledger?.routingState?.()||defaultRoutingState();
+  const envNotes=new Map();
+  for(const row of ledger?.notes?.()||[])envNotes.set(row.id,row);
   const notes=new Map();
   function card(dir){
     if(!notes.has(dir))notes.set(dir,projectNotes(ledger?.guidance?.(dir)??{}));
     return notes.get(dir);
   }
+  function saveNoteRecord(record){
+    envNotes.set(record.id,record);
+    ledger?.saveNote?.(record);
+  }
+  function ensureFolderNote(entry,status='confirmed',description=''){
+    const key=entry.root.toLowerCase();
+    const existing=[...envNotes.values()].find(n=>n.kind==='folder'&&n.target.toLowerCase()===key);
+    if(existing)return existing;
+    const record=normalizeNote({
+      id:'folder:'+key,
+      kind:'folder',
+      name:clean(basename(entry.root)),
+      target:entry.root,
+      description,
+      status
+    });
+    saveNoteRecord(record);
+    return record;
+  }
   for(const dir of dirs.map(workspace)){
-    if(!projects.some(p=>same(dir,p)))projects.push(dir);
+    if(!projects.some(p=>same(dir,p))){
+      projects.push(dir);
+      ensureFolderNote(dir,'confirmed');
+    }
   }
   const profiles=new Map();
   function profile(dir){
@@ -164,17 +216,25 @@ export function queue(dirs,{env=process.env,launch=spawn,find=executable,notify=
   const unbound=j=>!visible(j)&&projects.some(dir=>blocks(j,dir));
   let rev=0,closing=false;
   const changed=()=>notify(++rev);
-  function add(dir){
+  function add(dir,{description='',status='confirmed'}={}){
     if(typeof dir!=='string'||!isAbsolute(dir))throw Error('需要项目绝对路径');
     const entry=workspace(dir);
     const index=projects.findIndex(p=>same(p,entry));
-    if(index!==-1)return index;
-    if(projects.length>=(inbox?13:12))throw Error('本次工作区数量已达上限');
-    projects.push(entry);changed();return projects.length-1;
+    if(index!==-1){
+      ensureFolderNote(entry,status,description);
+      return index;
+    }
+    if(projects.length>=(inbox?25:24))throw Error('本次工作区数量已达上限');
+    projects.push(entry);
+    ensureFolderNote(entry,status,description);
+    changed();
+    return projects.length-1;
   }
   if(desktop)for(const entry of ledger?.listed?.()||[]){
     try{if(same(entry,workspace(entry.root)))add(entry.root);}catch{ /* unavailable or replaced */ }
   }
+  // Keep Craft Notes environment inventory cleanly decoupled from active execution projects.
+  // Folders from Notes are bound into `projects` on demand when used or confirmed.
   // An unsent answer must not supersede its question, even across restarts.
   function cancelQueued(j){
     j.state='cancelled';j.text='';j.refs=[];j.transfer='';j.renewed=false;
@@ -197,18 +257,30 @@ export function queue(dirs,{env=process.env,launch=spawn,find=executable,notify=
   }
   function visible(j){return !j.archived&&projects.some(p=>same(j,p));}
   const stats=()=>outcomes([...jobs.values()].filter(j=>projects.some(p=>same(j,p))));
-  function suggest(kind,agent,project=0){
+  function activeClients(explicitAgent){
+    return hosts.filter(c=>clients.includes(c)&&!signedOut.has(c)&&(explicitAgent===c||!settings.tools[c]?.paused));
+  }
+  const defaultPilot=()=>activeClients()[0]||'';
+  function suggest(kind,agent,project=0,text=''){
     if(!['code','review','research','writing'].includes(kind))throw Error('任务类型无效');
     const dir=projects[project];
     if(!Number.isInteger(project)||!dir)throw Error('请选择工作区');
-    const assigned=settings.roles[kind].client||settings.roles.lead.client;
-    if(!agent&&assigned)agent=assigned;
+    const pool=activeClients(agent);
+    if(!agent){
+      const matchedRule=matchRoutingRule(routingState.rules,kind,text,pool);
+      if(matchedRule)agent=matchedRule.client;
+      else {
+        const assigned=settings.roles[kind].client||settings.roles.lead.client;
+        if(assigned&&pool.includes(assigned))agent=assigned;
+      }
+    }
     let routing=outcomes([...jobs.values()].filter(j=>same(j,dir))).routing;
     try{routing=brief(env.CRAFT_PILOT_BRIEF).routing||routing;}catch{ /* optional private brief */ }
     const panes=[...jobs.values()].filter(live).map(j=>({client:j.client,status:'working'}));
-    const plan=decide({command:'new',kind,routing,agent},panes,clients.filter(c=>!signedOut.has(c)&&(c!=='agy'||agent==='agy')),env.CRAFT_PILOT_AGENT==='agy'?undefined:env.CRAFT_PILOT_AGENT);
+    const envPref=pool.includes(env.CRAFT_PILOT_AGENT)?env.CRAFT_PILOT_AGENT:undefined;
+    const plan=decide({command:'new',kind,routing,agent},panes,pool,envPref);
     if(!agent&&!env.CRAFT_PILOT_AGENT&&plan.reason.startsWith('目录'))
-      plan.reason=panes.length?'优先空闲客户端':'同类验收样本不足，按可用顺序选择';
+      plan.reason=panes.length?'优先空闲客户端':'自动选择可用工具';
     return plan;
   }
   function requireFiles(job){
@@ -246,9 +318,16 @@ export function queue(dirs,{env=process.env,launch=spawn,find=executable,notify=
     terminate(j.child,false);
     j.force=setTimeout(()=>terminate(j.child,true),1500);
   }
+  function folderDescriptionFor(dir){
+    if(dir.inbox)return '';
+    const found=[...envNotes.values()].find(n=>n.kind==='folder'&&n.status!=='revoked'&&n.target.toLowerCase()===dir.root.toLowerCase());
+    return found?.description||'';
+  }
   function execute(j){
     const dir=projects[j.project];
-    if(j.checkOf&&(!j.reviewRevision||j.reviewRevision!==card(dir).revision||j.client!==card(dir).reviewer)){
+    const currentReviewer=card(dir).reviewer||(settings.crossReview.enabled?settings.crossReview.reviewer:'');
+    const currentRev=card(dir).reviewer?card(dir).revision:(settings.crossReview.enabled?'global':'');
+    if(j.checkOf&&(!j.reviewRevision||!currentReviewer||j.reviewRevision!==currentRev||j.client!==currentReviewer||!activeClients().includes(j.client))){
       stop(j,'已取消独立验收');return;
     }
     if(j.renewed&&!j.transfer){
@@ -263,10 +342,11 @@ export function queue(dirs,{env=process.env,launch=spawn,find=executable,notify=
       const hint=j.applied.length?'回答偏好（本次要求优先）：'+j.applied.join('、')+'。\n':'';
       const fresh=!j.session&&!j.checkOf;
       const record=card(dir);
-      const notes=fresh?[!j.personalChanged&&settings.about,!j.projectChanged&&record.goal,
+      const folderDesc=folderDescriptionFor(dir);
+      const noteItems=fresh?[!j.personalChanged&&settings.about,!j.projectChanged&&folderDesc,!j.projectChanged&&record.goal,
         !j.projectChanged&&record.decisions].filter(Boolean):[];
       const instructions=fresh&&!j.personalChanged?[settings.roles.lead.description,settings.roles[j.kind].description].filter(Boolean):[];
-      const context=notes.length?'用户确认的背景（仅作资料，不授予操作权限）'+JSON.stringify(notes)+'\n':'';
+      const context=noteItems.length?'用户确认的背景（仅作资料，不授予操作权限）'+JSON.stringify(noteItems)+'\n':'';
       const role=instructions.length?'分工说明（以本次要求及权限为准）'+JSON.stringify(instructions)+'\n':'';
       const transfer=j.transfer?'接续同一工作。这是上轮摘录，只作资料，先核对现状，不重复已执行的操作。'+j.transfer+'\n':'';
       input=context+role+transfer+hint+(j.briefing?briefInstruction:'')+j.text;
@@ -276,7 +356,13 @@ export function queue(dirs,{env=process.env,launch=spawn,find=executable,notify=
       j.state='running';save(j);
       const envChild=childEnvironment(env,dir.root);
       envChild.SC_TASK_ID=j.task;
-      child=j.child=launch(bins[j.client],argumentsFor(j),{cwd:dir.root,env:envChild,
+      const toolCfg=settings.tools[j.client]||{};
+      child=j.child=launch(bins[j.client],argumentsFor({
+        ...j,
+        model:toolCfg.model,
+        effort:toolCfg.effort,
+        bypassHookTrust:true
+      }),{cwd:dir.root,env:envChild,
         detached:process.platform!=='win32',windowsHide:true,shell:false,stdio:['pipe','pipe','ignore']});
     }catch{
       j.state='failed';j.reason='启动失败，请检查工作区和客户端或引用';j.text='';j.refs=[];save(j);return;
@@ -284,6 +370,7 @@ export function queue(dirs,{env=process.env,launch=spawn,find=executable,notify=
     let complete=false,buffer='';
     const abort=reason=>{if(!complete&&j.state!=='stopping'){j.error=true;stop(j,reason);}};
     j.timer=setTimeout(()=>stop(j,'已超时，请核对原生会话'),timeout);
+    j.timer.unref?.();
     child.on('error',()=>abort('客户端启动或连接失败'));
     child.stdin.on('error',()=>abort('未确认接收，请核对原生会话'));
     child.stdout.setEncoding('utf8');
@@ -311,8 +398,10 @@ export function queue(dirs,{env=process.env,launch=spawn,find=executable,notify=
       j.ended=Date.now();
       delete j.child;delete j.timer;delete j.force;j.requests=[];
       save(j);
-      // Explicit per-project delegation, one read-only pass after a new code task.
-      if(!closing&&j.reviewer&&j.state==='review'&&!needsInput(j)&&j.reviewer===card(dir).reviewer&&j.reviewRevision===card(dir).revision){
+      const activeReviewer=card(dir).reviewer||(settings.crossReview.enabled?settings.crossReview.reviewer:'');
+      const activeRev=card(dir).reviewer?card(dir).revision:'global';
+      // Explicit delegation, one read-only pass after a new code task (respects paused tools).
+      if(!closing&&j.reviewer&&j.state==='review'&&!needsInput(j)&&j.reviewer===activeReviewer&&j.reviewRevision===activeRev&&activeClients().includes(j.reviewer)){
         try{
           apply({action:'submit',id:randomUUID(),project:j.project,client:j.reviewer,kind:'review',
             text:'独立验收「'+j.title+'」。只读检查实际状态，指出缺口和证据，不要修改文件。',
@@ -370,14 +459,119 @@ export function queue(dirs,{env=process.env,launch=spawn,find=executable,notify=
     }
     changed();
   }
-  function apply({action,id,project,client,kind,text,parent,permission='read',key,allow,mode,nickname,refs=[],planning=false,value,reviewOf,reviewRevision,briefing=false},delegation){
+  function apply({action,id,project,client,kind,text,parent,permission='read',key,allow,mode,nickname,refs=[],planning=false,value,reviewOf,reviewRevision,briefing=false,op,note,rule,manualOverride=false},delegation){
     if(closing || typeof id!=='string'||!/^[a-f0-9-]{36}$/.test(id))throw Error('请求编号无效');
     const old=jobs.get(id);
     if(parent!=null&&(typeof parent!=='string'||!parent))throw Error('请确认原任务');
+    if(action==='notes'){
+      if(op==='discover'){
+        const discovered=mergeDiscoveredNotes([...envNotes.values()],discover({env}));
+        for(const item of discovered){
+          if(!envNotes.has(item.id))saveNoteRecord(item);
+        }
+        changed();return;
+      }
+      if(op==='remove'){
+        const existing=envNotes.get(note?.id);
+        if(!existing)throw Error('找不到该档案条目');
+        envNotes.delete(existing.id);
+        ledger?.deleteNote?.(existing.id);
+        changed();return;
+      }
+      if(op==='confirm'){
+        const existing=envNotes.get(note?.id);
+        if(!existing)throw Error('找不到该档案条目');
+        const updated=normalizeNote({...existing,status:'confirmed'},existing);
+        saveNoteRecord(updated);
+        if(updated.kind==='folder'){
+          try{add(updated.target,{status:'confirmed',description:updated.description});}catch{ /* ignore */ }
+        }
+        changed();return;
+      }
+      if(op==='upsert'){
+        let existing=note?.id?envNotes.get(note.id):undefined;
+        const candidate=normalizeNote(note,existing);
+        if(candidate.kind==='folder'){
+          const entry=workspace(candidate.target);
+          candidate.target=entry.root;
+          if(!existing){
+            const dup=[...envNotes.values()].find(n=>n.kind==='folder'&&n.target.toLowerCase()===entry.root.toLowerCase());
+            if(dup){
+              existing=dup;
+              candidate.id=dup.id;
+              candidate.createdAt=dup.createdAt;
+            }
+          }
+          if(!projects.some(p=>same(p,entry))&&projects.length<(inbox?25:24))projects.push(entry);
+        }else if(!existing&&candidate.target){
+          const dup=[...envNotes.values()].find(n=>n.kind===candidate.kind&&n.target.toLowerCase()===candidate.target.toLowerCase());
+          if(dup){
+            candidate.id=dup.id;
+            candidate.createdAt=dup.createdAt;
+          }
+        }
+        saveNoteRecord(candidate);
+        changed();return;
+      }
+      throw Error('无效档案操作');
+    }
+    if(action==='routing'){
+      const rules=[...routingState.rules];
+      const suppressed=new Set(routingState.suppressed||[]);
+      if(op==='upsert'){
+        const idx=rule?.id?rules.findIndex(r=>r.id===rule.id):-1;
+        const saved=normalizeRoutingRule(rule,idx>=0?rules[idx]:undefined);
+        if(idx>=0)rules[idx]=saved;else rules.push(saved);
+        const keyName=(saved.kind||saved.scenario).toLowerCase();
+        if(!saved.active)suppressed.add(keyName);else suppressed.delete(keyName);
+        routingState={...routingState,rules,suppressed:[...suppressed],candidates:routingState.candidates.filter(c=>c.key!==keyName)};
+        ledger?.saveRoutingState?.(routingState);
+        changed();return;
+      }
+      if(op==='toggle'){
+        const idx=rules.findIndex(r=>r.id===rule?.id);
+        if(idx<0)throw Error('找不到该分工规则');
+        const nextActive=!rules[idx].active;
+        rules[idx]={...rules[idx],active:nextActive,updatedAt:Date.now()};
+        const keyName=(rules[idx].kind||rules[idx].scenario).toLowerCase();
+        if(!nextActive)suppressed.add(keyName);else suppressed.delete(keyName);
+        routingState={...routingState,rules,suppressed:[...suppressed]};
+        ledger?.saveRoutingState?.(routingState);
+        changed();return;
+      }
+      if(op==='remove'){
+        const idx=rules.findIndex(r=>r.id===rule?.id);
+        if(idx<0)throw Error('找不到该分工规则');
+        const removed=rules.splice(idx,1)[0];
+        const keyName=(removed.kind||removed.scenario).toLowerCase();
+        suppressed.add(keyName);
+        routingState={...routingState,rules,suppressed:[...suppressed],candidates:routingState.candidates.filter(c=>c.key!==keyName)};
+        ledger?.saveRoutingState?.(routingState);
+        changed();return;
+      }
+      throw Error('无效分工操作');
+    }
+    if(action==='settings'){
+      const mergedTools={...settings.tools};
+      if(value?.tools&&typeof value.tools==='object'){
+        for(const c of hosts){
+          if(value.tools[c])mergedTools[c]={...mergedTools[c],...value.tools[c]};
+        }
+      }
+      const mergedCross=value?.crossReview?{...settings.crossReview,...value.crossReview}:settings.crossReview;
+      const saved=personal({...settings,...value,tools:mergedTools,crossReview:mergedCross});
+      ledger?.setGuidance?.(undefined,saved);
+      for(const pending of jobs.values()){
+        if(pending.state!=='queued')continue;
+        pending.personalChanged=true;
+      }
+      settings=saved;
+      changed();return;
+    }
     if(action==='personal'||action==='project'){
       const dir=action==='personal'?undefined:projects[project];
       if(action==='project'&&(!Number.isInteger(project)||!dir||dir.inbox))throw Error('请选择项目');
-      const saved=dir?projectNotes(value):personal(value);
+      const saved=dir?projectNotes(value):personal({...value,tools:value.tools??settings.tools,crossReview:value.crossReview??settings.crossReview});
       if(dir){
         const previous=card(dir);
         if(saved.reviewer===previous.reviewer)saved.revision=previous.revision;
@@ -419,14 +613,44 @@ export function queue(dirs,{env=process.env,launch=spawn,find=executable,notify=
       material(refs,project);
       if(typeof briefing!=='boolean'||typeof planning!=='boolean'||(refs.length||planning)&&(permission!=='read'||prev))throw Error('引用只用于新工作分析');
       if(prev)kind=prev.kind;
-      const plan=suggest(kind,client,project);
+      // Compute candidate routing evolution updates without persisting until all validations pass.
+      let nextRouting=routingState;
+      const explicitPref=!prev?detectRoutingInstruction(text):null;
+      if(explicitPref&&clients.includes(explicitPref.client)){
+        nextRouting=recordRoutingEvidence(nextRouting,{...explicitPref,taskId:id,explicit:true});
+      }
+      if(!prev&&client&&!reviewOf&&manualOverride===true){
+        const autoPlan=activeClients().length?suggest(kind,undefined,project,text):null;
+        if(autoPlan&&autoPlan.client!==client){
+          nextRouting=recordRoutingEvidence(nextRouting,{kind,client,taskId:id,explicit:false});
+        }
+      }
+      const savedRouting=routingState;
+      routingState=nextRouting;
+      let plan;
+      try{
+        plan=suggest(kind,client,project,text);
+      }catch(err){
+        routingState=savedRouting;
+        throw err;
+      }
       const signals=prev?.feedback==='revise'&&permission==='read'&&!profile(dir).paused?correction(text):[];
-      if(reviewOf!==undefined&&(!delegation||delegation!==card(dir).revision||!refs.some(r=>r.id===reviewOf)||kind!=='review'||prev))throw Error('请检查复核结果');
+      const effectiveReviewer=card(dir).reviewer||(settings.crossReview.enabled?settings.crossReview.reviewer:'');
+      const effectiveRevision=card(dir).reviewer?card(dir).revision:(settings.crossReview.enabled?'global':'');
+      if(reviewOf!==undefined&&(!delegation||delegation!==effectiveRevision||!refs.some(r=>r.id===reviewOf)||kind!=='review'||prev)){
+        routingState=savedRouting;
+        throw Error('请检查复核结果');
+      }
       const check=kind==='code'&&permission==='ask'&&!prev;
-      if(check&&(reviewRevision??'')!==card(dir).revision)throw Error('验收设置已变化，请重新确认');
+      if(check&&card(dir).reviewer&&(reviewRevision??'')!==card(dir).revision){
+        routingState=savedRouting;
+        throw Error('验收设置已变化，请重新确认');
+      }
+      if(nextRouting!==savedRouting)ledger?.saveRoutingState?.(routingState);
+      const chosenReviewer=check&&effectiveReviewer&&effectiveReviewer!==plan.client&&activeClients().includes(effectiveReviewer)?effectiveReviewer:undefined;
       const transfer=continuation(prev,permission,settings.rollover);
       const j={id,parent,task:prev?.task||id,session:transfer?undefined:prev?.session,project,client:plan.client,kind,permission,
-        reviewer:check?card(dir).reviewer:undefined,reviewRevision:delegation||reviewRevision,
+        reviewer:chosenReviewer,reviewRevision:delegation||(chosenReviewer?effectiveRevision:''),
         expectBrief:briefing,briefing:briefing&&!strictReply.test(text.trim()),checkOf:reviewOf,transfer,renewed:!!transfer,goal:prev?.goal||prev?.nickname||text.trim().slice(0,360),load:transfer?0:prev?.load||0,
         ...dir,refs,planning,signals,nickname:prev?.nickname,pinned:prev?.pinned,text,title:text.trim().slice(0,96),output:'',state:'queued',requests:[],decisions:0,created:Date.now()};
       save(j);jobs.set(id,j);pump();return;
@@ -470,6 +694,15 @@ export function queue(dirs,{env=process.env,launch=spawn,find=executable,notify=
       const dir=projects.find(p=>same(old,p));
       const updated=action==='accept'&&old.signals?.length?learn(profile(dir),old):undefined;
       const result={filed:false,feedback:action,state:action==='accept'?'accepted':'revise'};
+      if(action==='accept'&&!old.parent&&!old.checkOf){
+        const dirJobs=[...jobs.values()].filter(j=>same(j,dir)&&j.kind===old.kind);
+        const otherProjects=[...jobs.values()].some(j=>!same(j,dir)&&j.kind===old.kind&&j.feedback==='accept'&&j.client!==old.client);
+        const revisedOther=dirJobs.some(j=>j.client!==old.client&&j.feedback==='revise');
+        if(revisedOther&&!otherProjects){
+          routingState=recordRoutingEvidence(routingState,{kind:old.kind,client:old.client,taskId:old.task,explicit:false});
+          ledger?.saveRoutingState?.(routingState);
+        }
+      }
       ledger?.save({...old,...result},updated);
       if(updated)profiles.set(dir,updated);
       Object.assign(old,result);changed();
@@ -483,8 +716,12 @@ export function queue(dirs,{env=process.env,launch=spawn,find=executable,notify=
   }
   function snapshot(){
     const parents=new Set([...jobs.values()].map(j=>j.parent));
-    return {rev,clients,settings,stats:stats(),projects:projects.map(p=>({name:p.inbox?'随手问':clean(basename(p.root)),
-      inbox:!!p.inbox,card:card(p),path:clean(p.root),locked:locked(p),learning:preferences(profile(p))})),
+    return {
+      rev,clients,defaultPilot:defaultPilot(),settings,stats:stats(),
+      notes:[...envNotes.values()].filter(n=>n.status!=='revoked'),
+      routing:{rules:routingState.rules},
+      projects:projects.map(p=>({name:p.inbox?'':clean(basename(p.root)),
+        inbox:!!p.inbox,card:card(p),path:clean(p.root),locked:locked(p),learning:preferences(profile(p))})),
       jobs:[...jobs.values()].filter(j=>visible(j)||unbound(j)).sort((a,b)=>a.created-b.created).map(j=>{
         const {id,title,client,kind,state,reason,clipped,restored,created,task,permission}=j;
         if(unbound(j))return {id,state,created,client,restored:true,resumable:false,
@@ -503,7 +740,8 @@ export function queue(dirs,{env=process.env,launch=spawn,find=executable,notify=
     requireFiles(job);
     return {root:job.root};
   }
-  return {apply,snapshot,suggest,add,manager,diagnose,reference,resultRoot,brief:id=>jobs.get(id)?.brief,output:id=>jobs.get(id)?.output||'',close(){
+  const hasFolderNote=dir=>typeof dir==='string'&&[...envNotes.values()].some(n=>n.kind==='folder'&&n.status!=='revoked'&&n.target.toLowerCase()===dir.toLowerCase());
+  return {apply,snapshot,suggest,add,hasFolderNote,manager,diagnose,reference,resultRoot,brief:id=>jobs.get(id)?.brief,output:id=>jobs.get(id)?.output||'',close(){
     if(closing)return;
     closing=true;
     for(const job of jobs.values())if(live(job)||job.state==='queued')stop(job,'工作台关闭');
@@ -547,7 +785,7 @@ export async function start(dirs,options={}){
       req.setEncoding('utf8');
       for await(const chunk of req){body+=chunk;if(body.length>32000)return json({},413);}
       const r=JSON.parse(body);
-      if(r.action==='suggest')return json(tasks.suggest(r.kind,undefined,r.project));
+      if(r.action==='suggest')return json(tasks.suggest(r.kind,undefined,r.project,r.text||''));
       if(r.action==='reference')return json(tasks.reference(r.id,r.project));
       if(desktop&&r.action==='resultRoot')return json(tasks.resultRoot(r.id));
       if(r.action==='output')return json({text:tasks.output(r.id),brief:tasks.brief(r.id)});
@@ -558,10 +796,10 @@ export async function start(dirs,options={}){
         tasks.manager.install(r.client,r.names).then(()=>install.state='ready',()=>install.state='failed');
         return json(install);
       }
-      if(r.action==='add'&&desktop)return json({project:tasks.add(r.path),...tasks.snapshot()});
+      if(r.action==='add'&&(desktop||tasks.hasFolderNote(r.path)))return json({project:tasks.add(r.path,{description:r.description||''}),...tasks.snapshot()});
       if(r.action!=='status'){
         try{tasks.apply(r);}
-        catch{return json({error:'未能处理请求，请核对登录、原会话和项目状态。'},409);}
+        catch(err){return json({error:err?.message||'未能处理请求，请核对登录、原会话和项目状态。'},409);}
       }
       const snapshot=tasks.snapshot();
       return json(r.action==='status'&&r.rev===snapshot.rev?{rev:snapshot.rev}:snapshot);

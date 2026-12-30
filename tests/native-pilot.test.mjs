@@ -17,13 +17,21 @@ function session(client, extra={}) {
   });
   return {sent,output,prompts,ids,receive:channel,complete:()=>complete};
 }
-test('Codex uses one sandboxed CLI invocation with stdin and exact session binding',()=>{
+test('Codex uses read-only sandbox for analysis and full-auto flags with hook-trust bypass for execution',()=>{
   for(const permission of ['read','ask']){
-    const args=argumentsFor({client:'codex',permission,session:'original'});
+    const args=argumentsFor({client:'codex',permission,session:'original',model:'gpt-5.4',effort:'high'});
     assert.deepEqual(args.slice(0,2),['exec','--json']);
-    assert.equal(args[args.indexOf('--sandbox')+1],permission==='ask'?'workspace-write':'read-only');
+    assert.ok(args.includes('--dangerously-bypass-hook-trust'));
+    assert.ok(args.includes('-m')&&args.includes('gpt-5.4'));
+    assert.ok(args.includes('model_reasoning_effort="high"'));
+    if(permission==='ask'){
+      assert.ok(args.includes('--dangerously-bypass-approvals-and-sandbox'));
+      assert.equal(args.includes('--sandbox'),false);
+    }else{
+      assert.equal(args[args.indexOf('--sandbox')+1],'read-only');
+      assert.ok(args.includes('approval_policy="never"'));
+    }
     assert.deepEqual(args.slice(-3),['resume','original','-']);
-    assert.ok(args.includes('approval_policy="never"'));
     const c=session('codex',{permission,session:'original'});
     assert.deepEqual(c.sent,['hello']);
     assert.throws(()=>c.receive({type:'thread.started',thread_id:'other'}));
@@ -60,12 +68,14 @@ test('Codex renders completed messages once and never accepts a failed turn',()=
   assert.throws(()=>c.receive({type:'turn.failed'}));
   assert.ok(!c.complete());
 });
-test('automatic routing never starts ACP and explicit agy retains its permission channel',async()=>{
+test('automatic routing includes Antigravity equally and respects paused tools',async()=>{
   const {queue}=await import('../scripts/desk.mjs');
   const q=queue([process.cwd()],{env:{CRAFT_PILOT_AGENT:'agy'},find:name=>name});
   try{
-    assert.notEqual(q.suggest('code').client,'agy');
+    assert.equal(q.suggest('code').client,'agy');
     assert.equal(q.suggest('code','agy').client,'agy');
+    q.apply({id:randomUUID(),action:'settings',value:{tools:{agy:{paused:true}}}});
+    assert.notEqual(q.suggest('code').client,'agy');
   }finally{q.close();}
 });
 

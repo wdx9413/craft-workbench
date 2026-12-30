@@ -463,6 +463,7 @@ test('directory aliases share one learning scope and cannot restore cleared samp
 });
 test('automatic submission uses the destination project even after another project recommended another tool',t=>{
   const {dirs,calls,opts}=fixture(t);
+  opts.env.CRAFT_PILOT_EXHAUSTED='agy';
   const q=queue(dirs,opts);t.after(()=>q.close());
   for(const project of [0,1]){
     for(const client of ['codex','claude']){

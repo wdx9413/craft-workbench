@@ -81,7 +81,9 @@ The system sans stack prioritizes native rendering and CJK coverage. Interface t
 
 ## Layout
 
-The shell owns the viewport and uses a 40px title bar, 24px status bar, 232px rail and 280px contextual aside. The title bar contains only rail/navigation controls and File/Edit/View/Help; the browser app host retains actual window controls. Both rail and contextual aside can collapse without changing content semantics. Each scrollable panel owns its overflow; loading and feedback preserve the surrounding geometry.
+The minimalist Pilot desk (`desk/`) uses a calm light canvas, a 60px icon-only top bar (History, Archive with a Book icon, Settings with a Gear icon, and 600ms delayed tooltips with 0ms toolbar glide), and a centered single-input composer with no folder/tool/permission pickers. History, Archive (Craft Notes: folders, devices, system apps), and Settings (strictly two tabs: AI 工具 and 任务分工) share one unified ~840px wide two-column centered modal grammar.
+
+The legacy runtime shell (`web/`) retains its 40px title bar, 24px status bar, 232px rail and 280px contextual aside. Both rail and contextual aside can collapse without changing content semantics. Each scrollable panel owns its overflow; loading and feedback preserve the surrounding geometry.
 
 The Pilot shell keeps secondary pages accessible through navigation and the command palette.
 

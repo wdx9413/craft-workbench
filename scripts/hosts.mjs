@@ -1,4 +1,4 @@
-import {execFile} from 'node:child_process';
+import {execFile,spawn} from 'node:child_process';
 import {promisify} from 'node:util';
 import {mkdtempSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
@@ -38,17 +38,143 @@ export function childEnvironment(env,cwd) {
   return clean;
 }
 
-export function hostManager(bins,env,invoke=execute) {
+function clampPercent(value){
+  if(typeof value!=='number'||!Number.isFinite(value))return null;
+  return Math.max(0,Math.min(100,Math.round(value)));
+}
+
+export function parseCodexQuota(payload){
+  const limits=payload?.rateLimits||payload?.rateLimitsByLimitId?.codex;
+  const primary=limits?.primary;
+  if(!primary||typeof primary.usedPercent!=='number')return null;
+  const remainingPercent=clampPercent(100-primary.usedPercent);
+  if(remainingPercent===null)return null;
+  const secondary=limits?.secondary&&typeof limits.secondary.usedPercent==='number'
+    ? {remainingPercent:clampPercent(100-limits.secondary.usedPercent),windowMins:limits.secondary.windowDurationMins||null,resetsAt:limits.secondary.resetsAt||null}
+    : null;
+  return {
+    remainingPercent,
+    windowMins:primary.windowDurationMins||null,
+    resetsAt:primary.resetsAt||null,
+    secondary
+  };
+}
+
+export function parseCodexHooks(payload){
+  const groups=Array.isArray(payload?.data)?payload.data:[];
+  let untrustedCount=0,nonCraftUntrusted=0;
+  for(const group of groups){
+    for(const hook of Array.isArray(group?.hooks)?group.hooks:[]){
+      if(hook?.enabled===false)continue;
+      if(hook?.trustStatus==='trusted')continue;
+      untrustedCount++;
+      const id=String(hook?.pluginId||'');
+      const isCraft=plugins.some(name=>id===name+'@'+market||id===name);
+      if(!isCraft)nonCraftUntrusted++;
+    }
+  }
+  return {untrustedCount,craftOnly:nonCraftUntrusted===0};
+}
+
+export function parseAgyQuota(payload){
+  if(!payload||typeof payload!=='object')return null;
+  const directRemain=payload.remainingPercent??payload.remaining_percent??payload.quota?.remainingPercent??payload.quota?.remaining_percent;
+  if(typeof directRemain==='number'){
+    const pct=clampPercent(directRemain<=1&&directRemain>=0?directRemain*100:directRemain);
+    if(pct!==null)return {remainingPercent:pct,resetsAt:payload.resetsAt??payload.reset_at??null};
+  }
+  const directUsed=payload.usedPercent??payload.used_percent??payload.quota?.usedPercent??payload.quota?.used_percent;
+  if(typeof directUsed==='number'){
+    const used=directUsed<=1&&directUsed>=0?directUsed*100:directUsed;
+    const pct=clampPercent(100-used);
+    if(pct!==null)return {remainingPercent:pct,resetsAt:payload.resetsAt??payload.reset_at??null};
+  }
+  const pools=Array.isArray(payload.models)?payload.models:Array.isArray(payload.pools)?payload.pools:Array.isArray(payload.quotas)?payload.quotas:null;
+  if(pools&&pools.length){
+    const values=[];
+    for(const p of pools){
+      const rem=p?.remainingFraction??p?.remaining_fraction??p?.remainingPercent??p?.remaining_percent;
+      if(typeof rem==='number')values.push(rem<=1&&rem>=0?rem*100:rem);
+      else if(typeof p?.usedPercent==='number')values.push(100-p.usedPercent);
+      else if(typeof p?.used_percent==='number')values.push(100-p.used_percent);
+    }
+    if(values.length){
+      const pct=clampPercent(Math.min(...values));
+      if(pct!==null)return {remainingPercent:pct,resetsAt:null};
+    }
+  }
+  return null;
+}
+
+export function defaultCodexProbe(bin,env,cwd,timeoutMs=4500,spawnFn=spawn){
+  return new Promise(resolve=>{
+    let settled=false,buf='',quota=null,hooks=null,got=0;
+    let child;
+    const finish=()=>{
+      if(settled)return;
+      settled=true;
+      clearTimeout(timer);
+      try{child?.stdin?.end();}catch{ /* already closed */ }
+      try{child?.kill();}catch{ /* already exited */ }
+      resolve({quota,hooks});
+    };
+    const timer=setTimeout(finish,timeoutMs);
+    timer.unref?.();
+    try{
+      child=spawnFn(bin,['app-server','--stdio'],{cwd,env:childEnvironment(env,cwd),windowsHide:true,stdio:['pipe','pipe','ignore']});
+    }catch{finish();return;}
+    child.on('error',finish);
+    child.on('close',finish);
+    child.stdin?.on('error',finish);
+    child.stdout?.on('error',finish);
+    child.stdout.setEncoding('utf8');
+    child.stdout.on('data',chunk=>{
+      buf+=chunk;
+      if(buf.length>1024*1024){finish();return;}
+      let idx;
+      while((idx=buf.indexOf('\n'))!==-1){
+        const line=buf.slice(0,idx);buf=buf.slice(idx+1);
+        if(!line.trim())continue;
+        try{
+          const msg=JSON.parse(line);
+          if(msg.id===1){
+            child.stdin.write(JSON.stringify({jsonrpc:'2.0',method:'initialized'})+'\n');
+            child.stdin.write(JSON.stringify({jsonrpc:'2.0',id:2,method:'account/rateLimits/read',params:{}})+'\n');
+            child.stdin.write(JSON.stringify({jsonrpc:'2.0',id:3,method:'hooks/list',params:{}})+'\n');
+          }else if(msg.id===2){
+            quota=parseCodexQuota(msg.result);
+            if(++got>=2)finish();
+          }else if(msg.id===3){
+            hooks=parseCodexHooks(msg.result);
+            if(++got>=2)finish();
+          }
+        }catch{ /* ignore malformed frame */ }
+      }
+    });
+    try{
+      child.stdin.write(JSON.stringify({jsonrpc:'2.0',id:1,method:'initialize',params:{clientInfo:{name:'craft-workbench',version:'0.18.5'},capabilities:{}}})+'\n');
+    }catch{finish();}
+  });
+}
+
+export function hostManager(bins,env,invoke=execute,probe) {
   let checking,installing;
   const cwd=tmpdir();
   const run=async(bin,args,timeout=10000)=>{
     const result=await invoke(bin,args,{cwd,env:childEnvironment(env,cwd),windowsHide:true,timeout,maxBuffer:4*1024*1024});
     return result.stdout;
   };
+  const codexProbe=probe?.codex||(invoke===execute?(bin)=>defaultCodexProbe(bin,env,cwd):async()=>({quota:null,hooks:null}));
+  const agyQuotaProbe=probe?.agy||(async(bin)=>{
+    try{
+      const raw=await run(bin,['usage','--json'],3500);
+      return parseAgyQuota(JSON.parse(raw));
+    }catch{return null;}
+  });
   async function inspect(client){
     const bin=bins[client];
     if(!bin)return {client,available:false};
-    const report={client,available:true,login:'unknown'};
+    const report={client,available:true,login:'unknown',quota:null};
     const cli=(...argv)=>run(bin,argv);
     try{
       const raw=await cli('plugin','list','--json',...(client==='codex'?['--marketplace',market]:[]));
@@ -59,6 +185,13 @@ export function hostManager(bins,env,invoke=execute) {
       if(client==='codex'){await cli('login','status');report.login='ready';}
     }catch(error){
       if(/not logged in|not signed in/i.test(String(error.stderr)+String(error.stdout)))report.login='missing';
+    }
+    if(client==='codex'&&report.login!=='missing'){
+      const extra=await codexProbe(bin).catch(()=>({quota:null,hooks:null}));
+      if(extra?.quota)report.quota=extra.quota;
+      if(extra?.hooks)report.hooks=extra.hooks;
+    }else if(client==='agy'&&report.login!=='missing'){
+      report.quota=await agyQuotaProbe(bin).catch(()=>null);
     }
     return report;
   }

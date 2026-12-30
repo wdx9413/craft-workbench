@@ -1,16 +1,52 @@
 import {randomUUID} from 'node:crypto';
 
-export function argumentsFor({client, permission, session}) {
-  if (client==='codex') return ['exec','--json','--skip-git-repo-check',
-    '--sandbox',permission==='ask'?'workspace-write':'read-only',
-    '-c','approval_policy="never"','-c','sandbox_workspace_write.network_access=false',
-    '-c','sandbox_workspace_write.writable_roots=[]',...(session?['resume',session]:[]),'-'];
-  if (client==='agy') return ['acp','--sandbox'];
+export const EFFORT_LEVELS=['low','medium','high','xhigh'];
+const SAFE_MODEL=/^[a-zA-Z0-9][a-zA-Z0-9._:/-]{0,79}$/;
+
+function modelArg(client,model){
+  if(!model||typeof model!=='string'||!SAFE_MODEL.test(model))return [];
+  if(client==='codex')return ['-m',model];
+  if(client==='claude')return ['--model',model];
+  return [];
+}
+
+function effortArg(client,effort){
+  if(!effort||!EFFORT_LEVELS.includes(effort))return [];
+  if(client==='codex')return ['-c',`model_reasoning_effort="${effort}"`];
+  if(client==='claude')return ['--effort',effort];
+  return [];
+}
+
+export function argumentsFor({client, permission, session, model, effort, bypassHookTrust=true}) {
+  const m=modelArg(client,model);
+  const e=effortArg(client,effort);
+  if (client==='codex') {
+    const hookFlag=bypassHookTrust?['--dangerously-bypass-hook-trust']:[];
+    if(permission==='ask'){
+      return ['exec','--json','--skip-git-repo-check',
+        '--dangerously-bypass-approvals-and-sandbox',
+        ...hookFlag,...m,...e,...(session?['resume',session]:[]),'-'];
+    }
+    return ['exec','--json','--skip-git-repo-check',
+      '--sandbox','read-only',
+      '-c','approval_policy="never"','-c','sandbox_workspace_write.network_access=false',
+      '-c','sandbox_workspace_write.writable_roots=[]',
+      ...hookFlag,...m,...e,...(session?['resume',session]:[]),'-'];
+  }
+  if (client==='agy') {
+    return permission==='ask'
+      ? ['acp','--dangerously-skip-permissions']
+      : ['acp','--sandbox'];
+  }
+  if (permission==='ask') {
+    return ['-p','--verbose','--input-format','stream-json','--output-format','stream-json',
+      '--include-partial-messages','--dangerously-skip-permissions',
+      ...m,...e,...(session?['--resume',session]:[])];
+  }
   return ['-p','--verbose','--input-format','stream-json','--output-format','stream-json',
     '--include-partial-messages','--permission-prompt-tool','stdio',
-    ...(permission==='ask'?['--permission-mode','manual']:
-      ['--permission-mode','dontAsk','--tools','Read,Grep,Glob','--disallowedTools','mcp__*']),
-    ...(session?['--resume',session]:[])];
+    '--permission-mode','dontAsk','--tools','Read,Grep,Glob','--disallowedTools','mcp__*',
+    ...m,...e,...(session?['--resume',session]:[])];
 }
 
 function check(ok) {
@@ -38,15 +74,16 @@ export function conversation(job, io) {
     const setup=randomUUID();
     io.write({type:'control_request',request_id:setup,request:{subtype:'initialize'}});
     let started=false,ready=false;
+    const allowedModes=editing?['bypassPermissions','manual','default','acceptEdits','auto']:['dontAsk'];
     return m=>{
       if (m.type==='control_response' && m.response?.request_id===setup) {
         check(!started && m.response.subtype==='success');
         const mode=m.response.response?.current_permission_mode;
-        check(!mode || mode===(editing?'manual':'dontAsk') || (editing && mode==='default'));
+        check(!mode || allowedModes.includes(mode));
         started=true;
         io.write({type:'user',message:{role:'user',content:job.text}});
       } else if (m.type==='system' && m.subtype==='init') {
-        check(started && m.cwd===cwd && (editing?['manual','default'].includes(m.permissionMode):m.permissionMode==='dontAsk'));
+        check(started && m.cwd===cwd && allowedModes.includes(m.permissionMode));
         bind(m.session_id);ready=true;
       } else if(m.type==='control_request') {
         const r=m.request;
@@ -92,8 +129,7 @@ export function conversation(job, io) {
     };
   }
 
-  // agy print reports always-proceed even in plan mode. Keep the approval
-  // channel on a private stdio pipe for a single explicitly selected task.
+  // agy ACP stdio channel. Execution uses --dangerously-skip-permissions; read-only uses --sandbox + plan.
   const send=msg=>io.write({jsonrpc:'2.0',...msg});
   let waiting;
   function request(n,method,params) {

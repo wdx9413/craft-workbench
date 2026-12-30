@@ -1,8 +1,15 @@
 import {DatabaseSync} from 'node:sqlite';
+import {randomUUID} from 'node:crypto';
 import {lstatSync,mkdirSync} from 'node:fs';
 import {join} from 'node:path';
 
-// Keep continuation metadata, explicit names and structured review evidence. A separate database holds
+export const BUILTIN_SCENES={code:'代码开发',writing:'方案与写作',review:'评审与验收',research:'调研与分析'};
+const VALID_CLIENTS=new Set(['','codex','claude','agy']);
+const CONTROL=/[\x00-\x08\x0b-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/gu;
+const clean=s=>s.replace(CONTROL,'');
+
+// Keep continuation metadata, explicit names, Craft Notes environment inventory,
+// routing experience and structured review evidence. A separate database holds
 // an OS-backed lease so a second window cannot replay the first one's queue.
 export function openLedger(root) {
   mkdirSync(root,{recursive:true,mode:0o700});
@@ -18,12 +25,19 @@ export function openLedger(root) {
     const write=db.prepare('INSERT INTO turns VALUES (?,?) ON CONFLICT(id) DO UPDATE SET data=excluded.data');
     db.exec('CREATE TABLE IF NOT EXISTS guidance (scope TEXT PRIMARY KEY, data TEXT NOT NULL)');
     db.exec('CREATE TABLE IF NOT EXISTS preferences (scope TEXT PRIMARY KEY, data TEXT NOT NULL)');
+    db.exec('CREATE TABLE IF NOT EXISTS notes (id TEXT PRIMARY KEY, data TEXT NOT NULL)');
+    db.exec('CREATE TABLE IF NOT EXISTS routing (key TEXT PRIMARY KEY, data TEXT NOT NULL)');
     const scope=({root,device,inode})=>JSON.stringify([root,device,inode]);
     const guideKey=dir=>dir?scope(dir):'personal';
     const getGuide=db.prepare('SELECT data FROM guidance WHERE scope=?');
     const putGuide=db.prepare('INSERT OR REPLACE INTO guidance VALUES (?,?)');
     const readProfile=db.prepare('SELECT data FROM preferences WHERE scope=?');
     const writeProfile=db.prepare('INSERT OR REPLACE INTO preferences VALUES (?,?)');
+    const allNotes=db.prepare('SELECT data FROM notes ORDER BY rowid');
+    const putNote=db.prepare('INSERT OR REPLACE INTO notes VALUES (?,?)');
+    const delNote=db.prepare('DELETE FROM notes WHERE id=?');
+    const getRouting=db.prepare('SELECT data FROM routing WHERE key=?');
+    const putRouting=db.prepare('INSERT OR REPLACE INTO routing VALUES (?,?)');
     const forgetPending=db.prepare(`UPDATE turns SET data=json_remove(data,'$.signals')
       WHERE json_extract(data,'$.root')=? AND json_extract(data,'$.device')=?
         AND json_extract(data,'$.inode')=? AND json_type(data,'$.signals') IS NOT NULL`);
@@ -38,6 +52,11 @@ export function openLedger(root) {
       listed(){return db.prepare("SELECT scope FROM guidance WHERE scope != 'personal'").all().map(({scope})=>{
         const [root,device,inode]=JSON.parse(scope);return {root,device,inode};
       });},
+      notes(){return allNotes.all().map(r=>JSON.parse(r.data));},
+      saveNote(note){putNote.run(note.id,JSON.stringify(note));},
+      deleteNote(id){delNote.run(id);},
+      routingState(){const row=getRouting.get('experience');return row?JSON.parse(row.data):undefined;},
+      saveRoutingState(value){putRouting.run('experience',JSON.stringify(value));},
       profile(dir){
         const row=readProfile.get(scope(dir));
         return row?JSON.parse(row.data):undefined;
@@ -96,6 +115,114 @@ export function outcomes(rows, now=Date.now()) {
     if(!item.revised){first++;score.first++;}
   }
   return {routing,accepted,first,decisions,choices,repeatChoices,blocks,corrections,tasks:tasks.size};
+}
+
+// Experience-based routing state (aligned with craft-experience promotion lifecycle).
+// Rules begin as internal suggestions (`candidates`) and automatically promote to
+// active rules once evidence crosses the threshold (2 distinct tasks/signals) or
+// when explicitly stated by the user. Manual edits/deletions record `suppressed`
+// keys so older signals never overwrite human choices.
+export function defaultRoutingState(){
+  return {rules:[],candidates:[],suppressed:[]};
+}
+
+function resolveBuiltinKind(rawKind,scenario){
+  if(rawKind&&BUILTIN_SCENES[rawKind])return rawKind;
+  if(BUILTIN_SCENES[scenario])return scenario;
+  const matched=Object.entries(BUILTIN_SCENES).find(([,label])=>label===scenario);
+  return matched?matched[0]:'';
+}
+
+export function normalizeRoutingRule(input,existing){
+  if(!input||typeof input!=='object')throw Error('分工规则无效');
+  const scenario=typeof input.scenario==='string'?clean(input.scenario).trim():existing?.scenario||'';
+  if(!scenario||scenario.length>40)throw Error('场景名称需要 1 到 40 字');
+  const client=typeof input.client==='string'?input.client.trim():existing?.client||'';
+  if(!VALID_CLIENTS.has(client))throw Error('不支持的工具');
+  const note=typeof input.note==='string'?clean(input.note).trim().slice(0,160):existing?.note||'';
+  const active=input.active===undefined?(existing?.active??true):Boolean(input.active);
+  // Resolve kind from scenario (both key and Chinese label). Renaming a built-in scene to a custom keyword clears kind.
+  const kind=resolveBuiltinKind(input.scenario===undefined?existing?.kind:input.kind,scenario);
+  return {
+    id:typeof input.id==='string'&&input.id.trim()?input.id.trim().slice(0,80):(existing?.id||randomUUID()),
+    scenario:BUILTIN_SCENES[scenario]||scenario,
+    kind,
+    client,
+    note,
+    active,
+    updatedAt:Date.now()
+  };
+}
+
+const CLIENT_ALIASES={codex:/\bcodex\b/i,claude:/\bclaude\b/i,agy:/\b(?:agy|antigravity)\b/i};
+const NEGATION_OR_QUESTION=/(?:不要|别用|不用|别再|取消|停止|禁用|禁止|避免|为什么|为啥|怎么会|是否|吗[？?]?$|[？?]$)/u;
+export function detectRoutingInstruction(text){
+  if(typeof text!=='string')return null;
+  const trimmed=text.trim();
+  if(!trimmed||trimmed.length>140)return null;
+  if(NEGATION_OR_QUESTION.test(trimmed))return null;
+  if(!/(?:以后|之后|默认|优先|统一|都用|改用|固定用)/.test(trimmed))return null;
+  const matchedClients=Object.entries(CLIENT_ALIASES).filter(([,re])=>re.test(trimmed)).map(([id])=>id);
+  if(matchedClients.length!==1)return null;
+  const client=matchedClients[0];
+  let kind='',scenario='';
+  if(/评审|审查|验收|review/i.test(trimmed)){kind='review';scenario=BUILTIN_SCENES.review;}
+  else if(/写作|写方案|方案|周报|文档|总结|文案/.test(trimmed)){kind='writing';scenario=BUILTIN_SCENES.writing;}
+  else if(/代码|开发|修复|重构|调试|测试|前端|后端/.test(trimmed)){kind='code';scenario=BUILTIN_SCENES.code;}
+  else if(/调研|分析|排查|资料|查一/.test(trimmed)){kind='research';scenario=BUILTIN_SCENES.research;}
+  if(!kind)return null;
+  return {kind,scenario,client};
+}
+
+export function recordRoutingEvidence(state,{kind,scenario,client,taskId,explicit=false}){
+  const next={
+    rules:[...(state?.rules||[])],
+    candidates:[...(state?.candidates||[])],
+    suppressed:[...(state?.suppressed||[])]
+  };
+  if(!client||!VALID_CLIENTS.has(client))return next;
+  const key=(kind||scenario||'').toLowerCase();
+  if(!key)return next;
+  const label=BUILTIN_SCENES[kind]||scenario||kind;
+  const existingIdx=next.rules.findIndex(r=>(r.kind&&r.kind===kind)||r.scenario.toLowerCase()===label.toLowerCase());
+  if(explicit){
+    next.suppressed=next.suppressed.filter(k=>k!==key);
+    const updated=normalizeRoutingRule({
+      ...(existingIdx>=0?next.rules[existingIdx]:{}),
+      kind:BUILTIN_SCENES[kind]?kind:'',
+      scenario:label,
+      client,
+      active:true
+    },existingIdx>=0?next.rules[existingIdx]:undefined);
+    if(existingIdx>=0)next.rules[existingIdx]=updated;
+    else next.rules.push(updated);
+    next.candidates=next.candidates.filter(c=>c.key!==key);
+    return next;
+  }
+  // Never overwrite an active or manually suppressed rule with passive observations.
+  if(next.suppressed.includes(key)||existingIdx>=0)return next;
+  let candidate=next.candidates.find(c=>c.key===key&&c.client===client);
+  if(!candidate){
+    candidate={key,kind:BUILTIN_SCENES[kind]?kind:'',scenario:label,client,tasks:[]};
+    next.candidates.push(candidate);
+  }
+  const ref=taskId||randomUUID();
+  if(!candidate.tasks.includes(ref))candidate.tasks=[...candidate.tasks,ref].slice(-10);
+  if(candidate.tasks.length>=2){
+    next.rules.push(normalizeRoutingRule({kind:candidate.kind,scenario:candidate.scenario,client,active:true}));
+    next.candidates=next.candidates.filter(c=>c.key!==key);
+  }
+  return next;
+}
+
+export function matchRoutingRule(rules,kind,text='',available=[]){
+  if(!Array.isArray(rules)||!rules.length)return null;
+  const input=text.normalize('NFKC').toLowerCase();
+  const active=rules.filter(r=>r.active&&r.client&&(!available.length||available.includes(r.client)));
+  // Specific custom keyword rules beat broad built-in categories.
+  const custom=active.find(r=>!r.kind&&r.scenario.length>=2&&input.includes(r.scenario.normalize('NFKC').toLowerCase()));
+  if(custom)return custom;
+  return active.find(r=>r.kind&&r.kind===kind)||null;
 }
 
 // Learn presentation, never instructions from chat, tool permissions or arbitrary text.
