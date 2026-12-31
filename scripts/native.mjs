@@ -47,7 +47,7 @@ function extraDirArgs(client,permission,extraDirs){
   return out;
 }
 
-export function argumentsFor({client, permission, session, model, effort, bypassHookTrust=true, fastExec=true, images=[], extraDirs=[]}) {
+export function argumentsFor({client, permission, session, model, effort, fastExec=true, unrestrictedExec=fastExec, bypassHookTrust=unrestrictedExec, images=[], extraDirs=[]}) {
   const m=modelArg(client,model);
   const e=effortArg(client,effort);
   const imgs=imageArgs(client,images);
@@ -55,7 +55,7 @@ export function argumentsFor({client, permission, session, model, effort, bypass
   if (client==='codex') {
     const hookFlag=bypassHookTrust?['--dangerously-bypass-hook-trust']:[];
     if(permission==='ask'){
-      if(fastExec){
+      if(unrestrictedExec){
         return ['exec','--json','--skip-git-repo-check',
           '--dangerously-bypass-approvals-and-sandbox',
           ...hookFlag,...m,...e,...imgs,...dirs,...(session?['resume',session]:[]),'-'];
@@ -73,12 +73,12 @@ export function argumentsFor({client, permission, session, model, effort, bypass
       ...hookFlag,...m,...e,...imgs,...(session?['resume',session]:[]),'-'];
   }
   if (client==='agy') {
-    return permission==='ask'&&fastExec
+    return permission==='ask'&&unrestrictedExec
       ? ['acp','--dangerously-skip-permissions',...dirs]
       : ['acp','--sandbox',...dirs];
   }
   if (permission==='ask') {
-    if(fastExec){
+    if(unrestrictedExec){
       return ['-p','--verbose','--input-format','stream-json','--output-format','stream-json',
         '--include-partial-messages','--dangerously-skip-permissions',
         ...m,...e,...dirs,...(session?['--resume',session]:[])];
@@ -144,6 +144,20 @@ function humanToolLabel(name){
   return name?`正在使用 ${String(name).slice(0,28)}…`:'正在执行步骤…';
 }
 
+// Codex input includes cache hits. Claude reports cache reads/writes separately.
+// ACP context occupancy is not per-turn usage. Unknown counters stay unknown.
+export function tokenUsage(client,usage){
+  if(!usage||!['codex','claude'].includes(client))return;
+  const {input_tokens:input,output_tokens:output}=usage;
+  const cached=client==='codex'?usage.cached_input_tokens:usage.cache_read_input_tokens;
+  const write=client==='claude'?usage.cache_creation_input_tokens:0;
+  const valid=n=>Number.isSafeInteger(n)&&n>=0;
+  if(![input,output,cached,write].every(valid))return;
+  const totalIn=client==='codex'?input:input+cached+write;
+  if(cached>totalIn||!valid(totalIn+output))return;
+  return {input:totalIn,cached,output};
+}
+
 // A channel lives for one turn. Never forward a permission request from a different turn.
 export function conversation(job, io) {
   const {client,permission,cwd}=job;
@@ -164,7 +178,8 @@ export function conversation(job, io) {
     const setup=randomUUID();
     io.write({type:'control_request',request_id:setup,request:{subtype:'initialize'}});
     let started=false,ready=false;
-    const allowedModes=editing?['bypassPermissions','manual','default','acceptEdits','auto']:['dontAsk'];
+    const fullAccess=job.unrestrictedExec??job.fastExec??true;
+    const allowedModes=!editing?['dontAsk']:fullAccess?['bypassPermissions']:['manual','default','acceptEdits'];
     return m=>{
       if (m.type==='control_response' && m.response?.request_id===setup) {
         check(!started && m.response.subtype==='success');
@@ -172,6 +187,8 @@ export function conversation(job, io) {
         check(!mode || allowedModes.includes(mode));
         started=true;
         io.write({type:'user',message:{role:'user',content:job.text}});
+      } else if(m.type==='system'&&m.subtype==='api_retry'&&m.attempt>=3&&[502,503,504].includes(m.error_status)){
+        io.unavailable?.(m.error_status);
       } else if (m.type==='system' && m.subtype==='init') {
         check(started && m.cwd===cwd && allowedModes.includes(m.permissionMode));
         bind(m.session_id);ready=true;
@@ -190,7 +207,7 @@ export function conversation(job, io) {
         check(ready && m.session_id===id);delta(m.event.delta.text);
       } else if(m.type==='result') {
         check(ready && m.session_id===id && m.subtype==='success' && !m.is_error);
-        io.usage?.(m.usage?.input_tokens);
+        io.usage?.(m.usage?.input_tokens,tokenUsage(client,m.usage));
         if(!streamed)delta(m.result);
         io.done();
       }
@@ -223,7 +240,7 @@ export function conversation(job, io) {
           }
           break;
         case 'turn.completed':
-          check(started);io.usage?.(m.usage?.input_tokens);io.done();break;
+          check(started);io.usage?.(m.usage?.input_tokens,tokenUsage(client,m.usage));io.done();break;
         case 'turn.failed':
           throw Error('Codex 未完成本轮任务');
       }

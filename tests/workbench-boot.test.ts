@@ -92,11 +92,13 @@ test('the icon rail has no letter mark and the desktop opens Pilot', async () =>
   assert.doesNotMatch(html, /class="rb-text"|id="brand-version"/u);
   assert.doesNotMatch(html, /class="rail-brand"|class="mark"|M11\.4 3\.4a5\.2/u, 'C 字母图标已删除');
   assert.doesNotMatch(app, /brand-version/u);
-  assert.match(shell, /title\("Craft 领航员"\)/u);
+  const pilot = await readFile(resolve('desk/index.html'), 'utf8');
+  assert.match(pilot, /<title>Craft<\/title>/u);
+  assert.match(shell, /WebviewWindowBuilder::new\(app, "main", WebviewUrl::App\("index.html".into\(\)\)\)[^;]*\.title\("Craft"\)/u);
   assert.doesNotMatch(shell, /CRAFT_MODE_ONLY/u);
   for (const flavor of ['tauri.pilot.json']) {
     const config = await readFile(resolve(`desktop/src-tauri/${flavor}`), 'utf8');
-    // ASCII product name keeps WiX bundling working; the window title stays Chinese.
+    // The installer keeps its ASCII product name independently of the window title.
     assert.match(config, /"productName": "Craft [A-Za-z]+"/u);
     assert.doesNotMatch(config, /dev\.craft\.workbench"/u, `${flavor} must own its identifier`);
   }

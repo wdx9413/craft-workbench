@@ -39,6 +39,13 @@ test('Codex uses read-only sandbox for analysis and full-auto flags with hook-tr
     assert.equal(c.complete(),undefined);
   }
 });
+test('turning off unrestricted execution also restores native Hook trust checks',()=>{
+  for(const permission of ['ask','read']){
+    const args=argumentsFor({client:'codex',permission,unrestrictedExec:false});
+    assert.equal(args[args.indexOf('--sandbox')+1],permission==='ask'?'workspace-write':'read-only');
+    assert.ok(!args.some(a=>a.startsWith('--dangerously')));
+  }
+});
 test('Ledger never persists source text, results or executable approvals',t=>{
   const root=mkdtempSync(join(tmpdir(),'ledger-'));t.after(()=>rmSync(root,{recursive:true,force:true}));
   const db=openLedger(root);

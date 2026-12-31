@@ -51,6 +51,7 @@ export function localQuestion(text){
   return '';
 }
 export function category(text){
+  if(operation(text)==='ask'&&/(?:修复|改代码|改一下|修好|重构|跑通测试|fix|refactor|implement)/iu.test(text))return 'code';
   if(/审查|评审|验收|review|代码走查|审阅/i.test(text))return 'review';
   if(/写(?:一份|个)?(?:文档|周报|邮件|方案|总结)|文案|润色|周报|起草|改写|整理成|撰写|汇报材料/i.test(text))return 'writing';
   if(/排查|分析|调研|评估|比较|对比|为什么|解释|怎么|可行性/i.test(text))return 'research';
@@ -69,10 +70,34 @@ export function writeIntent(text){
   return WRITE_ACTION.test(q);
 }
 
+// The composer carries intent, never a persistent permission choice.
+export function operation(text){
+  const q=String(text||'').trim();
+  if(/^(?:请问|如何|怎么|为什么|能否|可不可以|是否|how\b|what\b|why\b|can (?:i|we)\b)/iu.test(q)&&
+     !/(?:然后|并且|接着|直接|请你|顺便)(?:帮我)?(?:改|修|实现|执行|做)/u.test(q))return 'read';
+  if(!q||/(?:只读|(?:不要|别|禁止|不允许|暂不|无需|不许|先别|不需要|先不)(?:直接|自动|再|做任何|进行任何)?(?:改|修|写|删|执行|动)|仅(?:分析|查看|评审|排查|解释|调研)|只(?:分析|看看|检查|评审|排查|解释)|(?:不要|先不|禁止|别)(?:修改|改动|执行|动文件|写入)|read[- ]only|do not (?:edit|modify|execute|delete|remove|write|change)|読み取り専用)/iu.test(q))return 'read';
+  if(writeIntent(q)||/(?:改一版|改好|补齐|修好|跑通|接着做|继续(?:做|执行|推进|修改)?$|按.+(?:做|来|执行)|写入|落盘|建个|新建|加一个|做一个|帮我做|重跑|跑测试|[修変]正して)/iu.test(q))return 'ask';
+  if(/^(?:如何|怎么|为什么|能否|是否|请问|what\b|how\b|why\b)/iu.test(q)||/(?:[?？]$|帮我看|查一下|看下|排查|分析|解释|说明|评审|调研|验收|总结|建议|方案|review|explain|inspect)/iu.test(q))return 'read';
+  return 'ask';
+}
+
+export function consequential(text,priorRisk=false){
+  if(priorRisk&&/^(?:请|帮我)?(?:继续|接着|重试|再来|按.+(?:做|来|继续|执行)|好[的啊]?$|确认|行$|同意|可以$|ok\b|go ahead|continue|proceed|retry|提案に沿って)/iu.test(text.trim()))return true;
+  const q=String(text||'').replace(/(?:不要|无需|先不|暂不|不允许|别|禁止)\s*(?:自动)?(?:发布|上线|部署|推送|外发|提交|删除|合并|合入|上架|回滚|强推)/gu,'');
+  if(/\bgit\s+(?:reset\s+--hard|clean\s+-[a-z]*f)|(?:删掉|删除|清空)(?:整个|全部|所有|这个)?(?:文件夹|目录|仓库)|(?:切到|切换到|在)\s*(?:main|master|主分支).{0,12}合并|发(?:送)?(?:邮件|消息)给/iu.test(q))return true;
+  if(/(?:合入|合并|\bmerge\b).{0,24}(?:主分支|主干|\b(?:main|master|trunk)\b)|(?:部署|发布|回滚|\bdeploy\b|\brollback\b).{0,20}\bprod(?:uction)?\b|(?:发布|上架)(?:这个|该|本次|新)?\s*(?:插件|应用|安装包|软件包|版本)|\b(?:npm|pnpm|yarn)\s+publish\b|\bforce[- ]push\b/iu.test(q))return true;
+  return /(?:(?:生产|线上|正式环境).{0,10}(?:写入|变更|执行|部署|修改|删除|回滚|发布)|(?:部署|回滚|修改|写入|删除|发布).{0,12}(?:生产|线上|正式环境)|上线|发布到|正式发布|推送|合入(?:主|main|master)|强推|批量删除|删库|清空(?:数据库|目录)|转账|付款|公开分享|发送(?:邮件|消息)|外发|git\s+push|deploy\s+(?:to\s+)?prod|drop\s+(?:table|database)|rm\s+-[rf]*r[rf]*\s+)/iu.test(q);
+}
+
+export function missingDiskAccess(snapshot){
+  return snapshot?.platform==='macos'&&snapshot.supported&&
+    snapshot.items.some(item=>item.id==='full_disk_access'&&item.granted===false);
+}
+
 export function needsFolderIntent(text){
   const q=String(text||'').trim();
   if(!q)return false;
-  return writeIntent(q)||FOLDER_CUE.test(q);
+  return !!parseRoutine(q)||writeIntent(q)||FOLDER_CUE.test(q)||consequential(q)||/改一版|重跑|修好|落盘|新建|帮我做一个|跑通|接着做/u.test(q);
 }
 
 const priorities={
@@ -130,7 +155,7 @@ export function related(groups,project,text,exclude,options){
       for(const extra of g.last.extraDirs||[])groupPaths.add(String(extra).toLowerCase());
       for(const mp of matchedPaths){if(groupPaths.has(mp)){projectMatch=true;break;}}
     }
-    if(!projectMatch){
+    if(!matchedPaths){
       if(projectSet)projectMatch=projectSet.has(g.last.project);
       else if(project===null||project===undefined)projectMatch=true;
       else projectMatch=g.last.project===project;
@@ -351,4 +376,60 @@ export function readingMeter(storage,now=Date.now){
       return totals;
     }
   };
+}
+
+// Inventory describes configuration. Only the user can judge a delivered result.
+export const capabilityPlugins=['craft-super-code','craft-context','craft-codebase','craft-datasec','craft-slim','craft-usage'];
+export function inventoryState(host,name){
+  if(!host||host.cached)return 'unknown';
+  if(!host.available)return 'absent';
+  if(host.error||!host.plugins)return 'unknown';
+  if(host.plugins.missing.includes(name))return 'missing';
+  if(host.plugins.disabled.includes(name))return 'disabled';
+  return host.plugins.enabled.includes(name)?'enabled':'unknown';
+}
+
+// Recommendations are data. Only routine choices in the original scope can
+// continue without the user. Native approvals never enter this path.
+export function routineChoice(brief){
+  if(brief?.type!=='choice')return false;
+  const question=brief.headline;
+  const all=[question,brief.suggestion,brief.impact].join(' ');
+  if(consequential(all)||/清库|清除|重置|清空|恢复|不可逆|以及|同时|并且|另[外一]|执行|付款|重写|删|损失|风险|撤销|不可回退|回滚|命令|转发|导出|导入|外传|隐私|访问|账号|密[码钥]|渠道|上线|付费|费用|预算|范围|目标|验收标准|个人信息|隐私|权限|凭据|登录|支付|公开|外部|发给|共享|删除|覆盖|生产|上线|兼容|破坏|丢失|数据库|迁移|合并|发布|提交|合同|依赖升级|安全|敏感|授权|密钥|用户数据|业务规则|改变语义|https?:|[<>]|\b(?:deploy|send|publish|push|password|approve|delete|payment|production)\b/iu.test(all))return false;
+  const detail=/排版|标题|字号|列表|段落|文案|格式|命名|颜色|配色|措辞|缩进|测试顺序|实现细节|输出顺序|formatting|layout|test order|naming/giu;
+  const remainder=question.replace(detail,'');
+  if(remainder===question)return false;
+  // Unknown qualifiers (a second decision, code, destinations) stay visible.
+  return !remainder.replace(/请问|关于|如何|选择|是否|怎么|要用|使用|用|先|采用|确定|文档|报告|输出|结果|代码|局部|的|表格|哪种|哪个|哪一项|什么|怎样|按|来|做|调整|安排|更改|修改|这个|还是|是|或|和|列|行|横向|纵向|左|右|对齐|单测|单元测试|集成测试|日志|行距|空格|呢|吗|好|which|what|[A-B0-9，、？? ]/giu,'');
+}
+
+export function stopOnly(text){
+  return /^(?:请|帮我)?(?:先|立即|马上)?(?:停|停下|停一下|停止|暂停|停止执行|暂停当前|别做|不要做|不要继续|别改|不要改|不要再改|取消执行|stop|pause)(?:当前任务|这个任务|这个|了|吧|一下)?[。！! ]*$/iu.test(text.trim());
+}
+export function steerIntent(text){
+  if(stopOnly(text))return 'interrupt';
+  if(/^(?:请|帮我)?(?:撤回|取消)(?:刚才|上一个|上一条|最后一条|刚发的)(?:那条|的)?(?:追问|要求|指令|消息)?[。！! ]*$/u.test(text))return 'withdraw';
+  if(/^(?:请|注意[，,:： ]*|先)?(?:停一下|停下|停止|暂停|先停|先别做|别做|立即停止|不要继续|不要再|禁止|不要改|别改|改为只读|先只读|优先处理|插队|stop\b|pause\b)/iu.test(text))return 'interrupt';
+  if(/^(?:注意|更正|纠正|补充约束|限制|必须|务必|请保留|保留原|不能|不得|不要|以此为准|改为|correction\b)/iu.test(text))return 'constraint';
+  return 'append';
+}
+
+// Only recognize an explicit schedule at the beginning of a new instruction.
+export function parseRoutine(text){
+  const match=/^(?:请|以后|今后|从现在起|帮我|持续任务[：: ]*)*?(每天|每个工作日|工作日|每周[一二三四五六日天]|每(?:隔)?(?:\d{1,3}|一)?(?:小时|分钟)|每次提交后|代码提交后|新提交时)(?:[早上下午晚 ]*(\d{1,2})(?:[:：点时](\d{1,2})?分?)?)?[，,：: ]*(.+)$/u.exec(text.trim());
+  if(!match)return;
+  const [,label,h,m,goal]=match;
+  if(!/^(?:请|帮我|自动|定时|都|为我|在|对|检查|查看|跑|运行|巡检|扫描|监控|跟踪|关注|汇总|整理|生成|更新|分析|复查|复核|核对|总结|评审|排查|验证|同步|修复|测试|审查|提醒|收集|执行|清点|构建)/u.test(goal)||/[？?]$/.test(goal))return;
+  if(/提交/.test(label))return {mode:'commit',goal};
+  if(/小时|分钟/.test(label)){
+    const minutes=Number(label.match(/\d+/)?.[0]||1)*(label.includes('小时')?60:1);
+    if(minutes<10||h)return {invalid:true};
+    return {mode:'interval',minutes,goal};
+  }
+  let hour=Number(h??9);
+  const minute=Number(m||0);
+  if(hour>23||minute>59)return {invalid:true};
+  if(h&&/下午|晚上/.test(text.slice(0,text.indexOf(goal)))&&hour<12)hour+=12;
+  const days=label.includes('工作日')?[1,2,3,4,5]:label.startsWith('每周')?['日一二三四五六天'.indexOf(label.at(-1))%7]:[0,1,2,3,4,5,6];
+  return {mode:'calendar',days,hour,minute,goal};
 }

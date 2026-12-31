@@ -74,6 +74,7 @@
         <p data-i18n="greet.sub">说出目标，剩下的交给我推进。</p>
       </div>
       <section id="agenda" aria-label="工作动态" hidden></section>
+      <details id="routines" class="routine-list" hidden><summary></summary><div></div></details>
     </div>
     <p id="notice" role="alert"></p>
     <div id="toast" role="status" aria-live="polite" hidden></div>
@@ -121,6 +122,7 @@
           <button type="button" class="icon-btn close-btn" data-close="historyModal" aria-label="关闭" data-i18n-aria="nav.close"><svg><use href="#icon-close"/></svg></button>
         </div>
       </div>
+      <details id="workGoal" class="work-goal" hidden><summary></summary><div></div></details>
       <div id="historyThread" class="modal-scroll history-thread"></div>
       <form id="historyComposer" class="history-composer" hidden>
         <div id="historyHandoffBar" class="handoff-bar" hidden></div>
@@ -144,7 +146,7 @@
       <button type="button" class="nav-tab" data-archive-tab="app"><svg><use href="#icon-app"/></svg><span data-i18n="archive.app">应用</span><span class="badge" id="countApp">0</span></button>
       <button type="button" class="nav-tab" data-archive-tab="device"><svg><use href="#icon-device"/></svg><span data-i18n="archive.device">设备</span><span class="badge" id="countDevice">0</span></button>
       <div class="nav-foot">
-        <button type="button" id="discoverNotes" class="btn-ghost full" data-i18n="archive.discover">重新发现工作区</button>
+        <button type="button" id="discoverNotes" class="btn-ghost full" data-i18n="archive.discover">发现并保存到档案</button>
       </div>
     </aside>
     <section class="modal-body">
@@ -189,6 +191,7 @@
     <aside class="modal-nav">
       <div class="modal-title" id="settingsHeading" data-i18n="settings.title">设置</div>
       <button type="button" class="nav-tab active" data-settings-tab="tools"><svg><use href="#icon-cpu"/></svg><span data-i18n="settings.tools">AI 工具</span></button>
+      <button type="button" class="nav-tab" data-settings-tab="capabilities"><svg><use href="#icon-check"/></svg><span data-i18n="settings.capabilities">能力与验收</span></button>
       <button type="button" class="nav-tab" data-settings-tab="routing"><svg><use href="#icon-split"/></svg><span data-i18n="settings.routing">任务分工</span></button>
       <div class="nav-foot">
         <button type="button" class="nav-tab" data-settings-tab="labs"><svg><use href="#icon-flask"/></svg><span data-i18n="settings.labs">实验室</span></button>
@@ -216,6 +219,15 @@
         <p id="settingsError" class="modal-error" role="alert" hidden></p>
         <div id="hostCards" class="card-stack" data-i18n="settings.detecting">正在检测本机工具…</div>
         <section id="systemPermSection" class="perm-section" hidden></section>
+      </div>
+      <div id="settingsCapabilitiesPane" class="modal-scroll" hidden>
+        <div class="info-banner" data-i18n="cap.scope">你决定目标、关键取舍与授权。助手负责执行和核验。提交、推送、发布、外发和长期记忆分别确认。</div>
+        <div id="capabilityMap"></div>
+        <p class="sub" data-i18n="cap.external"></p>
+        <h3 data-i18n="cap.outcomes"></h3>
+        <p id="executionStats"></p>
+        <p id="acceptanceStats"></p>
+        <p class="sub" data-i18n="cap.feedback"></p>
       </div>
       <div id="settingsRoutingPane" class="modal-scroll" hidden>
         <div id="ruleEditor" class="editor-card rule-composer" hidden>
@@ -258,15 +270,15 @@
           </div>
           <div class="setting-row">
             <div>
-              <strong data-i18n="settings.labAutoEvolve">分工偏好自动演进</strong>
-              <p class="sub" data-i18n="settings.labAutoEvolveSub">根据口头交代与重复改派自动沉淀分配偏好，成熟后无需手动维护规则。</p>
+              <strong data-i18n="settings.labAutoEvolve">学习分工偏好和常用入口</strong>
+              <p class="sub" data-i18n="settings.labAutoEvolveSub">仅在可修改回合学习分工并处理明确的记住请求。重复提及不会保存到档案。</p>
             </div>
             <label class="switch"><input type="checkbox" id="labAutoEvolve"><i></i></label>
           </div>
           <div class="setting-row">
             <div>
-              <strong data-i18n="settings.labFastExec">极速免审批执行模式</strong>
-              <p class="sub" data-i18n="settings.labFastExecSub">三端默认以全放行模式直接连续完成分析与执行（由 Craft Hook 守住边界）；关闭后切回受控沙箱。</p>
+              <strong data-i18n="settings.labFastExec">全权限执行</strong>
+              <p class="sub" data-i18n="settings.labFastExecSub">默认开启。执行可越出项目目录，Codex 会运行未经信任确认的已启用 Hook。只在可信环境使用，系统权限仍需本人开启。</p>
             </div>
             <label class="switch"><input type="checkbox" id="labFastExec"><i></i></label>
           </div>

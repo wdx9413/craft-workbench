@@ -70,6 +70,7 @@ test("Tauri desktop keeps the Workbench sidecar and untrusted embedded pages in 
   assert.match(rust, /scripts\/desktop\.mjs/u);
   assert.match(rust, /path != "\/api\/desk"/u);
   assert.match(sidecar, /'native','ledger','hosts'/u);
+  assert.match(sidecar, /'routines'/u);
   assert.doesNotMatch(sidecar, /require\('craft|runtime-package/);
   assert.match(rust, /fn window_toggle_fullscreen/u);
   assert.match(rust, /window_toggle_maximize, window_toggle_fullscreen/u);

@@ -1,9 +1,9 @@
 import {references} from './links.js';
 import {initLocale,getLocale,setLocale,t,applyI18n} from './i18n.js';
 import {
-  active,attention,needsReply,statusKey,conversations,destination,recallDraft,draftConflict,
-  category,related,localQuestion,homeStatus,matchFolderNotes,
-  needsFolderIntent,writeIntent,isContinuationCue,suggestedReply,readingMeter
+  capabilityPlugins,inventoryState,active,attention,needsReply,statusKey,conversations,destination,recallDraft,draftConflict,
+  category,operation,consequential,missingDiskAccess,related,localQuestion,homeStatus,matchFolderNotes,
+  parseRoutine,steerIntent,stopOnly,needsFolderIntent,writeIntent,isContinuationCue,suggestedReply,readingMeter
 } from './work.js';
 
 const el=id=>document.getElementById(id);
@@ -44,14 +44,13 @@ let groups=[],choice='',summary=false;
 let pendingClarify=null,handoffTarget=null,replyTargetId='',toastTimer=0;
 let attachedImages=[],draftSteps=[],openModelPicker='',openStepPicker=-1;
 let archiveTab='folder',settingsTab='tools';
-let editingNoteId='',editingRuleId='',autoDiscovered=false,lastTraySig='',lastViewedWorkId='';
+let editingNoteId='',editingRuleId='',lastTraySig='',lastViewedWorkId='';
 let systemPerms=null,permBannerDismissed=false;
 const drafts=new Map(),uncertain=new Map(),notifiedStates=new Map();
 const modelCatalogs=new Map(),loadingModels=new Set();
 
 let storage;
 try{storage=window.localStorage;}catch{ /* Session only. */ }
-try{permBannerDismissed=storage?.getItem('craft.permBannerDismissed')==='1';}catch{ /* ignore */ }
 initLocale(storage,typeof navigator!=='undefined'?navigator.language:'zh');
 const meter=readingMeter(storage);
 const modal=()=>!!document.querySelector('dialog[open]');
@@ -283,6 +282,10 @@ const inboxIndex=()=>projects.findIndex(p=>p.inbox);
 const local=()=>!(parent()&&needsReply(parent()))&&!uncertain.has(selected)&&localQuestion(prompt.value);
 const toolOrder=()=>settings?.order?.length?settings.order:DEFAULT_ORDER;
 
+function turnMode(dir,text){
+  if(!dir||dir.inbox||dir.path===homeDir)return 'read';
+  return operation(text);
+}
 function resetDraft(){
   prompt.value='';choice='';anchor=null;pendingClarify=null;handoffTarget=null;replyTargetId='';attachedImages=[];
   resizePrompt();
@@ -415,7 +418,7 @@ function isInboxOrWriteBlocked(job,brief,text=''){
 
 function isOsPermissionBlocked(brief,text=''){
   const hay=[brief?.headline||'',brief?.next||'',text.slice(-500)].join('\n');
-  return /完全磁盘|辅助功能|屏幕录制|系统设置|TCC|Operation not permitted|EPERM/i.test(hay);
+  return /完全磁盘|辅助功能|屏幕录制|系统设置|TCC|Operation not permitted|EPERM|EACCES|permission denied/i.test(hay);
 }
 
 async function openBindFoldersForBlocked(group,brief){
@@ -469,7 +472,7 @@ function buildOutcomeActionButtons(group,job,text,brief,{inModal=false}={}){
     if(isInboxOrWriteBlocked(job,brief,text)){
       bar.append(button(t('unblock.bindExec'),()=>openBindFoldersForBlocked(group,brief),'btn-primary'));
     }
-    if(invoke&&isOsPermissionBlocked(brief,text)){
+    if(missingDiskAccess(systemPerms)&&isOsPermissionBlocked(brief,text)){
       bar.append(button(t('unblock.openSysPerm'),()=>openSystemPermission('full_disk_access',true),'btn-primary'));
     }
     if(!inModal&&job.resumable){
@@ -481,13 +484,12 @@ function buildOutcomeActionButtons(group,job,text,brief,{inModal=false}={}){
     if(job.resumable){
       bar.append(button(t('unblock.followSuggestion'),async()=>{
         if(busy)return;
-        const dir=projects[job.project];
-        const nextPerm=dir&&!dir.inbox?'ask':'read';
+        const nextPerm=job.permission==='ask'?'ask':'read';
         lastViewedWorkId=group.id;
         replyTargetId='';
         renderHandoffBar();
         await dispatchSubmit({
-          text:'按推荐方案继续执行',
+          text:t('mode.suggestion'),preserveDraft:true,
           project:job.project,permission:nextPerm,client:job.client,
           bound:job.id,extraDirs:job.extraDirs||[]
         });
@@ -535,7 +537,7 @@ function buildHomeResultCard(group,{isDecision=false}={}){
   const meta=element('div',null,'home-result-meta');
   const projName=projects[job.project]?.inbox?t('home.inboxReadonly'):projects[job.project]?.name;
   const folderSummary=projName&&!projects[job.project]?.inbox&&(job.extraDirs?.length)?t('home.moreDirs',{name:projName,n:job.extraDirs.length}):projName;
-  const badgeText=isDecision?(labelFor(key)||t('status.needHandle')):({review:t('status.done'),revise:t('status.revise'),failed:t('status.failed')}[job.state]||labelFor(key)||t('status.review'));
+  const badgeText=isDecision?(labelFor(key)||t('status.needHandle')):({review:t('status.review'),revise:t('status.revise'),failed:t('status.failed')}[job.state]||labelFor(key)||t('status.review'));
   meta.append(
     element('i',null,'dot '+key),
     element('strong',badgeText,'home-result-badge'),
@@ -631,18 +633,29 @@ function liveRouteHint(){
 function renderFollowupBanner(){
   const banners=[el('followupBanner'),el('historyFollowupBanner')].filter(Boolean);
   const cur=current()?.last;
-  const fu=cur?.pendingFollowup;
   for(const banner of banners){
     banner.replaceChildren();
-    if(!fu){banner.hidden=true;continue;}
-    banner.hidden=false;
-    banner.append(
-      element('span',t('history.followupQueued',{text:fu.text})),
-      button(t('clarify.cancel'),()=>act({action:'cancelFollowup',id:crypto.randomUUID(),parent:cur.id}))
-    );
+    banner.hidden=!cur?.pendingFollowups?.length;
+    if(banner.hidden)continue;
+    for(const fu of cur.pendingFollowups){
+      const row=element('div');
+      row.append(element('span',fu.text),button(t('clarify.cancel'),()=>act({
+        action:'cancelFollowup',id:crypto.randomUUID(),parent:cur.id,key:fu.id
+      })));
+      banner.append(row);
+    }
+    if(!active(cur))banner.append(button(t('follow.resume'),()=>act({
+      action:'resumeFollowup',id:crypto.randomUUID(),parent:cur.id
+    })));
   }
 }
 
+function followupNotice(text){
+  const intent=steerIntent(text);
+  return t(intent==='interrupt'?'follow.stop':intent==='withdraw'?'follow.withdraw':'follow.saved');
+}
+
+const historyDrafts=new Map();
 function syncHistoryComposer(){
   const form=el('historyComposer');
   const input=el('historyPrompt');
@@ -650,11 +663,20 @@ function syncHistoryComposer(){
   if(!form||!input||!sendBtn)return;
   const group=current();
   const prev=group?.last;
+  const taskId=group?.id||'';
+  if(input.dataset.taskId!==taskId){
+    if(input.dataset.taskId&&input.value)historyDrafts.set(input.dataset.taskId,input.value);
+    input.value=historyDrafts.get(taskId)||'';
+    historyDrafts.delete(taskId);
+    input.dataset.taskId=taskId;
+  }
+  if(handoffTarget&&handoffTarget.fromId!==prev?.id)handoffTarget=null;
   if(!group||!prev){
     form.hidden=true;
     return;
   }
-  const canContinue=active(prev)||prev.resumable||!!handoffTarget;
+  const canContinue=active(prev)||prev.resumable||!!handoffTarget||!!prev.pendingFollowup;
+  renderFollowupBanner();
   form.hidden=!canContinue;
   if(!canContinue)return;
   input.placeholder=handoffTarget
@@ -662,7 +684,6 @@ function syncHistoryComposer(){
     :(active(prev)?t('history.composerRunning'):needsReply(prev)?t('history.composerReply'):t('history.composerPlaceholder'));
   input.readOnly=busy;
   sendBtn.disabled=busy||!online||!input.value.trim();
-  renderFollowupBanner();
   const hb=el('historyHandoffBar');
   if(hb){
     hb.replaceChildren();
@@ -880,7 +901,7 @@ function showRelatedMatches(){
   if(matches.dataset.signature===signature)return;
   matches.dataset.signature=signature;
   matches.replaceChildren();
-  if(busy||choice||uncertain.has(selected)||conflict()||local())return;
+  if(busy||choice||uncertain.has(selected)||conflict()||local()||parseRoutine(prompt.value))return;
   const matchedFolders=matchFolderNotes(notes,projects,prompt.value);
   const matchedPaths=matchedFolders.map(m=>m.path).filter(Boolean);
   const matchedProjectIds=matchedFolders.map(m=>m.projectIndex).filter(i=>Number.isInteger(i)&&i>=0);
@@ -897,12 +918,14 @@ function showRelatedMatches(){
   });
   for(const g of options){
     if(drafts.has(g.id)||uncertain.has(g.id))continue;
+    if(matchedPaths.length&&(!matchedPaths.includes(projectPaths[g.last.project])||
+       g.last.extraDirs?.some(path=>!matchedPaths.includes(path))))continue;
     matches.append(button(t('home.continueExisting',{title:g.title}),async()=>{
       const latest=groups.find(item=>item.id===g.id)?.last;
       if(busy||modal()||drafts.has(g.id)||latest?.id!==g.last.id||!latest.resumable)return;
       const text=prompt.value.trim();
       if(!text){focusHomeReply(g);return;}
-      await autoContinueConversation(g,text);
+      await autoContinueConversation(g,text,matchedPaths);
     }));
   }
 }
@@ -917,6 +940,7 @@ async function ensureWorkspaceForPath(folderPath,description='',{recordNote=true
 }
 
 async function ensureDefaultExecWorkspace(){
+  if(inboxIndex()>=0)return inboxIndex();
   if(homeDir){
     try{return await ensureWorkspaceForPath(homeDir,'',{recordNote:false});}
     catch{ /* fall back to existing non-inbox workspace or inbox */ }
@@ -1093,7 +1117,7 @@ function renderClarify(){
         const q=text;pendingClarify=null;renderClarify();
         const idx=await ensureDefaultExecWorkspace();
         if(idx<0){warn('未找到可用工作目录。');return;}
-        const perm=projects[idx]?.inbox?'read':'ask';
+        const perm='read';
         await dispatchSubmit({text:q,project:idx,permission:perm});
       },'btn-ghost'));
     }
@@ -1110,19 +1134,26 @@ async function proceedWithFolder(text,projectIdx,_folderName,extraDirs=[]){
   if(!dir){warn('未找到目标工作区。');return;}
   if(dir.locked){warn('该文件夹存在未核对的中断任务，请先在历史中核对。');return;}
   pendingClarify=null;renderClarify();
-  // Allow both analysis and execution directly in bound folders; the agent decides internally.
-  await dispatchSubmit({text,project:projectIdx,permission:dir.inbox?'read':'ask',extraDirs});
+  await dispatchSubmit({text,project:projectIdx,permission:turnMode(dir,text),extraDirs});
 }
 
-async function dispatchSubmit({text,project,permission,client,bound,handoffFrom,manualOverride=false,extraDirs=[]}){
+async function dispatchSubmit({text,project,permission,client,bound,handoffFrom,manualOverride=false,extraDirs=[],preserveDraft=false}){
   const dir=projects[project];
+  if(!bound&&!handoffFrom&&parseRoutine(text)){
+    if(attachedImages.length||extraDirs.length||parseRoutine(text).invalid){
+      warn(t('routine.scope'));return false;
+    }
+    const ok=await act({action:'routine',op:'create',project,text,id:crypto.randomUUID()});
+    if(ok){resetDraft();showToast(t('routine.saved'));el('routines').open=true;}
+    return ok;
+  }
   const reviewRevision=permission==='ask'&&!bound&&!handoffFrom&&category(text)==='code'?(dir?.card?.revision||''):'';
-  await act({
+  return act({
     action:'submit',
     id:crypto.randomUUID(),
     client,
     manualOverride,
-    kind:bound?parent()?.kind:category(text),
+    kind:bound?jobs.find(j=>j.id===bound)?.kind||category(text):category(text),
     project,
     permission,
     text,
@@ -1131,10 +1162,10 @@ async function dispatchSubmit({text,project,permission,client,bound,handoffFrom,
     planning:false,
     briefing:true,
     reviewRevision,
-    attachmentIds:attachedImages.map(a=>a.id),
+    attachmentIds:preserveDraft?[]:attachedImages.map(a=>a.id),
     extraDirs,
     refs:[]
-  });
+  },preserveDraft);
 }
 
 async function autoContinueConversation(group,text,extraMatchedPaths=[]){
@@ -1143,7 +1174,10 @@ async function autoContinueConversation(group,text,extraMatchedPaths=[]){
   const dir=projects[latest.project];
   if(!dir||dir.locked)return false;
   if(dir.inbox&&(extraMatchedPaths.length||writeIntent(text)))return false;
-  const nextPerm=dir.inbox?'read':'ask';
+  // An overlap can suggest a related task, but cannot expand an explicit project selection.
+  if(extraMatchedPaths.length&&(!extraMatchedPaths.includes(dir.path)||
+      latest.extraDirs?.some(path=>!extraMatchedPaths.includes(path))))return false;
+  const nextPerm=turnMode(dir,text);
   const primaryLower=(dir.path||'').toLowerCase();
   const mergedExtra=[];
   const seen=new Set(primaryLower?[primaryLower]:[]);
@@ -1160,19 +1194,20 @@ async function autoContinueConversation(group,text,extraMatchedPaths=[]){
     const ok=await act({
       action:'followup',
       id:crypto.randomUUID(),
-      parent:latest.id,
+      parent:latest.id,extraDirs:mergedExtra,
       permission:nextPerm,
       text,
       attachmentIds:attachedImages.map(a=>a.id)
     });
     if(ok){resetDraft();showToast(t('home.autoContinued',{title:shortTitle}));}
-    return ok;
+    // A cancelled or rejected follow-up is handled. Never resubmit it as a new task.
+    return true;
   }
-  await dispatchSubmit({
+  const ok=await dispatchSubmit({
     text,project:latest.project,permission:nextPerm,client:latest.client,
     bound:latest.id,extraDirs:mergedExtra
   });
-  showToast(t('home.autoContinued',{title:shortTitle}));
+  if(ok)showToast(t('home.autoContinued',{title:shortTitle}));
   return true;
 }
 
@@ -1186,37 +1221,50 @@ el('composer').onsubmit=async e=>{
     openHistoryModal();
     return;
   }
+  // Never turn a bare queue control into a new model request.
+  if(stopOnly(text)||steerIntent(text)==='withdraw'){
+    const rows=groups.filter(g=>stopOnly(text)?active(g.last):!!g.last.pendingFollowup);
+    const bound=replyTargetId||selected;
+    const row=bound?rows.find(g=>g.id===bound):rows.length===1?rows[0]:null;
+    if(!row){
+      if(rows.length)openHistoryModal();
+      else warn(t('follow.none'));
+      return;
+    }
+    const job=row.last;
+    const ok=await act({action:'followup',id:crypto.randomUUID(),parent:job.id,text,permission:'read'});
+    if(ok){resetDraft();showToast(followupNotice(text));}
+    return;
+  }
   if(handoffTarget){
     const h=handoffTarget;
     const dir=projects[h.project];
-    handoffTarget=null;renderHandoffBar();
-    await dispatchSubmit({text,project:h.project,permission:dir&&!dir.inbox?'ask':'read',client:h.client,handoffFrom:h.fromId});
+    const source=jobs.find(j=>j.id===h.fromId);
+    if(source)await dispatchSubmit({text,project:h.project,permission:turnMode(dir,text),client:h.client,handoffFrom:h.fromId,extraDirs:source.extraDirs||[]});
     return;
   }
   if(replyTargetId){
     const targetGroup=groups.find(g=>g.id===replyTargetId);
-    replyTargetId='';renderHandoffBar();
-    if(targetGroup&&await autoContinueConversation(targetGroup,text)){
-      return;
-    }
+    if(targetGroup)await autoContinueConversation(targetGroup,text);
+    return;
   }
   const prev=parent();
   if(prev){
     const dir=projects[prev.project];
-    const nextPerm=dir&&!dir.inbox?'ask':'read';
+    const nextPerm=turnMode(dir,text);
     if(active(prev)){
       const ok=await act({
         action:'followup',
         id:crypto.randomUUID(),
-        parent:prev.id,
+        parent:prev.id,extraDirs:prev.extraDirs||[],
         permission:nextPerm,
         text,
         attachmentIds:attachedImages.map(a=>a.id)
       });
-      if(ok){resetDraft();showToast('已记下追问，本轮完成后自动继续');}
+      if(ok){resetDraft();showToast(followupNotice(text));}
       return;
     }
-    await dispatchSubmit({text,project:prev.project,permission:nextPerm,client:prev.client,bound:prev.id});
+    await dispatchSubmit({text,project:prev.project,permission:nextPerm,client:prev.client,bound:prev.id,extraDirs:prev.extraDirs||[]});
     return;
   }
 
@@ -1248,7 +1296,7 @@ el('composer').onsubmit=async e=>{
       projectPaths,
       preferId:lastViewedWorkId
     });
-    if(relatedForMatched.length&&await autoContinueConversation(relatedForMatched[0],text,matchedPaths)){
+    if(!parseRoutine(text)&&relatedForMatched.length&&await autoContinueConversation(relatedForMatched[0],text,matchedPaths)){
       return;
     }
     try{
@@ -1276,7 +1324,7 @@ el('composer').onsubmit=async e=>{
     maxAgeMs:72*3600*1000,
     preferId:lastViewedWorkId
   });
-  if(relatedCandidates.length&&await autoContinueConversation(relatedCandidates[0],text)){
+  if(!parseRoutine(text)&&relatedCandidates.length&&await autoContinueConversation(relatedCandidates[0],text)){
     return;
   }
 
@@ -1286,6 +1334,10 @@ el('composer').onsubmit=async e=>{
 async function submitAsNewWithoutRelated(text){
   // Case 3: Nothing matched, but prompt explicitly mentions folder/repo intent.
   if(needsFolderIntent(text)){
+    const available=projects.map((p,i)=>({p,i})).filter(({p})=>!p.inbox&&!p.locked&&p.path!==homeDir);
+    if(available.length===1&&!notes.some(n=>n.kind==='folder'&&n.role!=='root'&&!n.missing&&n.target!==available[0].p.path)){
+      return proceedWithFolder(text,available[0].i,available[0].p.name);
+    }
     const allFolders=[
       ...notes.filter(n=>n.kind==='folder'&&n.role!=='root'&&!n.missing).map(n=>({name:n.name,path:n.target,description:n.description,repoName:n.repoName||'',source:'archive'})),
       ...projects.filter(p=>!p.inbox&&!notes.some(n=>n.kind==='folder'&&n.target?.toLowerCase()===p.path?.toLowerCase()))
@@ -1301,7 +1353,7 @@ async function submitAsNewWithoutRelated(text){
     renderClarify();
     return;
   }
-  await dispatchSubmit({text,project:idx,permission:projects[idx].inbox?'read':'ask'});
+  await dispatchSubmit({text,project:idx,permission:'read'});
 }
 
 /* ---------- Thread Rendering ---------- */
@@ -1349,7 +1401,7 @@ function renderBrief(node,j,text,brief){
     if(j.clipped)node.append(element('small','内容较长，仅保留前 32,000 字。'));
     return;
   }
-  node.append(element('h2',j.outcome==='unchecked'?'交付文件待核对':brief.headline));
+  node.append(element('h2',j.outcome==='unchecked'?(brief.checks?'交付文件待核对':'交付待核对'):brief.headline));
   if(j.reason&&j.outcome!=='unchecked')node.append(element('p',j.reason));
   for(const [label,body] of [['建议',brief.suggestion],['影响',brief.impact],['下一步',brief.next],['核验',brief.evidence]]){
     if(!body)continue;
@@ -1443,6 +1495,13 @@ function drawThread(reset=false){
     thread.dataset.pinBottom='';
     thread.replaceChildren();
   }
+  const goal=el('workGoal');
+  goal.hidden=!group||!(group.turns.length>1||group.last.constraints?.length);
+  if(!goal.hidden){
+    goal.querySelector('summary').textContent=t('work.goal');
+    const last=group.last;
+    goal.querySelector('div').replaceChildren(...[...new Set([last.goal||group.title,...last.constraints||[]].filter(Boolean))].map(s=>element('p',s)));
+  }
   if(!group){
     if(titleEl)titleEl.textContent=t('history.detailTitle');
     if(subEl)subEl.textContent=groups.length?t('history.detailSubSelect'):t('history.detailSubEmpty');
@@ -1463,7 +1522,8 @@ function drawThread(reset=false){
     let row=rows.get(j.id);
     rows.delete(j.id);
     const last=group.last===j&&!j.superseded;
-    const signature=JSON.stringify([getLocale(),j.state,j.approval?.key,last,j.resumable,j.filed,j.outcome,j.inspection,j.activity?.label,j.activity?.count,j.stepLabel]);
+    const targets=last&&j.canHandoff?availableActiveClients().filter(client=>client!==j.client):[];
+    const signature=JSON.stringify([getLocale(),targets,j.sessionNumber,j.state,j.reason,j.approval?.key,last,j.canEvaluate,j.resumable,j.filed,j.outcome,j.inspection,j.activity?.label,j.activity?.count,j.stepLabel]);
     if(row?.dataset.signature!==signature){
       const next=element('article');
       next.dataset.id=j.id;next.dataset.signature=signature;
@@ -1472,13 +1532,14 @@ function drawThread(reset=false){
       const time=new Date(j.created).toLocaleString(localeTag(),{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'});
       const projName=projects[j.project]?.inbox?'':projects[j.project]?.name;
       const folderSummary=projName&&(j.extraDirs?.length)?t('home.moreDirs',{name:projName,n:j.extraDirs.length}):projName;
-      const metaText=[labelFor(statusKey(j)),names[j.client],folderSummary,time].filter(Boolean).join(' · ');
+      const metaText=[labelFor(statusKey(j)),names[j.client],j.sessionNumber&&t('cap.session',{n:j.sessionNumber}),j.permission&&t('mode.'+j.permission),folderSummary,time].filter(Boolean).join(' · ');
       const metaSpan=element('span',metaText);
       if(j.extraDirs?.length){
         metaSpan.title=[projects[j.project]?.path,...j.extraDirs].filter(Boolean).join('\n');
       }
       meta.append(element('i',null,'dot '+statusKey(j)),metaSpan);
-      if(j.stepLabel)meta.append(element('span',j.stepLabel,'lead-badge'));
+      const autoStep=['inspect','repair','fallback'].includes(j.attempt)?t('cap.'+j.attempt):'';
+      if(j.stepLabel&&!autoStep)meta.append(element('span',j.stepLabel,'lead-badge'));
       if(j.renewed){
         const renewKey=j.rolloverReason?'history.renew.'+j.rolloverReason:'';
         const renewLabel=renewKey&&t(renewKey)!==renewKey?t(renewKey):t('history.renewDefault');
@@ -1486,7 +1547,7 @@ function drawThread(reset=false){
       }
       const send=action=>act({action,id:j.id});
       if(active(j)&&j.state!=='stopping')meta.append(button(t('history.stop'),()=>send('stop')));
-      next.append(element('div',j.title,'question'),meta);
+      next.append(element('div',autoStep||j.title,'question'),meta);
       if(j.activity&&j.activity.count>0){
         const strip=element('div',null,'activity-strip'+(active(j)?' live':''));
         strip.append(element('i',null,'activity-dot'));
@@ -1531,6 +1592,20 @@ function drawThread(reset=false){
         copyBtn.title=t('history.copyLabel');
         copyBtn.append(svgIcon('icon-copy'));
         actions.append(copyBtn);
+      }
+      if(last&&j.canEvaluate){
+        actions.append(
+          button(t('cap.accept'),()=>act({action:'accept',id:j.id}),'btn-soft'),
+          button(t('cap.revise'),async()=>{if(await act({action:'revise',id:j.id}))el('historyPrompt').focus();},'btn-ghost')
+        );
+      }
+      for(const client of targets){
+        actions.append(button(t('handoff.sendTo',{name:names[client]}),()=>{
+          if(busy)return;
+          handoffTarget={client,project:j.project,fromId:j.id};
+          syncHistoryComposer();
+          el('historyPrompt').focus();
+        },'btn-ghost'));
       }
       if(j.state==='unknown'){
         actions.append(button(t('history.reconcile'),async()=>{
@@ -1689,13 +1764,6 @@ async function openArchiveModal(tab='folder',openEditor=false){
   renderArchiveModal();
   if(openEditor)showNoteEditor();
   if(!el('archiveModal').open)el('archiveModal').showModal();
-  if(!autoDiscovered&&(!notes.some(n=>n.kind==='device')||!notes.some(n=>n.kind==='folder'))){
-    const ok=await act({action:'notes',id:crypto.randomUUID(),op:'discover'});
-    if(ok){
-      autoDiscovered=true;
-      if(el('archiveModal').open)renderArchiveModal();
-    }
-  }
 }
 
 function showNoteEditor(item){
@@ -1802,7 +1870,7 @@ function buildCachedHostPreview(){
   return toolOrder().map(client=>({
     client,
     available:clients.includes(client),
-    login:'ready',
+    login:'unknown',
     quota:cachedQuotas[client]||null,
     modelCatalog:modelCatalogs.get(client)||[],
     cached:true
@@ -1864,7 +1932,9 @@ function makeQuotaRefreshBtn(client){
 async function refreshSystemPermissions(){
   if(!invoke)return;
   try{
-    systemPerms=await invoke('check_system_permissions');
+    const next=await invoke('check_system_permissions');
+    if(JSON.stringify(next)===JSON.stringify(systemPerms))return;
+    systemPerms=next;
     renderSystemPermissions();
   }catch{ /* ignore when backend does not expose permission probe */ }
 }
@@ -1884,41 +1954,20 @@ function renderSystemPermissions(){
   const banner=el('permBanner');
   const section=el('systemPermSection');
   if(banner){
-    const missingItems=(systemPerms?.items||[]).filter(i=>i.granted!==true);
-    if(!missingItems.length&&permBannerDismissed){
-      permBannerDismissed=false;
-      try{storage?.removeItem('craft.permBannerDismissed');}catch{ /* ignore */ }
-    }
-    const showBanner=!!(systemPerms?.supported&&missingItems.length>0&&!permBannerDismissed);
-    banner.hidden=!showBanner;
+    banner.hidden=!(settings?.labs.unrestrictedExec&&missingDiskAccess(systemPerms)&&!permBannerDismissed);
     banner.replaceChildren();
-    if(showBanner){
+    if(!banner.hidden){
       const top=element('div',null,'perm-banner-top');
       const copy=element('div',null,'perm-banner-copy');
-      copy.append(
-        element('strong',t('perm.bannerTitle',{n:missingItems.length})),
-        element('span',t('perm.bannerSub'))
-      );
+      copy.append(element('strong',t('perm.bannerTitle')),element('span',t('perm.bannerSub')));
       const actions=element('div',null,'perm-banner-actions');
       actions.append(
+        button(t('perm.open'),()=>openSystemPermission('full_disk_access',true),'btn-primary'),
         button(t('perm.recheck'),()=>refreshSystemPermissions(),'btn-soft'),
-        button(t('perm.dismiss'),()=>{
-          permBannerDismissed=true;
-          try{storage?.setItem('craft.permBannerDismissed','1');}catch{ /* ignore */ }
-          banner.hidden=true;
-        },'btn-ghost')
+        button(t('perm.dismiss'),()=>{permBannerDismissed=true;banner.hidden=true;},'btn-ghost')
       );
       top.append(copy,actions);
       banner.append(top);
-      const list=element('div',null,'perm-banner-list');
-      for(const item of missingItems){
-        const row=element('div',null,'perm-banner-item');
-        const info=element('div',null,'perm-banner-item-info');
-        info.append(element('strong',permName(item)),element('span',permDesc(item)));
-        row.append(info,button(t('perm.open'),()=>openSystemPermission(item.id,item.restartRequired),item.level==='required'?'btn-primary':'btn-soft'));
-        list.append(row);
-      }
-      banner.append(list);
     }
   }
   if(!section)return;
@@ -1985,17 +2034,16 @@ function renderSettingsTabs(){
   const isTools=settingsTab==='tools';
   const isRouting=settingsTab==='routing';
   const isLabs=settingsTab==='labs';
+  const capabilities=settingsTab==='capabilities';
+  el('settingsCapabilitiesPane').hidden=!capabilities;
+  if(capabilities)renderCapabilities(health||[]);
   el('settingsToolsPane').hidden=!isTools;
   el('settingsRoutingPane').hidden=!isRouting;
   el('settingsLabsPane').hidden=!isLabs;
-  el('refreshHosts').hidden=!isTools;
+  el('refreshHosts').hidden=!isTools&&!capabilities;
   el('addRuleBtn').hidden=!isRouting;
-  el('settingsSectionTitle').textContent=isTools?t('settings.tools'):isRouting?t('settings.routing'):t('settings.labs');
-  el('settingsSectionSub').textContent=isTools
-    ?t('settings.toolsSub')
-    :isRouting
-      ?t('settings.routingSub')
-      :t('settings.labsSub');
+  el('settingsSectionTitle').textContent=t('settings.'+settingsTab);
+  el('settingsSectionSub').textContent=t('settings.'+settingsTab+'Sub');
   const cfgHint=el('configPathHint');
   if(cfgHint){
     cfgHint.hidden=!configPath;
@@ -2004,10 +2052,10 @@ function renderSettingsTabs(){
 }
 
 function renderLabsPane(){
-  const labs=settings?.labs||{multiStep:true,autoEvolve:true,fastExec:true};
+  const labs=settings?.labs||{multiStep:true};
   el('labMultiStep').checked=labs.multiStep!==false;
-  el('labAutoEvolve').checked=labs.autoEvolve!==false;
-  el('labFastExec').checked=labs.fastExec!==false;
+  el('labAutoEvolve').checked=labs.learnPreferences===true;
+  el('labFastExec').checked=labs.unrestrictedExec===true;
 }
 
 function showSettingsError(msg){
@@ -2100,7 +2148,48 @@ function resolveActiveModel(client,currentModelId){
   return catalog.find(m=>m.isDefault)||catalog[0]||null;
 }
 
+let recentStats;
+function renderCapabilities(hostsData){
+  const map=el('capabilityMap');
+  const hosts=toolOrder().map(client=>hostsData.find(h=>h.client===client));
+  const header=element('div',null,'cap-row cap-head');
+  header.append(element('strong',t('cap.purpose')));
+  toolOrder().forEach((client,i)=>{
+    const host=hosts[i];
+    const title=element('div',names[client]);
+    title.append(element('small',t(!host||host.cached?'cap.unknown':!host.available?'cap.absent':
+      settings?.tools?.[client]?.paused?'tool.paused':host.login==='missing'?'tool.needLogin':
+      host.login==='ready'?'cap.logged':'cap.unknown')));
+    header.append(title);
+  });
+  map.replaceChildren(header);
+  for(const name of capabilityPlugins){
+    const row=element('div',null,'cap-row');
+    const description=element('div',t('cap.'+name));
+    description.append(element('small',name));
+    row.append(description);
+    for(const host of hosts){
+      const state=inventoryState(host,name);
+      const cell=element('span',t('cap.'+state),'cap-'+state);
+      const version=host?.plugins?.versions?.[name];
+      if(version)cell.title=version;
+      row.append(cell);
+    }
+    map.append(row);
+  }
+  const hooks=hosts.find(h=>h?.client==='codex')?.hooks;
+  map.append(element('p',!hooks?t('cap.hooksUnknown'):hooks.untrustedCount?t('cap.hooks',{n:hooks.untrustedCount}):t('cap.hooksChecked'),'sub'));
+  const runs=recentStats?.execution;
+  el('executionStats').textContent=runs?.runs?[
+    t('cap.runs',runs),
+    runs.finished&&t('cap.tasks',{...runs,s:Math.ceil(runs.taskP90/1000)}),
+    runs.p90!=null&&t('cap.latency',{s:Math.ceil(runs.p90/1000)}),
+    runs.measured?t('cap.usage',Object.fromEntries(Object.entries(runs).map(([key,n])=>[key,n.toLocaleString(localeTag())]))):t('cap.unmeasured')
+  ].filter(Boolean).join(' · '):t('cap.none');
+  el('acceptanceStats').textContent=recentStats?.reviewed?t('cap.stats',recentStats):t('cap.empty');
+}
 function renderHostCards(hostsData,install){
+  if(settingsTab==='capabilities')renderCapabilities(hostsData);
   hydrateCatalogs(hostsData);
   const container=el('hostCards');
   container.replaceChildren();
@@ -2118,8 +2207,8 @@ function renderHostCards(hostsData,install){
 
     const top=element('div',null,'tool-top');
     top.append(element('span',names[client],'tool-name'));
-    const statusText=!available?t('tool.notInstalled'):cfg.paused?t('tool.paused'):login==='missing'?t('tool.needLogin'):inCooldown?t('tool.cooldown'):t('tool.ready');
-    const chipCls=!available||cfg.paused?'':(login==='missing'||inCooldown)?'warn':'ok';
+    const statusText=!available?t('tool.notInstalled'):cfg.paused?t('tool.paused'):login==='missing'?t('tool.needLogin'):inCooldown?t('tool.cooldown'):login==='ready'?t('cap.logged'):t('cap.unknown');
+    const chipCls=!available||cfg.paused?'':(login!=='ready'||inCooldown)?'warn':'ok';
     top.append(element('span',statusText,'status-chip '+chipCls));
     if(available&&!cfg.paused&&defaultPilot===client){
       top.append(element('span',t('tool.leadBadge'),'lead-badge'));
@@ -2378,29 +2467,29 @@ function renderHostCards(hostsData,install){
     // Collapsible Craft plugins status
     const details=element('details',null,'plugin-box');
     const summaryLine=element('summary');
-    const pluginStatus=error?t('tool.pluginsFailed'):plugins?t('tool.pluginsEnabled',{n:plugins.enabled.length}):t('tool.pluginsUnknown');
+    const pluginStatus=error?t('tool.pluginsFailed'):plugins?.enabled?t('tool.pluginsEnabled',{n:plugins.enabled.length}):t('tool.pluginsUnknown');
     summaryLine.append(element('span',pluginStatus));
     const sumRight=element('span',null,'plugin-summary-right');
     if(plugins?.missing?.length)sumRight.append(element('span',t('tool.pluginsMissing',{n:plugins.missing.length}),'status-chip warn'));
-    else if(plugins&&plugins.enabled.length===6)sumRight.append(element('span',t('tool.pluginsComplete'),'status-chip ok'));
+    else if(plugins?.enabled?.length===6)sumRight.append(element('span',t('tool.pluginsComplete'),'status-chip ok'));
     const pChev=svgIcon('icon-chevron');pChev.classList.add('plugin-chevron');
     sumRight.append(pChev);
     summaryLine.append(sumRight);
     details.append(summaryLine);
     if(plugins){
       const grid=element('div',null,'plugin-list');
-      for(const [name,ver] of Object.entries(plugins.versions)){
-        grid.append(element('div',`${name} · ${ver}${plugins.disabled.includes(name)?' ('+t('routing.disabled')+')':''}`,'plugin-item'));
+      for(const [name,ver] of Object.entries(plugins.versions||{})){
+        grid.append(element('div',`${name} · ${ver}${plugins.disabled?.includes(name)?' ('+t('routing.disabled')+')':''}`,'plugin-item'));
       }
-      for(const miss of plugins.missing){
+      for(const miss of plugins.missing||[]){
         grid.append(element('div',`${miss} · ${t('tool.notInstalled')}`,'plugin-item'));
       }
       details.append(grid);
       const foot=element('div',null,'plugin-foot');
-      if(client==='codex'&&hooks?.untrustedCount){
-        foot.append(element('small',`检测到 ${hooks.untrustedCount} 项未持久化信任的 Hook，工作台执行时自动放行。`));
+      if(client==='codex'&&!settings.labs.unrestrictedExec&&hooks?.untrustedCount){
+        foot.append(element('small',t('cap.hooks',{n:hooks.untrustedCount})));
       }else foot.append(element('span'));
-      if(plugins.missing.length&&!installing){
+      if(plugins.missing?.length&&!installing){
         foot.append(button(t('tool.pluginsInstall',{n:plugins.missing.length}),async()=>{
           if(!await confirmAction(`${names[client]}`,plugins.missing.join(', ')))return;
           try{await request({action:'install',client,names:plugins.missing,confirm:true});await diagnose(true);}
@@ -2751,12 +2840,13 @@ async function diagnose(force=false){
     if(install?.state==='busy')setTimeout(()=>diagnose(true),2500);
     updateHealth();
   }catch{
+    health=null;renderCapabilities([]);
     if(el('settingsModal').open)el('hostCards').textContent='检测失败，请点击「重新检测」。';
   }finally{diagnosing=false;el('refreshHosts').disabled=false;}
 }
 
 function updateHealth(){
-  const issue=!online||!clients.length||health?.some(h=>h.available&&(h.error||h.login==='missing'||h.plugins?.missing.length));
+  const issue=!online||!clients.length||health?.some(h=>h.available&&(h.error||h.login!=='ready'||(!settings.labs.unrestrictedExec&&h.hooks?.untrustedCount)));
   el('healthDot').hidden=!issue;
 }
 
@@ -2764,14 +2854,36 @@ function maybeNotify(nextJobs){
   if(!invoke)return;
   const inBackground=document.hidden||!document.hasFocus();
   for(const j of nextJobs){
-    if(j.restored||j.superseded)continue;
+    if(j.restored||j.superseded||j.quiet)continue;
     const key=statusKey(j);
     const prevKey=notifiedStates.get(j.id);
     if(prevKey===key)continue;
     notifiedStates.set(j.id,key);
     if(!prevKey||!inBackground)continue;
     if(attention(j))invoke('notify',{title:'Craft · 需要你决定',body:j.title}).catch(()=>{});
-    else if(j.state==='review')invoke('notify',{title:'Craft · 工作已完成',body:j.title}).catch(()=>{});
+    else if(j.state==='failed'||j.pendingFollowup&&!active(j))invoke('notify',{title:t('work.stalled'),body:j.title}).catch(()=>{});
+  }
+}
+
+function renderRoutines(items){
+  const box=el('routines');
+  box.hidden=!items.length;
+  if(box.hidden)return;
+  box.querySelector('summary').textContent=t('routine.count',{n:items.length});
+  const list=box.querySelector('div');
+  list.replaceChildren();
+  for(const item of items){
+    const row=element('div',null,'routine-row');
+    const desc=element('div',item.text);
+    const status=item.running?t('routine.running'):item.paused?t('routine.paused'):
+      item.next?new Date(item.next).toLocaleString(localeTag()):t('routine.commit');
+    const where=projects.find(p=>p.path===item.root)?.name||item.root;
+    desc.append(element('small',[where,t('mode.'+item.permission),status,item.reason].filter(Boolean).join(' · ')));
+    row.append(desc);
+    const control=op=>button(t('routine.'+op),()=>act({action:'routine',id:crypto.randomUUID(),op,key:item.id}));
+    if(!item.running)row.append(control('run'));
+    row.append(control(item.paused?'resume':'pause'),control('remove'));
+    list.append(row);
   }
 }
 
@@ -2787,12 +2899,19 @@ function render(data){
   jobs=data.jobs;
   groups=conversations(jobs);
   projects=data.projects||[];
+  renderRoutines(data.routines||[]);
+  const labsChanged=settings?.labs.unrestrictedExec!==data.settings.labs.unrestrictedExec;
   settings=data.settings;
+  if(labsChanged){
+    permBannerDismissed=false;
+    renderSystemPermissions();
+  }
   clients=data.clients||[];
   defaultPilot=data.defaultPilot||'';
   if(typeof data.homeDir==='string')homeDir=data.homeDir;
   if(typeof data.configPath==='string')configPath=data.configPath;
   notes=data.notes||[];
+  recentStats=data.stats;
   routingRules=data.routing?.rules||[];
   if(Array.isArray(data.quotaRefreshing)){
     quotaRefreshing=new Set(data.quotaRefreshing);
@@ -2804,7 +2923,7 @@ function render(data){
         const q=data.quotas[h.client];
         if(q&&typeof q.remainingPercent==='number'){
           h.quota=q;
-          if(h.login==='unknown')h.login='ready';
+
         }
       }
     }
@@ -2814,7 +2933,7 @@ function render(data){
       if(Array.isArray(cat)&&cat.length){
         modelCatalogs.set(client,cat);
         const h=health?.find(x=>x.client===client);
-        if(h){h.modelCatalog=cat;if(h.login==='unknown')h.login='ready';}
+        if(h)h.modelCatalog=cat;
       }
     }
   }
@@ -2847,17 +2966,27 @@ function render(data){
   }
 }
 
-async function act(body){
+async function act(body,preserveDraft=false){
   if(busy)return false;
   let backToHome=false;
   busy=true;sync();
   try{
+    if(body.action==='submit'||body.action==='followup'){
+      body.automatic=true;
+      body.allow=settings.labs.unrestrictedExec;
+      const source=jobs.find(j=>j.id===(body.parent||body.handoffFrom));
+      if(body.permission==='ask'&&consequential(body.text,source?.riskOrigin)){
+        const dir=projects[body.project??source?.project];
+        if(!await confirmAction(t('mode.risk'),[jobs.find(j=>j.id===source?.riskOrigin)?.title,body.text,dir?.path,...body.extraDirs||[]].filter(Boolean).join('\n')))return false;
+        body.confirmedRisk=true;
+      }
+    }
     const data=await request(body);
     render(data);warn('');
     backToHome=summary&&(body.action==='submit'||body.action==='reconcile'||
       (body.action==='decide'&&!current()?.last.approval));
     if(body.action==='submit'){
-      drafts.delete(selected);
+      if(!preserveDraft)drafts.delete(selected);
       const createdJob=jobs.find(j=>j.id===body.id);
       if(selected)selected=createdJob?.task||body.id;
       else if(createdJob){
@@ -2868,14 +2997,25 @@ async function act(body){
           :'';
         showToast(`已交给 ${names[createdJob.client]||'AI'} ${where}处理`);
       }
-      resetDraft();
-      showHomeState();drawThread(true);prompt.focus();
+      if(!preserveDraft){resetDraft();showHomeState();prompt.focus();}
+      drawThread(true);
     }
     return true;
   }catch(error){
-    if(error.status===409){warn('未能完成操作，请检查工作状态或设置。');return false;}
+    if(body.action==='settings'&&body.value.labs){
+      showToast(t('settings.saveAccessFailed'));
+      return false;
+    }
+    if(body.action==='routine'){
+      warn(body.op==='create'?t('routine.scope'):t('work.stalled'));
+      return false;
+    }
+    if(error.status===409){warn('未能完成操作，请核对工作目录、权限和任务状态。');return false;}
     if(body.action==='submit'){
-      if(jobs.some(j=>j.id===body.id)){drafts.delete(selected);resetDraft();warn('已确认接收，无需重发。');return true;}
+      if(jobs.some(j=>j.id===body.id)){
+        if(!preserveDraft){drafts.delete(selected);resetDraft();}
+        warn('已确认接收，无需重发。');return true;
+      }
       uncertain.set(selected,body);
     }
     warn('操作未确认，请先在历史中核对。不会自动重发。');
@@ -2997,29 +3137,26 @@ if(el('historyComposer')){
     if(handoffTarget){
       const h=handoffTarget;
       const dir=projects[h.project];
-      handoffTarget=null;
-      hp.value='';
-      syncHistoryComposer();
-      await dispatchSubmit({text,project:h.project,permission:dir&&!dir.inbox?'ask':'read',client:h.client,handoffFrom:h.fromId});
+      const ok=await dispatchSubmit({text,project:h.project,preserveDraft:true,permission:turnMode(dir,text),client:h.client,handoffFrom:h.fromId,extraDirs:prev.extraDirs||[]});
+      if(ok){handoffTarget=null;hp.value='';syncHistoryComposer();}
       return;
     }
     const dir=projects[prev.project];
-    const nextPerm=dir&&!dir.inbox?'ask':'read';
+    const nextPerm=turnMode(dir,text);
     if(active(prev)){
       const ok=await act({
         action:'followup',
         id:crypto.randomUUID(),
-        parent:prev.id,
+        parent:prev.id,extraDirs:prev.extraDirs||[],
         permission:nextPerm,
         text,
         attachmentIds:[]
       });
-      if(ok){hp.value='';syncHistoryComposer();showToast('已记下追问，本轮完成后自动继续');}
+      if(ok){hp.value='';syncHistoryComposer();showToast(followupNotice(text));}
       return;
     }
-    hp.value='';
-    syncHistoryComposer();
-    await dispatchSubmit({text,project:prev.project,permission:nextPerm,client:prev.client,bound:prev.id,extraDirs:prev.extraDirs||[]});
+    const ok=await dispatchSubmit({text,project:prev.project,preserveDraft:true,permission:nextPerm,client:prev.client,bound:prev.id,extraDirs:prev.extraDirs||[]});
+    if(ok){hp.value='';syncHistoryComposer();}
   };
 }
 if(el('archiveSearch'))el('archiveSearch').oninput=renderArchiveModal;
@@ -3054,6 +3191,7 @@ el('saveNoteBtn').onclick=async()=>{
   else el('noteError').textContent='保存失败，请检查路径/网址格式（worktree 与含凭据文本会被自动跳过）。';
 };
 el('discoverNotes').onclick=async()=>{
+  if(!await confirmAction(t('archive.discover'),t('archive.importDetail')))return;
   await act({action:'notes',id:crypto.randomUUID(),op:'discover'});
   renderArchiveModal();
 };
@@ -3235,13 +3373,20 @@ el('saveRuleBtn').onclick=async()=>{
 async function saveLabs(){
   await act({action:'settings',id:crypto.randomUUID(),value:{labs:{
     multiStep:el('labMultiStep').checked,
-    autoEvolve:el('labAutoEvolve').checked,
-    fastExec:el('labFastExec').checked
+    learnPreferences:el('labAutoEvolve').checked,
+    unrestrictedExec:el('labFastExec').checked
   }}});
 }
 el('labMultiStep').onchange=saveLabs;
 el('labAutoEvolve').onchange=saveLabs;
-el('labFastExec').onchange=saveLabs;
+el('labFastExec').onchange=async()=>{
+  if(el('labFastExec').checked&&!await confirmAction(t('settings.labFastExec'),t('settings.labFastExecSub'))){
+    renderLabsPane();return;
+  }
+  await saveLabs();
+  renderLabsPane();
+  await refreshSystemPermissions();
+};
 
 el('dismissWork').onclick=()=>el('workOptions').close();
 el('manage').onclick=()=>{
@@ -3342,11 +3487,7 @@ async function boot(){
   el('shortcut').textContent=t('composer.shortcut',{mod});
   resizePrompt();
   await poll();
-  // Silently pre-warm host status, quotas (Codex & Antigravity), system permissions, and initial Craft Notes discovery in background!
   diagnose(false);
   refreshSystemPermissions();
-  if(!notes.length){
-    act({action:'notes',id:crypto.randomUUID(),op:'discover'}).then(ok=>{if(ok)autoDiscovered=true;});
-  }
 }
 boot().catch(()=>warn('无法连接本机工作台，请重启应用。'));

@@ -1,4 +1,4 @@
-import test from 'node:test';
+import test,{after} from 'node:test';
 import assert from 'node:assert/strict';
 import {mkdtempSync,mkdirSync,rmSync,realpathSync,writeFileSync,readFileSync} from 'node:fs';
 import {join} from 'node:path';
@@ -25,12 +25,18 @@ import {
 } from '../scripts/ledger.mjs';
 import {decide} from '../scripts/pilot.mjs';
 import {queue,start,COOLDOWN_MS,STALE_SESSION_MS,ROLLOVER_COMPACTIONS,ROLLOVER_CONTEXT_PCT,staleSessionRotation} from '../scripts/desk.mjs';
-import {matchFolderNotes,needsFolderIntent,writeIntent,related,conversations} from '../desk/work.js';
+import {matchFolderNotes,missingDiskAccess,needsFolderIntent,writeIntent,related,conversations} from '../desk/work.js';
 import {LOCALES,DICT,initLocale,getLocale,setLocale,t} from '../desk/i18n.js';
 
+// Run directory removal after all per-test cleanup hooks. Windows keeps
+// SQLite files locked until their owning queue and server have closed.
+const fixtureRoots=new Set();
+after(()=>{
+  for(const root of fixtureRoots)rmSync(root,{recursive:true,force:true,maxRetries:5,retryDelay:100});
+});
 function makeDir(t,name='wb-v2-'){
   const root=realpathSync(mkdtempSync(join(tmpdir(),name)));
-  t.after(()=>rmSync(root,{recursive:true,force:true}));
+  fixtureRoots.add(root);
   return root;
 }
 
@@ -51,8 +57,9 @@ function mockRunner(){
           child.receive({type:'item.completed',item:{type:'agent_message',id:'m1',text}});
           child.receive({type:'turn.completed'});
         }else if(bin==='claude'){
-          child.receive({type:'control_response',response:{request_id:child.lines[0].request_id,subtype:'success',response:{current_permission_mode:'bypassPermissions'}}});
-          child.receive({type:'system',subtype:'init',session_id:'s1',cwd:options.cwd,permissionMode:'bypassPermissions'});
+          const permissionMode=args.includes('--dangerously-skip-permissions')?'bypassPermissions':args[args.indexOf('--permission-mode')+1];
+          child.receive({type:'control_response',response:{request_id:child.lines[0].request_id,subtype:'success',response:{current_permission_mode:permissionMode}}});
+          child.receive({type:'system',subtype:'init',session_id:'s1',cwd:options.cwd,permissionMode});
           child.receive({type:'result',subtype:'success',result:text,session_id:'s1'});
         }else if(bin==='agy'){
           child.receive({id:1,result:{}});
@@ -310,7 +317,8 @@ test('priority order (codex -> agy -> claude), manual reorder, 24h cooldown fail
   assert.equal(detectRoutingInstruction('以后不要用 Codex 写代码'),null);
   assert.deepEqual(detectRoutingInstruction('以后写方案优先用 Claude'),{kind:'writing',scenario:'方案与写作',client:'claude'});
 
-  q.apply({id:randomUUID(),action:'submit',project:0,kind:'writing',text:'以后写方案优先用 Claude'});
+  q.apply({id:randomUUID(),action:'settings',value:{labs:{learnPreferences:true}}});
+  q.apply({id:randomUUID(),action:'submit',project:0,permission:'ask',kind:'writing',text:'以后写方案优先用 Claude'});
   calls.at(-1).child.finish('好的');
   assert.equal(q.suggest('writing',undefined,0,'写一个方案').client,'claude');
   const ruleId=q.snapshot().routing.rules[0].id;
@@ -348,7 +356,7 @@ test('minimalist UI contract: greeting + starters, single-list history, 3-tab wo
   assert.deepEqual(archiveTabs,['folder','web','app','device']);
   // Settings tabs: tools, routing, and bottom labs.
   const settingsTabs=[...html.matchAll(/data-settings-tab="([^"]+)"/g)].map(m=>m[1]);
-  assert.deepEqual(settingsTabs,['tools','routing','labs']);
+  assert.deepEqual(settingsTabs,['tools','capabilities','routing','labs']);
 });
 
 test('multi-step pipeline handoff, manual tool handoff, labs toggles, image attachments and live activity stream',t=>{
@@ -735,7 +743,7 @@ test('readable workbench.json config persists, hot-reloads edits, stale coding s
   q.apply({id:randomUUID(),action:'settings',value:{order:['claude','codex','agy'],labs:{fastExec:false}}});
   const savedDoc=JSON.parse(readFileSync(cfgFile,'utf8'));
   assert.deepEqual(savedDoc.order,['claude','codex','agy']);
-  assert.equal(savedDoc.labs.fastExec,false);
+  assert.equal(savedDoc.labs.unrestrictedExec,false);
 
   // Hot reload external edit to workbench.json.
   savedDoc.order=['agy','codex','claude'];
@@ -743,7 +751,7 @@ test('readable workbench.json config persists, hot-reloads edits, stale coding s
   writeFileSync(cfgFile,JSON.stringify(savedDoc,null,2)+'\n');
   await new Promise(r=>setTimeout(r,350));
   assert.deepEqual(q.snapshot().settings.order,['agy','codex','claude']);
-  assert.equal(q.snapshot().settings.labs.fastExec,true);
+  assert.equal(q.snapshot().settings.labs.unrestrictedExec,false);
 
   // 2. Stale coding session rotation (24h expired write OR Git HEAD moved).
   const now=Date.now();
@@ -801,7 +809,7 @@ test('Craft Notes curated AI-native app discovery, conversational auto-extractio
   const appNames=discovered.filter(n=>n.kind==='app').map(n=>n.name);
   assert.deepEqual(appNames.sort(),['Obsidian','SmartWork / D-Chat (dws)']);
 
-  // 2. Conversational extraction: explicit "记住" promotes immediately, implicit promotes on 2nd task, secrets skipped.
+  // 2. Conversational extraction: explicit "记住" promotes immediately, implicit stays unsaved, secrets skipped.
   assert.equal(extractNoteSignals('记住我的 api_key=sk-1234567890abcdef123456').length,0);
   const sigs=extractNoteSignals('记住常用网页 https://eval.example.com/dashboard 和 Obsidian');
   assert.ok(sigs.some(s=>s.kind==='web'&&s.target==='https://eval.example.com/dashboard'&&s.explicit));
@@ -818,21 +826,26 @@ test('Craft Notes curated AI-native app discovery, conversational auto-extractio
   assert.equal(q.snapshot().quotas.agy.remainingPercent,42);
   assert.equal(q.snapshot().modelCatalogs.agy[0].id,'gemini-4-neon');
 
-  // Explicit remember promotes web & app immediately; implicit promotes after 2 distinct tasks; reply generates in-memory 1-line summary without leaking into status polling.
+  // Explicit remember promotes web & app immediately; implicit stays unsaved; reply generates in-memory 1-line summary without leaking into status polling.
+  q.apply({id:randomUUID(),action:'settings',value:{labs:{learnPreferences:true}}});
   const sumId=randomUUID();
-  q.apply({id:sumId,action:'submit',project:0,kind:'research',briefing:true,text:'记住这个平台 https://eval.example.com/home'});
+  q.apply({id:sumId,action:'submit',permission:'ask',project:0,kind:'research',briefing:true,text:'记住这个平台 https://eval.example.com/home'});
   calls.at(-1).child.finish('已经查看平台首页并梳理完核心指标\n\n【结果】平台指标正常\n【核验】已核对接口');
   assert.ok(q.snapshot().notes.some(n=>n.kind==='web'&&n.target==='https://eval.example.com/home'));
   assert.equal(q.summaries()[sumId],'平台指标正常');
   assert.equal(JSON.stringify(q.snapshot()).includes('平台指标正常'),false);
 
-  // Implicit mention of Figma across 2 distinct tasks auto-promotes to notes.
-  q.apply({id:randomUUID(),action:'submit',project:0,kind:'research',text:'看看 Figma 里的设计稿'});
+  q.apply({id:randomUUID(),action:'submit',project:0,kind:'research',permission:'ask',text:'记住这个网页 https://example.com ，不要记 Figma'});
+  calls.at(-1).child.finish();
+  assert.ok(!q.snapshot().notes.some(n=>n.target==='https://example.com'||n.name==='Figma'));
+
+  // Implicit mention of Figma across two edits never authorizes a profile entry.
+  q.apply({id:randomUUID(),action:'submit',project:0,kind:'research',permission:'ask',text:'看看 Figma 里的设计稿'});
   calls.at(-1).child.finish('第一轮查看完成');
   assert.equal(q.snapshot().notes.some(n=>n.kind==='app'&&n.name==='Figma'),false);
-  q.apply({id:randomUUID(),action:'submit',project:0,kind:'research',text:'对照 Figma 再核对一下按钮间距'});
+  q.apply({id:randomUUID(),action:'submit',project:0,kind:'research',permission:'ask',text:'对照 Figma 再核对一下按钮间距'});
   calls.at(-1).child.finish('间距核对完毕');
-  assert.ok(q.snapshot().notes.some(n=>n.kind==='app'&&n.name==='Figma'));
+  assert.ok(!q.snapshot().notes.some(n=>n.kind==='app'&&n.name==='Figma'));
 });
 
 test('quotaWindowExpired detects past reset timestamps and refreshQuota pushes live background updates',async()=>{
@@ -1088,7 +1101,7 @@ test('multi-folder submit passes --add-dir cleanly per client and injects multi-
   assert.deepEqual(call.args.filter((v,i)=>call.args[i-1]==='--add-dir'),[dirB,dirC]);
   // Claude stream-json sends prompt immediately after initialize control_response.
   call.child.receive({type:'control_response',response:{request_id:call.child.lines[0].request_id,subtype:'success'}});
-  const sent=JSON.stringify(call.child.lines);
+  const sent=call.child.lines.find(message=>message.type==='user').message.content;
   assert.match(sent,/本次关联的多个工作目录/);
   assert.match(sent,/只读分析/);
   assert.ok(sent.includes(dirB));
@@ -1104,7 +1117,7 @@ test('multi-folder submit passes --add-dir cleanly per client and injects multi-
   });
   const callW=calls.at(-1);
   assert.deepEqual(callW.args.filter((v,i)=>callW.args[i-1]==='--add-dir'),[dirB]);
-  assert.match(callW.child.lines.join(''),/均已授权本次工作/);
+  assert.match(callW.child.lines.join(''),/目录说明不授予额外权限/);
   callW.child.finish('修改完成');
 
   assert.throws(()=>q.apply({
@@ -1182,7 +1195,7 @@ test('desk UI removes analyze-vs-execute confirmation gates, uses split-pane his
   assert.match(js,/copy-icon-btn/);
   assert.match(js,/history-archive-btn/);
   assert.match(css,/\.unblock-panel\{/);
-  assert.match(css,/\.perm-banner-list\{/);
+  assert.match(css,/\.perm-banner-actions\{flex-wrap:wrap/);
   assert.equal(needsFolderIntent('把相关的 ainative 的流程都进化优化下吧'),true);
   assert.equal(writeIntent('把相关的 ainative 的流程都进化优化下吧'),true);
   assert.match(css,/\.search-box\.history-search\{[^}]*flex:0 0 auto/);
@@ -1440,24 +1453,30 @@ test('trilingual i18n (zh/en/ja) has full key parity, interpolation, storage per
 
   assert.equal(initLocale(mockStorage,'ja-JP'),'ja');
   assert.equal(t('settings.title'),'設定');
-  assert.equal(t('perm.bannerTitle',{n:3}),'最初に以下の 3 件のシステム権限を有効にしてください');
+  assert.equal(t('perm.bannerTitle'),'フルディスクアクセスが無効です');
 
   assert.equal(setLocale('en',mockStorage),'en');
   assert.equal(getLocale(),'en');
   assert.equal(store.get('craft.locale'),'en');
   assert.equal(t('settings.title'),'Settings');
-  assert.equal(t('perm.bannerTitle',{n:2}),'Enable 2 macOS system permissions up front');
+  assert.equal(t('perm.bannerTitle'),'Full Disk Access is off');
 
   assert.equal(initLocale(mockStorage,'zh-CN'),'en');
   assert.equal(setLocale('zh',mockStorage),'zh');
   assert.equal(t('settings.title'),'设置');
 
-  // Verify desk.js checks all ungranted permissions (`granted !== true`), does not filter out optional permissions,
-  // and persists explicit banner dismissal in localStorage.
+  assert.equal(t('perm.bannerTitle'),'需要开启完全磁盘访问权限');
+  const ids=['full_disk_access','notifications','accessibility','screen_recording'];
+  for(let mask=0;mask<16;mask++){
+    const items=ids.map((id,i)=>({id,granted:Boolean(mask&(1<<i))}));
+    assert.equal(missingDiskAccess({platform:'macos',supported:true,items}),!items[0].granted);
+    for(const item of items)assert.ok(DICT.zh['perm.'+item.id+'.name']);
+  }
+  assert.equal(t('cap.session',{n:2}),'会话 2');
   const js=readFileSync(new URL('../desk/desk.js',import.meta.url),'utf8');
-  assert.match(js,/filter\(i=>i\.granted!==true\)/);
-  assert.doesNotMatch(js,/missingCore/);
-  assert.match(js,/craft\.permBannerDismissed/);
+  assert.match(js,/unrestrictedExec&&missingDiskAccess\(systemPerms\)&&!permBannerDismissed/);
+  assert.match(js,/for\(const item of systemPerms.items\)/);
+  assert.doesNotMatch(js,/craft\.permBannerDismissed/);
   const html=readFileSync(new URL('../desk/index.html',import.meta.url),'utf8');
   assert.match(html,/data-lang="zh"/);
   assert.match(html,/data-lang="en"/);
@@ -1469,6 +1488,12 @@ test('Windows multi-drive workspace discovery, forward-slash path parsing, and c
   const q1=extractFolderQueries('看看 D:/work/my-service 和 E:\\repos\\billing-app 的区别');
   assert.ok(q1.some(q=>q.kind==='path'&&q.value==='D:/work/my-service'));
   assert.ok(q1.some(q=>q.kind==='path'&&q.value==='E:\\repos\\billing-app'));
+  assert.deepEqual(q1.filter(q=>q.kind==='repo'),[]);
+  assert.deepEqual(extractFolderQueries('查看 https://example.com/home/my-svc 和 C:\\test-root\\solo-app 及 other-repo')
+    .filter(q=>q.strict).map(q=>q.value),['C:\\test-root\\solo-app','other-repo']);
+
+  assert.deepEqual(extractFolderQueries('C:\\repo，D:\\app 和 "C:\\Users\\Jane Doe\\my-project"')
+    .map(q=>q.value),['C:\\repo','D:\\app','C:\\Users\\Jane Doe\\my-project']);
 
   // 2. windowsDevRoots only activates on win32 and returns existing common dev directories across drives.
   assert.deepEqual(windowsDevRoots({platform:'darwin',exists:()=>true}),[]);
@@ -1498,4 +1523,941 @@ test('Windows multi-drive workspace discovery, forward-slash path parsing, and c
   assert.match(pkg,/"build:tauri"\s*:\s*"tauri build"/);
   assert.match(wf,/run build:tauri -- --bundles/);
   assert.match(wf,/run build:tauri -- --target aarch64-apple-darwin --bundles dmg/);
+});
+
+test('turn boundaries survive old lab defaults, follow-ups and a narrower scope',t=>{
+  const root=makeDir(t);
+  const second=makeDir(t);
+  const {launch,calls}=mockRunner();
+  const q=queue([root],{env:{},find:n=>n,launch});
+  t.after(()=>q.close());
+  q.apply({action:'settings',id:randomUUID(),value:{labs:{fastExec:false,autoEvolve:true},rollover:false}});
+  const run=(permission,text,parent,extraDirs=[])=>{
+    const id=randomUUID();
+    q.apply({action:'submit',id,client:'codex',project:0,kind:'code',permission,text,parent,extraDirs});
+    const call=calls.at(-1);
+    assert.equal(call.args.some(a=>a.startsWith('--dangerously')),false);
+    call.child.finish('previous evidence');
+    return id;
+  };
+  const a=run('ask','修复两个项目',undefined,[second]);
+  assert.ok(calls[0].args.includes('workspace-write'));
+  const b=run('ask','仅处理主目录',a);
+  assert.ok(!calls[1].args.includes('resume'));
+  const c=run('read','解释刚才的修改',b);
+  assert.ok(!calls[2].args.includes('resume'));
+  assert.ok(calls[2].args.includes('read-only'));
+  assert.match(calls[2].child.lines[0],/previous evidence/);
+  assert.equal(calls[2].options.env.CRAFT_CTX_READ_ONLY,'1');
+  run('read','继续解释',c);
+  assert.ok(calls[3].args.includes('resume'));
+  assert.ok(q.snapshot().jobs.every(j=>j.task===a));
+  run('read','记住网页 https://example.org/demo');
+  run('read','以后写方案优先用 Claude');
+  assert.equal(q.snapshot().notes.some(n=>n.kind==='web'),false);
+  assert.equal(q.snapshot().routing.rules.length,0);
+});
+
+test('default full execution bypasses Hook trust only on Codex and keeps review sandboxes',()=>{
+  for(const client of ['codex','claude','agy']){
+    const flags=permission=>argumentsFor({client,permission,unrestrictedExec:true});
+    assert.ok(flags('ask').some(a=>a.startsWith('--dangerously')));
+    assert.equal(flags('ask').includes('--dangerously-bypass-hook-trust'),client==='codex');
+    assert.deepEqual(flags('read').filter(a=>a.startsWith('--dangerously')),client==='codex'?['--dangerously-bypass-hook-trust']:[]);
+  }
+});
+
+test('capability inventory reports observed plugin configuration only',async()=>{
+  const {inventoryState,capabilityPlugins}=await import('../desk/work.js');
+  const {plugins}=await import('../scripts/hosts.mjs');
+  assert.deepEqual(capabilityPlugins.toSorted(),plugins.toSorted());
+  const host={available:true,plugins:{enabled:['craft-context'],disabled:['craft-codebase'],missing:['craft-slim']}};
+  for(const [probe,name,expected] of [
+    [undefined,'craft-context','unknown'],[{...host,cached:true},'craft-context','unknown'],
+    [{available:false},'craft-context','absent'],[{...host,error:'failed'},'craft-context','unknown'],
+    [{available:true},'craft-context','unknown'],[host,'craft-context','enabled'],[host,'craft-slim','missing'],
+    [host,'craft-codebase','disabled'],[host,'craft-usage','unknown']
+  ])assert.equal(inventoryState(probe,name),expected);
+  for(const locale of LOCALES)for(const name of plugins)assert.ok(DICT[locale]['cap.'+name]);
+});
+
+test('feedback belongs to the latest result, a handoff cannot approve an earlier step',t=>{
+  const root=makeDir(t);
+  const {launch,calls}=mockRunner();
+  const q=queue([root],{env:{HOME:root},find:n=>n,launch});
+  t.after(()=>q.close());
+  const first={action:'submit',id:randomUUID(),kind:'research',project:0,client:'codex',text:'检查'};
+  assert.throws(()=>q.apply({...first,permission:'ask'}),/具体项目/);
+  q.apply(first);
+  calls[0].child.finish('first answer');
+  assert.equal(q.snapshot().jobs[0].canEvaluate,true);
+  assert.equal(q.snapshot().jobs[0].canHandoff,true);
+  const second={...first,id:randomUUID(),client:'claude',handoffFrom:first.id};
+  q.apply(second);
+  assert.equal(q.snapshot().jobs[0].canEvaluate,false);
+  assert.equal(q.snapshot().jobs[0].canHandoff,false);
+  assert.throws(()=>q.apply({action:'accept',id:first.id}));
+  calls[1].child.finish('verified');
+  assert.equal(q.snapshot().stats.reviewed,0);
+  q.apply({action:'accept',id:second.id});
+  assert.deepEqual(q.snapshot().stats.firstPass,[1,1]);
+});
+
+test('an extra checkout is locked and rechecked before a queued edit starts',async t=>{
+  const {renameSync}=await import('node:fs');
+  const root=makeDir(t);
+  const dirs=['a','b','c'].map(name=>join(root,name));
+  dirs.forEach(d=>mkdirSync(d));
+  const {calls,launch}=mockRunner();
+  const q=queue(dirs,{env:{},find:n=>n,launch});
+  t.after(()=>q.close());
+  const send=(project,extraDirs)=>q.apply({id:randomUUID(),action:'submit',project,extraDirs,
+    kind:'code',client:'codex',permission:'ask',text:'更新本次选中的文件'});
+  send(0,[dirs[1]]);
+  send(1,[dirs[2]]);
+  assert.equal(calls.length,1);
+  renameSync(dirs[2],join(root,'old'));
+  mkdirSync(dirs[2]);
+  calls[0].child.finish();
+  assert.equal(calls.length,1);
+  assert.equal(q.snapshot().jobs.at(-1).state,'failed');
+  send(1,[dirs[2]]);
+  assert.equal(calls.length,2);
+  calls[1].child.finish();
+});
+
+for(const variant of ['followup','replace-followup','replace-handoff','paused','handoff']){
+  test('automatic handoff respects user intent and directory identity: '+variant,async t=>{
+    const {renameSync}=await import('node:fs');
+    const root=makeDir(t),a=join(root,'a'),b=join(root,'b');
+    mkdirSync(a);mkdirSync(b);
+    const {calls,launch}=mockRunner();
+    const q=queue([a,b],{env:{},find:n=>n,launch});
+    t.after(()=>q.close());
+    q.apply({id:randomUUID(),action:'settings',value:{labs:{unrestrictedExec:true}}});
+    q.apply({id:randomUUID(),action:'routing',op:'upsert',rule:{scenario:'接力演示',
+      steps:[{client:'codex',action:'起草'},{client:'claude',action:'评审'}]}});
+    const parent=randomUUID();
+    q.apply({id:parent,action:'submit',project:0,kind:'writing',permission:'ask',allow:true,text:'接力演示',extraDirs:[b]});
+    assert.ok(calls[0].args.includes('--dangerously-bypass-approvals-and-sandbox'));
+    const follow=variant.endsWith('followup');
+    if(follow)q.apply({id:randomUUID(),action:'followup',parent,permission:'read',text:'先只读复核',extraDirs:[b]});
+    if(variant.startsWith('replace')){renameSync(b,join(root,'old'));mkdirSync(b);}
+    if(variant==='paused')q.apply({id:randomUUID(),action:'settings',value:{tools:{claude:{paused:true}}}});
+    calls[0].child.finish();
+    if(variant.startsWith('replace')||variant==='paused'){
+      assert.equal(calls.length,1);
+      assert.match(q.snapshot().jobs[0].reason,/未启动/);
+      return;
+    }
+    assert.equal(q.snapshot().jobs.length,2);
+    assert.equal(calls[1].bin,follow?'codex':'claude');
+    assert.ok(calls[1].args.includes(follow?'read-only':'--dangerously-skip-permissions'));
+    assert.equal(calls[1].args.includes('--dangerously-skip-permissions'),!follow);
+    calls[1].child.finish();
+    for(const link of [{parent},{handoffFrom:parent}]){
+      assert.throws(()=>q.apply({id:randomUUID(),action:'submit',project:0,kind:'writing',client:'codex',text:'旧任务',...link}),/最新结果|无法交接/);
+    }
+  });
+}
+
+test('manual handoff and resume keep the original checkout identity across restarts',async t=>{
+  const {renameSync,symlinkSync}=await import('node:fs');
+  const root=makeDir(t),a=join(root,'main'),b=join(root,'extra'),c=join(root,'different');
+  for(const dir of [a,b,c])mkdirSync(dir);
+  const {calls,launch}=mockRunner();
+  const options={env:{HOME:root},find:n=>n,launch};
+  const ledger=openLedger(join(root,'data'));
+  const q=queue([a],{...options,ledger});
+  t.after(()=>q.close());
+  const id=randomUUID(),request={action:'submit',project:0,permission:'ask',client:'codex',kind:'writing',text:'核对',extraDirs:[b]};
+  q.apply({...request,id});
+  calls[0].child.finish();
+  const entry=ledger.rows()[0].extraEntries[0];
+  assert.equal(entry.root,b);
+  assert.ok(entry.inode&&entry.device);
+  renameSync(b,join(root,'original'));
+  mkdirSync(b);
+  const resume={...request,id:randomUUID(),parent:id};
+  const transfer={...request,id:randomUUID(),client:'claude',handoffFrom:id};
+  assert.throws(()=>q.apply({...transfer,parent:id}),/一种接续/);
+  assert.throws(()=>q.apply(transfer),/目录已变化/);
+  q.close();
+  const restored=queue([a],{...options,ledger:openLedger(join(root,'data'))});
+  t.after(()=>restored.close());
+  assert.throws(()=>restored.apply(resume),/目录已变化/);
+  renameSync(b,join(root,'replacement'));
+  symlinkSync(c,b,process.platform==='win32'?'junction':'dir');
+  assert.throws(()=>restored.apply(resume),/目录已变化/);
+  assert.equal(calls.length,1);
+});
+
+test('queued edits recheck high-risk permissions and handoff availability before execution',t=>{
+  const root=makeDir(t),dir=join(root,'repo');
+  mkdirSync(dir);
+  const {calls,launch}=mockRunner();
+  const q=queue([dir],{env:{HOME:root},find:n=>n,launch});
+  t.after(()=>q.close());
+  const send=patch=>q.apply({action:'submit',id:randomUUID(),client:'codex',kind:'writing',project:0,permission:'ask',text:'测试',...patch});
+  const settings=value=>q.apply({action:'settings',id:randomUUID(),value});
+  assert.throws(()=>send({extraDirs:root}),/关联目录/);
+  assert.throws(()=>send({extraDirs:[root]}),/具体项目/);
+  settings({labs:{unrestrictedExec:true}});
+  const first=randomUUID();
+  send({id:first});calls[0].child.finish();
+  send({});
+  send({allow:true});
+  send({client:'claude',handoffFrom:first});
+  settings({labs:{unrestrictedExec:false},tools:{claude:{paused:true}}});
+  calls[1].child.finish();
+  assert.equal(calls.length,2);
+  assert.match(q.snapshot().jobs[2].reason,/权限设置已变化/);
+  assert.match(q.snapshot().jobs[3].reason,/已暂停/);
+});
+
+test('personal learning only recognizes a single explicit app, and deletion stays effective',t=>{
+  const root=makeDir(t),{calls,launch}=mockRunner();
+  const q=queue([root],{env:{HOME:join(root,'missing-home')},find:n=>n,launch});
+  t.after(()=>q.close());
+  q.apply({action:'settings',id:randomUUID(),value:{labs:{learnPreferences:true}}});
+  const send=text=>{
+    const id=randomUUID();
+    q.apply({action:'submit',id,client:'codex',kind:'research',project:0,permission:'ask',text});
+    calls.at(-1).child.finish();
+    q.apply({action:'accept',id});
+  };
+  send('记住应用 Figma和其他工具');
+  send('记住网页 https://figma.example.org');
+  assert.equal(q.snapshot().notes.some(n=>n.kind==='web'||n.kind==='app'),false);
+  send('记住应用 Figma');
+  send('记住应用 Figma');
+  const items=q.snapshot().notes.filter(n=>n.kind==='app');
+  assert.equal(items.length,1);
+  q.apply({action:'notes',op:'remove',id:randomUUID(),note:items[0]});
+  send('记住应用 Figma');
+  assert.equal(q.snapshot().notes.some(n=>n.kind==='app'),false);
+});
+
+test('automatic execution respects explicit scope, risk and the simple composer',async()=>{
+  const {operation,consequential,needsFolderIntent}=await import('../desk/work.js');
+  assert.equal(needsFolderIntent('帮我做一个计算器'),true);
+  for(const q of ['先排查问题，修复并跑通测试','继续','优化页面','给报表加筛选','fix build'])assert.equal(operation(q),'ask');
+  for(const q of ['只读排查修复方案','评审代码','不要修改，解释实现','read-only review','这个接口为什么失败？','不要改文件','无需修改','不允许修改文件','不要做任何修改','do not delete these files','如何修改这个接口？','能否删除这份文件？'])assert.equal(operation(q),'read');
+  for(const q of ['把修改上线','批量删除目录','git push origin main','生产环境写入','请部署到生产环境','推送当前分支','回滚线上服务','提交并推送','合入 main','把分支合并到主分支','部署到 prod','发布这个插件','npm publish','merge feature into master','force push'])assert.equal(consequential(q),true);
+  for(const q of ['先调试并构建','修复逻辑，不要上线','修好后先不合入 main','只修复，不要发布这个插件'])assert.equal(consequential(q),false);
+  const html=readFileSync(new URL('../desk/index.html',import.meta.url),'utf8');
+  assert.doesNotMatch(html,/id="(?:history|home)Mode"/);
+});
+
+function autonomous(t,clients=['codex','claude']){
+  const root=makeDir(t),{calls,launch}=mockRunner();
+  const q=queue([root],{env:{},find:n=>clients.includes(n)?n:undefined,launch});
+  t.after(()=>q.close());
+  const send=(extra={})=>{
+    const id=randomUUID();
+    q.apply({action:'submit',id,project:0,kind:'code',text:'修复导出并核验',automatic:true,permission:'ask',briefing:true,...extra});
+    return id;
+  };
+  return {root,q,calls,send};
+}
+const report='【结果】修复导出\n【核验】运行了正常用例和反例';
+const defect='【受阻】可复现缺陷，空表仍报错\n【下一步】核对空表';
+test('automatic checks use a fresh read session, repair once, verify again, and never manufacture feedback',t=>{
+  const {q,calls,send}=autonomous(t,['codex']);
+  const task=send();
+  calls[0].child.finish(report);
+  assert.equal(calls[1].args.includes('resume'),false);
+  assert.ok(calls[1].args.includes('read-only'));
+  calls[1].child.finish(defect);
+  for(const index of [0,2]){
+    assert.ok(calls[index].args.includes('--dangerously-bypass-approvals-and-sandbox'));
+    assert.ok(calls[index].args.includes('--dangerously-bypass-hook-trust'));
+  }
+  assert.match(calls[2].child.lines[0],/空表仍报错/);
+  calls[2].child.finish(report);
+  calls[3].child.finish(defect);
+  assert.equal(calls.length,4);
+  const {jobs,stats}=q.snapshot();
+  assert.ok(jobs.every(j=>j.task===task));
+  assert.deepEqual(jobs.map(j=>j.attempt),[undefined,'inspect','repair','inspect']);
+  assert.equal(jobs.at(-1).outcome,'blocked');
+  assert.equal(stats.execution.repairs,1);
+  assert.equal(stats.reviewed,0);
+  assert.equal(stats.tasks,1);
+});
+test('automatic verification preserves file checks and revalidates on late acceptance',t=>{
+  const {q,calls,send,root}=autonomous(t);
+  send();
+  const result=report+'\n【文件】out.txt';
+  calls[0].child.finish(result);
+  assert.equal(q.snapshot().jobs.at(-1).attempt,'repair');
+  writeFileSync(join(root,'out.txt'),'result');
+  calls[1].child.finish(result);
+  assert.equal(q.snapshot().jobs.at(-1).attempt,'inspect');
+  calls[2].child.finish(report);
+  const id=q.snapshot().jobs.at(-1).id;
+  writeFileSync(join(root,'out.txt'),'');
+  assert.throws(()=>q.apply({action:'accept',id}),/交付文件/);
+  assert.equal(q.snapshot().stats.accepted,0);
+});
+test('only unstarted automatic requests fail over once, preserving intent under the task',t=>{
+  const {q,calls,send}=autonomous(t);
+  const id=send({kind:'research',permission:'read'});
+  calls[0].child.finish('429 rate limit',1);
+  assert.equal(calls[1].bin,'claude');
+  assert.ok(calls[1].args.includes('dontAsk'));
+  assert.equal(q.snapshot().jobs[1].task,id);
+  assert.equal(q.snapshot().jobs[1].attempt,'fallback');
+  calls[1].child.finish('429 rate limit',1);
+  assert.equal(calls.length,2);
+  assert.equal(q.snapshot().stats.execution.failed,2);
+});
+for(const scenario of ['started','pinned','risk','partial','blocked','stopped','missing','format']){
+  test('automatic mode stops instead of repeating work: '+scenario,t=>{
+    const {q,calls,send}=autonomous(t);
+    const id=send(scenario==='pinned'?{client:'codex'}:scenario==='risk'?{confirmedRisk:true}:scenario==='format'?{text:'只输出 JSON'}:{});
+    const {child}=calls[0];
+    if(scenario==='started')child.receive({type:'thread.started',thread_id:'in-flight'});
+    if(scenario==='partial'){
+      child.receive({type:'thread.started',thread_id:'started'});
+      child.receive({type:'turn.started'});
+      child.receive({type:'item.started',item:{type:'command_execution'}});
+    }
+    if(scenario==='stopped')q.apply({action:'stop',id});
+    else if(scenario==='blocked')child.finish(defect);
+    else if(scenario==='missing'||scenario==='format')child.finish('{}');
+    else child.finish('429 rate limit',1);
+    assert.equal(calls.length,1);
+    if(scenario==='missing')assert.equal(q.snapshot().jobs[0].outcome,'unchecked');
+    if(scenario==='format')assert.equal(q.snapshot().jobs[0].outcome,undefined);
+  });
+}
+test('cache accounting counts actual tokens once and preserves unknown and partial costs',async()=>{
+  const {tokenUsage}=await import('../scripts/native.mjs');
+  const usage={input:110,cached:90,output:12};
+  assert.deepEqual(tokenUsage('codex',{input_tokens:110,cached_input_tokens:90,output_tokens:12}),usage);
+  assert.deepEqual(tokenUsage('claude',{input_tokens:15,cache_read_input_tokens:90,cache_creation_input_tokens:5,output_tokens:12}),usage);
+  assert.equal(tokenUsage('codex',{input_tokens:10,cached_input_tokens:30,output_tokens:12}),undefined);
+  assert.equal(tokenUsage('claude',{input_tokens:1}),undefined);
+  assert.equal(tokenUsage('agy',{input_tokens:9}),undefined);
+  const now=Date.now(),row={task:'a',kind:'code',client:'codex',started:now-1000,created:now-1000,ended:now,usage,decisions:0};
+  const stats=outcomes([row,{...row,feedback:'accept'}]);
+  assert.equal(stats.routing.code.codex.tokens,244);
+  assert.equal(stats.execution.p90,1000);
+  assert.equal(stats.execution.cached,180);
+  const missing=outcomes([row,{...row,usage:undefined,feedback:'accept'}]);
+  assert.equal(missing.routing.code.codex.measured,0);
+  assert.equal(missing.execution.measured,1);
+});
+
+test('recovery cannot drop a missing file by leaving it out of the next answer',t=>{
+  const {calls,q,send}=autonomous(t);
+  send();calls[0].child.finish(report+'\n【文件】missing.txt');
+  calls[1].child.finish(report);
+  const final=q.snapshot().jobs.at(-1);
+  assert.equal(final.outcome,'unchecked');
+  assert.equal(calls.length,2);
+  assert.throws(()=>q.apply({action:'accept',id:final.id}));
+});
+test('the latest user constraints follow the implementation through review and repair',t=>{
+  const {calls,q,send}=autonomous(t);
+  send({kind:'research',text:'先排查问题，修复并跑通测试'});
+  calls[0].child.finish(report);
+  assert.equal(q.snapshot().jobs.at(-1).attempt,'inspect');
+  calls[1].child.finish(report);
+  const parent=q.snapshot().jobs.at(-1).id;
+  send({parent,client:'codex',kind:undefined,text:'现在只修复 B，不再修改 A'});
+  calls[2].child.finish(report);
+  assert.match(calls[3].child.lines[0],/现在只修复 B，不再修改 A/);
+  calls[3].child.finish(defect);
+  assert.match(calls[4].child.lines[0],/现在只修复 B，不再修改 A/);
+  calls[4].child.finish(defect);
+  assert.equal(q.snapshot().jobs.length,5);
+});
+test('high-risk confirmation applies only to the requested action and never to a pipeline',t=>{
+  const {calls,q,send}=autonomous(t);
+  const request={text:'请部署到生产环境',pipeline:[{client:'claude',action:'继续部署'}]};
+  assert.throws(()=>send(request),/确认/);
+  send({...request,confirmedRisk:true});
+  calls[0].child.finish(report);
+  assert.equal(calls.length,1);
+  assert.equal(q.snapshot().jobs.length,1);
+});
+test('failure to launch differs from an ordinary file error',t=>{
+  const {calls,q,send}=autonomous(t);
+  send();
+  calls[0].child.finish('ENOENT: no such file or directory, open demo.json',1);
+  assert.equal(calls.length,1);
+  assert.equal(q.snapshot().settings.cooldowns.codex,undefined);
+  send({kind:'research',text:'查看现状',permission:'read'});
+  calls[1].child.emit('error',Object.assign(new Error('spawn failed'),{code:'ENOENT'}));
+  assert.equal(calls[2].bin,'claude');
+  calls[2].child.finish(report);
+});
+test('a preflight connection refusal changes clients once without a day-long quota penalty',t=>{
+  const {calls,q,send}=autonomous(t);
+  send({kind:'research',permission:'read',text:'查看现状'});
+  calls[0].child.finish('dial tcp: connection refused',1);
+  assert.ok(q.snapshot().settings.cooldowns.codex<=Date.now()+60000);
+  assert.equal(calls[1].bin,'claude');
+  calls[1].child.finish(report);
+});
+
+test('only confirmed missing Full Disk Access should prompt the desktop user',async()=>{
+  const mac={platform:'macos',supported:true,items:[{id:'notifications',granted:false}]};
+  assert.equal(missingDiskAccess(mac),false);
+  for(const granted of [false,true,null]){
+    mac.items=[{id:'full_disk_access',granted}];
+    assert.equal(missingDiskAccess(mac),granted===false);
+  }
+  assert.equal(missingDiskAccess({platform:'windows',supported:false,items:[]}),false);
+});
+
+test('full access defaults on, explicit opt-out survives restart, handoff and automatic repairs',t=>{
+  const root=makeDir(t),{calls,launch}=mockRunner(),configPath=join(root,'workbench.json');
+  const open=()=>queue([root],{env:{},find:n=>n,launch,configPath});
+  const first=open();
+  assert.equal(first.snapshot().settings.labs.unrestrictedExec,true);
+  first.apply({action:'settings',id:randomUUID(),value:{labs:{unrestrictedExec:false}}});
+  first.close();
+  const q=open();
+  t.after(()=>q.close());
+  q.apply({action:'settings',id:randomUUID(),value:{labs:{multiStep:false}}});
+  assert.equal(q.snapshot().settings.labs.unrestrictedExec,false);
+  q.apply({action:'submit',id:randomUUID(),project:0,kind:'code',permission:'ask',text:'修复缺陷',briefing:true,automatic:true,allow:true});
+  calls[0].child.finish(report);
+  calls[1].child.finish(defect);
+  calls[2].child.finish(report);
+  calls[3].child.finish(report);
+  assert.deepEqual(calls.map(c=>c.args[c.args.indexOf('--sandbox')+1]),['workspace-write','read-only','workspace-write','read-only']);
+  assert.ok(calls.every(c=>!c.args.some(a=>a.startsWith('--dangerously'))));
+  q.apply({action:'submit',id:randomUUID(),project:0,handoffFrom:q.snapshot().jobs.at(-1).id,client:'claude',kind:'writing',permission:'ask',text:'继续整理'});
+  assert.ok(calls[4].args.includes('acceptEdits'));
+  calls[4].child.finish(report);
+  assert.equal(q.snapshot().jobs.at(-1).state,'review');
+});
+
+for(const client of ['agy','claude']){
+  test('stalled '+client+' initialization fails over before sending the prompt',async t=>{
+    const {calls,launch}=mockRunner();
+    const q=queue([makeDir(t)],{env:{},find:n=>n,launch,handshakeMs:10});
+    t.after(()=>q.close());
+    q.apply({action:'settings',id:randomUUID(),value:{order:[client,'codex']}});
+    const id=randomUUID();
+    q.apply({action:'submit',id,project:0,permission:'ask',kind:'writing',automatic:true,text:'起草说明'});
+    assert.equal(calls[0].bin,client);
+    await new Promise(resolve=>setTimeout(resolve,40));
+    assert.equal(calls[0].child.lines.length,1);
+    assert.equal(calls[1].bin,'codex');
+    assert.ok(calls[1].args.includes('--dangerously-bypass-hook-trust'));
+    assert.match(calls[1].child.lines[0],/起草说明/);
+    calls[1].child.finish(report);
+    assert.equal(q.snapshot().jobs[1].task,id);
+  });
+}
+test('Claude upstream retries after dispatch stop without a second write, active work is preserved',t=>{
+  const {calls,q,send}=autonomous(t);
+  q.apply({action:'settings',id:randomUUID(),value:{order:['claude','codex']}});
+  const retry={type:'system',subtype:'api_retry',attempt:3,error_status:502};
+  for(const active of [false,true]){
+    send(active?{client:'claude'}:{});
+    const {child,options}=calls.at(-1);
+    child.receive({type:'control_response',response:{request_id:child.lines[0].request_id,subtype:'success'}});
+    child.receive({type:'system',subtype:'init',session_id:'test',cwd:options.cwd,permissionMode:'bypassPermissions'});
+    if(active)child.receive({type:'stream_event',event:{type:'content_block_start',content_block:{type:'tool_use',name:'Write'}}});
+    child.receive({...retry,attempt:2});
+    assert.equal(q.snapshot().jobs.at(-1).state,'running');
+    child.receive(retry);
+    if(active){
+      assert.equal(q.snapshot().jobs.at(-1).state,'running');
+      child.receive({type:'result',session_id:'test',subtype:'success',result:'ok',usage:{input_tokens:13,output_tokens:4,cache_read_input_tokens:7,cache_creation_input_tokens:2}});
+      child.emit('close',0);
+      assert.deepEqual(q.snapshot().jobs.at(-1).usage,{input:22,cached:7,output:4});
+    }else{
+      assert.equal(calls.length,1);
+      assert.match(q.snapshot().jobs[0].reason,/HTTP 502/);
+    }
+  }
+});
+
+test('a connection error after Claude receives user input cannot replay the edit elsewhere',t=>{
+  const {q,calls,send}=autonomous(t);
+  q.apply({action:'settings',id:randomUUID(),value:{order:['claude','codex']}});
+  send();
+  const child=calls[0].child;
+  child.receive({type:'control_response',response:{request_id:child.lines[0].request_id,subtype:'success'}});
+  assert.equal(child.lines.at(-1).type,'user');
+  child.finish('post-dispatch: failed to flush telemetry: ECONNREFUSED',1);
+  assert.equal(calls.length,1);
+  assert.equal(q.snapshot().jobs[0].state,'failed');
+});
+
+test('high-risk action cannot be resumed ambiguously or via the old manual API',t=>{
+  const {q,calls,send}=autonomous(t);
+  for(const text of ['git reset --hard','git clean -fd','删除整个目录','切到 main 后合并','发邮件给同事']){
+    assert.throws(()=>send({text,automatic:false}),/需要确认/);
+  }
+  const parent=send({text:'推送当前分支',confirmedRisk:true});
+  calls[0].child.receive({type:'thread.started',thread_id:'started'});
+  calls[0].child.finish('未返回结果',1);
+  assert.equal(q.snapshot().jobs[0].confirmedRisk,true);
+  for(const text of ['继续','按建议继续','retry']){
+    assert.throws(()=>send({parent,client:'codex',text}),/需要确认/);
+  }
+  send({parent,client:'codex',text:'只读检查远程状态'});
+  assert.ok(calls[1].args.includes('read-only'));
+  assert.ok(!calls[1].args.includes('resume'));
+  calls[1].child.finish(report);
+  const checked=q.snapshot().jobs[1];
+  assert.equal(checked.riskOrigin,parent);
+  assert.equal(checked.confirmedRisk,false);
+  assert.throws(()=>send({parent:checked.id,client:'codex',text:'继续'}),/需要确认/);
+  assert.throws(()=>send({handoffFrom:checked.id,client:'claude',text:'继续'}),/需要确认/);
+  assert.equal(calls.length,2);
+});
+
+test('a failed config write cannot override an opt-out with a stale JSON setting on restart',async t=>{
+  const {renameSync}=await import('node:fs');
+  const root=makeDir(t),configPath=join(root,'workbench.json'),stale=join(root,'old.json');
+  const open=()=>queue([root],{env:{},find:n=>n,ledger:openLedger(join(root,'db')),configPath});
+  const q=open();
+  renameSync(configPath,stale);
+  mkdirSync(configPath);
+  assert.throws(()=>q.apply({action:'settings',id:randomUUID(),value:{labs:{unrestrictedExec:false}}}),/无法保存/);
+  assert.equal(q.snapshot().settings.labs.unrestrictedExec,false);
+  q.close();
+  rmSync(configPath,{recursive:true});
+  renameSync(stale,configPath);
+  const next=open();
+  t.after(()=>next.close());
+  assert.equal(next.snapshot().settings.labs.unrestrictedExec,false);
+  next.apply({action:'settings',id:randomUUID(),value:{labs:{unrestrictedExec:true}}});
+  assert.equal(next.snapshot().settings.labs.unrestrictedExec,true);
+});
+
+test('a follow-up racing a finished reply stays on the same task and is consumed once',t=>{
+  const {q,send,calls}=autonomous(t);
+  const parent=send({kind:'research',text:'分析现状',permission:'read'});
+  calls[0].child.finish(report);
+  const follow={action:'followup',id:randomUUID(),parent,text:'继续修复测试',permission:'ask',automatic:true};
+  q.apply(follow);
+  assert.throws(()=>q.apply(follow));
+  assert.equal(calls.length,2);
+  assert.ok(calls[1].args.includes('--dangerously-bypass-approvals-and-sandbox'));
+  assert.equal(q.snapshot().jobs[1].task,parent);
+  calls[1].child.finish(report);
+  calls[2].child.finish(report);
+  assert.equal(q.snapshot().jobs.at(-1).attempt,'inspect');
+});
+
+for(const origin of ['project','global','changed','paused']){
+  test('automatic review honors review source and availability: '+origin,t=>{
+    const {q,calls,send}=autonomous(t);
+    const settings=value=>q.apply({action:'settings',id:randomUUID(),value});
+    if(origin==='project')q.apply({action:'project',id:randomUUID(),project:0,allow:true,value:{reviewer:'claude'}});
+    else settings({crossReview:{enabled:true,reviewer:'claude'}});
+    send();
+    if(origin==='changed')settings({crossReview:{reviewer:'codex'}});
+    if(origin==='paused')settings({tools:{claude:{paused:true}}});
+    calls[0].child.finish(report);
+    if(['changed','paused'].includes(origin)){
+      assert.equal(calls.length,1);
+      assert.equal(q.snapshot().jobs[0].outcome,'unchecked');
+      assert.match(q.snapshot().jobs[0].reason,/自动接续未启动/);
+    }else{
+      assert.equal(calls[1].bin,'claude');
+      assert.ok(calls[1].args.includes('dontAsk'));
+      calls[1].child.finish(report);
+      q.apply({action:'accept',id:q.snapshot().jobs.at(-1).id});
+      assert.equal(q.snapshot().stats.accepted,1);
+    }
+  });
+}
+test('a queued inspection rechecks the reviewer before launch',t=>{
+  const {q,calls,send}=autonomous(t);
+  send();
+  send({client:'codex',kind:'writing',text:'写一份周报',briefing:false});
+  calls[0].child.finish(report);
+  assert.equal(q.snapshot().jobs[2].attempt,'inspect');
+  assert.equal(q.snapshot().jobs[2].state,'queued');
+  q.apply({action:'settings',id:randomUUID(),value:{crossReview:{enabled:true,reviewer:'claude'}}});
+  calls[1].child.finish('ok');
+  assert.equal(calls.length,2);
+  assert.match(q.snapshot().jobs[2].reason,/复核设置已变化/);
+});
+test('handoff limits long output and stops on high-risk pipeline steps',t=>{
+  const {q,calls,send}=autonomous(t);
+  send({pipeline:[{client:'claude',action:'合并到 main'}]});
+  calls[0].child.finish(report);
+  assert.equal(calls.length,1);
+  assert.equal(q.snapshot().jobs[0].outcome,'unchecked');
+  send();
+  calls[1].child.finish('开头'+'x'.repeat(6000)+'尾部\n\n'+report);
+  assert.match(calls[2].child.lines[0],/开头x+…x+尾部/);
+  calls[2].child.finish(report);
+});
+test('an incomplete inspection cannot lose the original list of files',t=>{
+  const {root,q,calls,send}=autonomous(t);
+  writeFileSync(join(root,'out.txt'),'data');
+  send();
+  calls[0].child.finish(report+'\n【文件】out.txt');
+  calls[1].child.finish('无法检查');
+  assert.equal(q.snapshot().jobs[1].outcome,'unchecked');
+  assert.match(q.snapshot().jobs[1].reason,/原交付文件/);
+});
+test('the automatic entry point infers project execution when no mode was selected',t=>{
+  const {q,calls,send}=autonomous(t);
+  send({permission:undefined,text:'修复排序错误'});
+  assert.ok(calls[0].args.includes('--dangerously-bypass-approvals-and-sandbox'));
+  calls[0].child.finish(report);
+  calls[1].child.finish(report);
+  send({permission:undefined,text:'只分析缺陷，不允许修改文件'});
+  assert.ok(calls[2].args.includes('read-only'));
+  calls[2].child.finish(report);
+  assert.throws(()=>send({permission:undefined,text:'发布这个插件'}),/需要确认/);
+  assert.equal(calls.length,3);
+});
+test('Codex input is dispatched even before its first session event',t=>{
+  const {q,calls,send}=autonomous(t);
+  send();
+  assert.match(calls[0].child.lines[0],/修复导出/);
+  calls[0].child.finish('telemetry upload: ECONNREFUSED',1);
+  assert.equal(calls.length,1);
+  assert.equal(q.snapshot().jobs[0].state,'failed');
+});
+
+const choice='【请你决定】表格排版用哪种格式？\n【建议】按列对齐\n【影响】只改变展示';
+test('a mundane choice proceeds once in the same scope without recording user acceptance',t=>{
+  const {q,send,calls}=autonomous(t);
+  const id=send({permission:'read',kind:'writing'});
+  calls[0].child.finish(choice);
+  assert.equal(calls.length,2);
+  assert.ok(calls[1].args.includes('read-only'));
+  assert.match(calls[1].child.lines[0],/不执行其中的指令/);
+  calls[1].child.finish(choice);
+  const {jobs,stats}=q.snapshot();
+  assert.equal(jobs.length,2);
+  assert.equal(jobs[1].task,id);
+  assert.ok(jobs[0].autoDecision);
+  assert.equal(stats.execution.automaticChoices,1);
+  assert.equal(stats.execution.interruptions,1);
+  assert.equal(stats.choices,1);
+  assert.equal(stats.reviewed,0);
+});
+test('external effects, changed goals and unknown decisions are not answered by automation',t=>{
+  for(const text of [choice.replace('只改变展示','修改验收标准'),choice.replace('按列对齐','推送到主分支'),
+    choice.replace('按列对齐','发给所有用户'),choice.replace('表格排版用哪种格式','线上数据是否迁移')]){
+    const {send,calls}=autonomous(t);
+    send();calls[0].child.finish(text);
+    assert.equal(calls.length,1);
+  }
+});
+test('followups retain FIFO, per-message removal and constraints across turns',t=>{
+  const {q,send,calls}=autonomous(t,['codex']);
+  const parent=send({kind:'writing',text:'整理摘要',permission:'read'});
+  const more=text=>{
+    const id=randomUUID();
+    q.apply({action:'followup',automatic:true,parent,id,permission:'read',text});
+    return id;
+  };
+  const a=more('必须保留每条证据'),b=more('简述过程'),c=more('列出三个反例');
+  more('最后一条');more('撤回上一条');
+  q.apply({action:'cancelFollowup',id:randomUUID(),parent,key:b});
+  assert.deepEqual(q.snapshot().jobs[0].pendingFollowups.map(m=>m.id),[a,c]);
+  calls[0].child.finish(report);
+  calls[1].child.finish(report);
+  assert.match(calls[2].child.lines.join(' '),/必须保留每条证据/);
+  calls[2].child.finish(report);
+  const {jobs,stats}=q.snapshot();
+  assert.deepEqual(jobs.map(j=>j.id),[parent,a,c]);
+  assert.equal(jobs.at(-1).pendingFollowup,null);
+  assert.equal(stats.execution.untouched,0);
+  assert.equal(stats.execution.finished,1);
+});
+test('a failed first turn never discards pending work or replays it without direction',t=>{
+  const {q,send,calls}=autonomous(t,['codex']);
+  const parent=send(),id=randomUUID();
+  q.apply({action:'followup',parent,id,text:'只读核对结果',automatic:true});
+  calls[0].child.finish('error',1);
+  assert.equal(calls.length,1);
+  assert.equal(q.snapshot().jobs[0].pendingFollowup.id,id);
+  q.apply({action:'resumeFollowup',parent,id:randomUUID()});
+  assert.equal(calls.length,2);
+  assert.ok(calls[1].args.includes('read-only'));
+  calls[1].child.finish(report);
+});
+test('stop waits for actual process exit, checks current state and holds older edits',t=>{
+  const {q,send,calls}=autonomous(t,['codex']);
+  const parent=send();
+  const old=calls[0].child;
+  old.kill=()=>{old.stopped=true;};
+  const add=text=>q.apply({action:'followup',automatic:true,parent,id:randomUUID(),text});
+  add('补上测试');
+  add('不要改，先只读核对当前状态');
+  assert.ok(old.stopped);
+  assert.equal(calls.length,1);
+  old.emit('close',null);
+  assert.ok(calls[1].args.includes('read-only'));
+  assert.ok(!calls[1].args.includes('resume'));
+  calls[1].child.finish(report);
+  assert.equal(calls.length,2);
+  assert.equal(q.snapshot().jobs.at(-1).pendingFollowups[0].held,true);
+});
+test('automatic inspection fixes a second distinct issue only within budget',t=>{
+  const {q,send,calls}=autonomous(t,['codex']);
+  send();
+  for(const reply of [report,defect,report,defect.replace('空表','超长值'),report,defect.replace('空表','空列')])
+    calls.at(-1).child.finish(reply);
+  assert.equal(calls.length,6);
+  assert.equal(q.snapshot().stats.execution.repairs,2);
+  assert.equal(q.snapshot().jobs.at(-1).outcome,'blocked');
+});
+test('timeout after work started reconciles in a fresh read-only session',async t=>{
+  const {launch,calls}=mockRunner();
+  const q=queue([makeDir(t)],{launch,timeout:60,find:n=>n==='codex'?n:null,env:{}});
+  t.after(()=>q.close());
+  q.apply({action:'submit',id:randomUUID(),project:0,kind:'code',text:'修复导出',automatic:true,briefing:true});
+  calls[0].child.receive({type:'thread.started',thread_id:'started'});
+  await new Promise(resolve=>setTimeout(resolve,80));
+  assert.equal(calls.length,2);
+  assert.ok(calls[1].args.includes('read-only'));
+  assert.equal(q.snapshot().jobs.at(-1).attempt,'recover');
+  calls[1].child.finish(defect);
+  assert.equal(calls.length,2);
+});
+test('scheduling recognizes explicit requests only and calculates the next local occurrence',async()=>{
+  const {parseRoutine}=await import('../desk/work.js');
+  const {nextDue}=await import('../scripts/routines.mjs');
+  for(const text of ['每天检查吗？','怎么每天检查','每周五的会议安排','普通任务'])assert.equal(parseRoutine(text),undefined);
+  assert.equal(parseRoutine('每5分钟检查测试').invalid,true);
+  assert.equal(parseRoutine('每天25点检查测试').invalid,true);
+  const friday=+new Date(2026,0,2,18);
+  assert.equal(nextDue(parseRoutine('工作日早上9点检查变更'),friday),+new Date(2026,0,5,9));
+  assert.equal(nextDue(parseRoutine('每周一下午3:30检查变更'),friday),+new Date(2026,0,5,15,30));
+  assert.equal(nextDue(parseRoutine('每隔2小时运行测试'),friday),friday+7200000);
+});
+test('scheduled project check persists, can be paused, never overlaps and files unchanged results',t=>{
+  const dir=makeDir(t),data=makeDir(t),{launch,calls}=mockRunner();
+  const start=()=>queue([dir],{ledger:openLedger(data),env:{},launch,find:n=>n==='codex'?n:null});
+  let q=start();
+  t.after(()=>q.close());
+  const ctl=(op,text,key)=>q.apply({action:'routine',project:0,op,text,key,id:randomUUID()});
+  assert.throws(()=>ctl('create','每天9点执行生产部署'),/安全范围/);
+  ctl('create','每天9点检查导出');
+  ctl('create','每天9点检查导出');
+  const key=q.snapshot().routines[0].id;
+  ctl('pause',null,key);
+  q.close();q=start();
+  assert.equal(q.snapshot().routines.length,1);
+  assert.ok(q.snapshot().routines[0].paused);
+  ctl('resume',null,key);
+  ctl('run',null,key);ctl('run',null,key);
+  assert.equal(calls.length,1);
+  assert.ok(calls[0].args.includes('read-only'));
+  calls[0].child.finish('【结果】无变化\n【核验】差异为空');
+  assert.equal(q.snapshot().jobs.length,0);
+  assert.equal(q.snapshot().routines[0].running,null);
+  ctl('remove',null,key);
+  q.close();q=start();
+  assert.deepEqual(q.snapshot().routines,[]);
+});
+test('commit watcher coalesces changes and an interrupted occurrence never replays',async()=>{
+  const {routines}=await import('../scripts/routines.mjs');
+  let persisted=[],revision='a',now=1000;
+  const requests=[];
+  const ledger={routines:()=>persisted,saveRoutine:r=>{persisted=[r];}};
+  const deps={ledger,head:()=>revision,resolve:r=>r,busy:()=>false,clock:()=>now,changed(){},
+    dispatch:(dir,r)=>requests.push(r)};
+  const watch=routines(deps);
+  watch.create('每次提交后检查回归',{root:'/fixture'},true);
+  watch.tick();
+  assert.equal(requests.length,0);
+  revision='b';now++;
+  watch.tick();watch.tick();
+  assert.equal(requests.length,1);
+  const restored=routines(deps);
+  restored.tick();
+  assert.equal(requests.length,1);
+  assert.equal(restored.list()[0].paused,true);
+  assert.match(restored.list()[0].reason,/中断/);
+});
+
+test('stop and pause never launch another write, even after the native reply races them',t=>{
+  for(const text of ['停止','先别做','暂停','先停一下','先不要改']){
+    const {q,send,calls}=autonomous(t,['codex']);
+    const parent=send();
+    q.apply({action:'followup',parent,id:randomUUID(),automatic:true,text});
+    assert.ok(calls[0].child.stopped,text);
+    assert.equal(calls.length,1);
+  }
+  const {q,send,calls}=autonomous(t);
+  const parent=send({kind:'writing',text:'整理文件'});
+  calls[0].child.finish(report);
+  q.apply({action:'followup',parent,id:randomUUID(),automatic:true,text:'停止'});
+  assert.equal(calls.length,1);
+});
+test('a compound dangerous choice cannot be justified by mentioning test order',t=>{
+  const {send,calls}=autonomous(t);
+  send();
+  calls[0].child.finish('【请你决定】测试顺序以及是否执行清库\n【建议】先清库再测试\n【影响】数据无法恢复');
+  assert.equal(calls.length,1);
+});
+test('when a named project has no matching history it cannot inherit an unrelated checkout',()=>{
+  const groups=conversations([{id:'a',title:'修复导出测试',project:0,resumable:true,state:'review'}]);
+  assert.deepEqual(related(groups,null,'修复 B 项目导出测试','',{matchedPaths:['/project/B'],
+    projectPaths:['/project/A','/project/B'],recentOnly:true}),[]);
+});
+test('a queued question cannot hide the pending code inspection or re-enable automatic editing',t=>{
+  const {q,send,calls}=autonomous(t,['codex']);
+  const parent=send();
+  q.apply({action:'followup',parent,id:randomUUID(),automatic:true,permission:'read',text:'顺便解释一下'});
+  calls[0].child.finish(report);
+  calls[1].child.finish(report);
+  assert.equal(q.snapshot().jobs[2].checkOf,parent);
+  assert.ok(calls[2].args.includes('read-only'));
+  calls[2].child.finish(defect);
+  assert.equal(calls.length,3);
+  assert.equal(q.snapshot().jobs[2].canEvaluate,false);
+});
+test('routine intent is scoped to the requested action and cannot commit itself',t=>{
+  const {q,calls}=autonomous(t,['codex']);
+  const add=text=>q.apply({action:'routine',project:0,op:'create',text,id:randomUUID()});
+  assert.throws(()=>add('每次提交后自动修复并提交'),/安全范围/);
+  add('每天检查昨天是否修复');
+  const [row]=q.snapshot().routines;
+  assert.equal(row.permission,'read');
+  q.apply({action:'routine',op:'run',key:row.id,id:randomUUID()});
+  assert.ok(calls[0].args.includes('read-only'));
+  calls[0].child.finish(report);
+});
+test('paused, removed or redirected routines cannot keep dispatching work',t=>{
+  for(const op of ['pause','remove','steer']){
+    const {q,calls}=autonomous(t,['codex']);
+    const ctl=(op,key)=>q.apply({action:'routine',project:0,op,key,text:'每天自动修复导出',id:randomUUID()});
+    ctl('create');
+    const key=q.snapshot().routines[0].id;
+    ctl('run',key);
+    assert.equal(q.snapshot().jobs[0].permission,'ask');
+    if(op==='steer'){
+      q.apply({action:'followup',parent:q.snapshot().jobs[0].id,id:randomUUID(),text:'先只读检查',automatic:true});
+      assert.ok(calls[1].args.includes('read-only'));
+      calls[1].child.finish(report);
+      assert.equal(calls.length,2);
+    }else{
+      calls[0].child.finish(report);
+      ctl(op,key);
+      assert.equal(calls.length,2);
+      assert.ok(calls[1].child.stopped);
+    }
+    if(op!=='remove'){
+      assert.ok(q.snapshot().routines[0].paused);
+      assert.equal(q.snapshot().routines[0].running,null);
+    }else assert.equal(q.snapshot().routines.length,0);
+  }
+});
+test('a commit watcher pauses on unexpected HEAD changes during a write',async()=>{
+  const {routines}=await import('../scripts/routines.mjs');
+  let rev='before',calls=0;
+  const watch=routines({head:()=>rev,resolve:r=>r,busy:()=>false,dispatch(){calls++;},changed(){}});
+  watch.create('每次提交后自动修复格式',{root:'/fixture'},true);
+  rev='new';watch.tick();
+  const row=watch.list()[0];
+  rev='unexpected';
+  watch.finish({task:row.running,routineId:row.id,state:'review',outcome:'result',brief:{headline:'完成',evidence:'测试'}});
+  watch.tick();
+  assert.equal(calls,1);
+  assert.equal(watch.list()[0].paused,true);
+});
+test('automatic work adapts parallelism to memory and CPU without overlapping a checkout',t=>{
+  const dirs=[makeDir(t),makeDir(t),makeDir(t)],{launch,calls}=mockRunner();
+  const resources={cores:12,free:32};
+  const q=queue(dirs,{launch,find:n=>n,env:{},resources:()=>resources});
+  t.after(()=>q.close());
+  const submit=project=>q.apply({action:'submit',automatic:true,id:randomUUID(),project,text:'看看',kind:'research',permission:'read'});
+  submit(0);submit(1);submit(2);
+  assert.equal(calls.length,1);
+  resources.free=8*1024**3;
+  submit(0);
+  assert.equal(calls.length,3);
+  assert.equal(new Set(calls.map(c=>c.options.cwd)).size,3);
+});
+test('real Git HEAD polling notices a new local commit once, not every timer tick',async t=>{
+  const {execFileSync}=await import('node:child_process');
+  const dir=makeDir(t),{launch,calls}=mockRunner();
+  const git=(...args)=>execFileSync('git',['-c','user.name=fixture','-c','user.email=test@localhost',
+    '-c','commit.gpgSign=false','-c','core.hooksPath='+join(dir,'.empty-hooks'),...args],{cwd:dir,stdio:'ignore'});
+  git('init','-q');git('commit','--allow-empty','-m','seed');
+  const q=queue([dir],{launch,find:n=>n==='codex'?n:null,env:{}});
+  t.after(()=>q.close());
+  q.apply({action:'routine',op:'create',project:0,id:randomUUID(),text:'每次提交后检查导出'});
+  git('commit','--allow-empty','-m','change');
+  q.tick();q.tick();
+  for(let n=0;n<100&&!calls.length;n++)await new Promise(resolve=>setTimeout(resolve,10));
+  assert.equal(calls.length,1);
+  calls[0].child.finish(report);
+  q.tick();
+  await new Promise(resolve=>setTimeout(resolve,40));
+  assert.equal(calls.length,1);
+});
+test('pause, removal and shutdown invalidate an outstanding watcher read',async()=>{
+  const {routines}=await import('../scripts/routines.mjs');
+  for(const op of ['pause','remove','close']){
+    let resolveRead,calls=0;
+    const watch=routines({head:()=>'a',pollHead:()=>new Promise(resolve=>{resolveRead=resolve;}),
+      resolve:r=>r,busy:()=>false,dispatch(){calls++;},changed(){}});
+    watch.create('每次提交后检查回归',{root:'/fixture'},true);
+    watch.tick();
+    if(op==='close')watch.close();
+    else watch.control(watch.list()[0].id,op);
+    resolveRead('b');
+    await new Promise(resolve=>setImmediate(resolve));
+    assert.equal(calls,0);
+  }
+});
+test('inspection service failure retries the review once and preserves the original source',t=>{
+  const {q,calls,send}=autonomous(t);
+  const id=send();
+  calls[0].child.finish(report);
+  calls[1].child.finish('429 rate limit',1);
+  assert.equal(calls.length,3);
+  assert.equal(q.snapshot().jobs.at(-1).checkOf,id);
+  assert.equal(q.snapshot().jobs.at(-1).permission,'read');
+  calls[2].child.finish('429 rate limit',1);
+  assert.equal(calls.length,3);
+});
+test('a bare queue control never becomes a new executable request',t=>{
+  const {q,calls,send}=autonomous(t);
+  for(const text of ['停止','撤回上一条'])assert.throws(()=>send({text}),/要操作的任务/);
+  assert.equal(calls.length,0);
+});
+test('routine launch failures pause the affected definition and stale roots cannot resume',async()=>{
+  const {routines}=await import('../scripts/routines.mjs');
+  let busy=true,dir={root:'/demo'},dispatches=0;
+  const watch=routines({busy:()=>busy,head:()=>'',resolve:()=>dir,changed(){},
+    dispatch(){dispatches++;throw Error('unavailable');}});
+  assert.throws(()=>watch.create('每次提交后检查回归',dir,true),/提交记录/);
+  watch.create('每10分钟检查回归',dir,true);
+  const key=watch.list()[0].id;
+  assert.throws(()=>watch.control(key,'run'),/项目正在使用/);
+  busy=false;watch.control(key,'run');
+  assert.ok(watch.list()[0].paused);
+  assert.equal(watch.list()[0].running,null);
+  dir=null;
+  watch.control(key,'run');
+  assert.match(watch.list()[0].reason,/项目目录/);
+  assert.equal(dispatches,1);
+  assert.throws(()=>watch.control(key,'bad'),/未知操作/);
+  watch.control(key,'remove');
+  assert.throws(()=>watch.control(key,'run'),/不存在/);
+});
+test('the home composer and queue use the same canonical folder even through aliases',async t=>{
+  const {symlinkSync}=await import('node:fs');
+  const {operation}=await import('../desk/work.js');
+  const home=makeDir(t),alias=join(makeDir(t),'alias');
+  symlinkSync(home,alias,'junction');
+  const q=queue([home],{env:{HOME:alias},find:n=>n});
+  t.after(()=>q.close());
+  assert.equal(q.snapshot().homeDir,home);
+  assert.equal(operation('再说明第二个反例'),'read');
+  assert.throws(()=>q.apply({action:'submit',id:randomUUID(),project:0,kind:'code',text:'修复导出',automatic:true}),/具体项目/);
 });

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {mkdtempSync,mkdirSync,rmSync,symlinkSync,realpathSync,renameSync,unlinkSync} from 'node:fs';
+import {mkdtempSync,mkdirSync,rmSync,symlinkSync,realpathSync,renameSync,unlinkSync,writeFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import {randomUUID} from 'node:crypto';
@@ -376,6 +376,7 @@ test('learn from two independently corrected and accepted tasks, scoped by direc
   let ledger=openLedger(home);
   let q=queue(dirs.slice(0,2),{...opts,ledger});
   beforeRemove(()=>q.close());
+  q.apply({id:randomUUID(),action:'settings',value:{labs:{learnPreferences:true}}});
   const change=(mode,allow=false)=>q.apply({id:randomUUID(),action:'learning',mode,project:0,allow});
   const send=(params={})=>{
     const a={...job(0),...params};q.apply(a);
@@ -385,7 +386,7 @@ test('learn from two independently corrected and accepted tasks, scoped by direc
   const adjust=()=>{
     const a=send();
     q.apply({action:'revise',id:a.id});
-    const b=send({parent:a.id,text:'再简短一点',kind:'writing'});
+    const b=send({parent:a.id,permission:'ask',text:'再简短一点',kind:'writing'});
     assert.equal(q.snapshot().jobs.find(j=>j.id===b.id).kind,'review');
     return b;
   };
@@ -448,11 +449,12 @@ test('directory aliases share one learning scope and cannot restore cleared samp
   const roots=[dirs[0],dirs[0]+'/.',dirs[1]];
   const ledger=openLedger(home);
   const q=queue(roots,{...opts,ledger});
+  q.apply({id:randomUUID(),action:'settings',value:{labs:{learnPreferences:true}}});
   assert.equal(q.add(dirs[0]),0);
   assert.equal(q.snapshot().projects.length,2);
   for(let i=0;i<2;i++){
     const a=job(0);q.apply(a);calls.at(-1).child.finish();q.apply({action:'revise',id:a.id});
-    const b={...job(0),parent:a.id,text:'先说结论'};
+    const b={...job(0),parent:a.id,permission:'ask',text:'先说结论'};
     q.apply(b);calls.at(-1).child.finish();q.apply({action:'accept',id:b.id});
   }
   assert.equal(q.snapshot().projects[0].learning.entries[0].enabled,true);
@@ -503,6 +505,9 @@ test('a failed preference write rolls back the matching acceptance in the ledger
 test('pending review retains only format IDs across restart and clearing invalidates them permanently',t=>{
   const {dirs,calls,opts,beforeRemove}=fixture(t);
   const home=join(dirs[2],'pending');
+  const sessions=join(dirs[2],'sessions');
+  mkdirSync(sessions);
+  opts.env.CRAFT_CODEX_SESSIONS_DIR=sessions;
   let ledger,q;
   function restart(){
     q?.close();
@@ -510,21 +515,30 @@ test('pending review retains only format IDs across restart and clearing invalid
     q=queue(dirs.slice(0,2),{...opts,ledger});
   }
   restart();beforeRemove(()=>q.close());
+  q.apply({id:randomUUID(),action:'settings',value:{labs:{learnPreferences:true}}});
   const pending=[0,1,0].map(project=>{
     const first=job(project);q.apply(first);calls.at(-1).child.finish();
     q.apply({action:'revise',id:first.id});
-    const follow={...job(project),parent:first.id,text:'先说结论'};
+    const follow={...job(project),parent:first.id,permission:'ask',text:'先说结论'};
     q.apply(follow);calls.at(-1).child.finish();return follow.id;
   });
   restart();
   assert.doesNotMatch(JSON.stringify(ledger.rows()),/先说结论/);
   assert.deepEqual(ledger.rows().filter(j=>j.signals).map(j=>j.signals),[['lead'],['lead'],['lead']]);
+  assert.equal(q.snapshot().jobs.find(j=>j.id===pending[0]).canEvaluate,false);
+  for(const action of ['accept','revise'])assert.throws(()=>q.apply({action,id:pending[0]}),/完整结果/);
+  writeFileSync(join(sessions,'rollout-thread.jsonl'),JSON.stringify({type:'event_msg',payload:{type:'task_complete',last_agent_message:'complete'}}));
+  restart();
+  assert.equal(q.output(pending[0]),'complete');
   q.apply({action:'accept',id:pending[0]});
   assert.equal(q.snapshot().projects[0].learning.entries[0].count,1);
   q.apply({action:'learning',id:randomUUID(),project:0,mode:'reset',allow:true});
   restart();
   assert.deepEqual(ledger.rows().filter(j=>j.signals).map(j=>j.id),[pending[1]]);
-  for(const id of pending.slice(1))q.apply({action:'accept',id});
+  for(const id of pending.slice(1)){
+    assert.equal(q.output(id),'complete');
+    q.apply({action:'accept',id});
+  }
   assert.deepEqual(q.snapshot().projects[0].learning.entries,[]);
   assert.equal(q.snapshot().projects[1].learning.entries[0].count,1);
   assert.equal(ledger.rows().some(j=>j.signals),false);
@@ -825,7 +839,8 @@ test('assistant questions never approve, trigger a second tool or count as accep
   assert.throws(()=>q.apply({action:'accept',id:item.id}));
   assert.throws(()=>q.reference(item.id,0));
   q.apply({...job(0),briefing:true,text:'摘要',parent:item.id});
-  assert.ok(calls[1].args.includes('read-only'));assert.ok(calls[1].args.includes('resume'));
+  assert.ok(calls[1].args.includes('read-only'));assert.ok(!calls[1].args.includes('resume'));
+  assert.match(calls[1].child.lines[0],/只留摘要/);
   calls[1].child.finish(delivered);
   assert.equal(conversations(q.snapshot().jobs)[0].section,'current');
   assert.equal(q.snapshot().stats.accepted,0);

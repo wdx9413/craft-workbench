@@ -426,13 +426,18 @@ export function extractFolderQueries(text){
   };
 
   // 1. Explicit inline local paths (~/... or /Users/... or /home/... or C:\... or D:/...).
-  for(const m of normalized.matchAll(/(?:~[\\/]|\/(?:Users|home|Volumes|opt|srv|workspace|private)[\\/]|[A-Za-z]:[\\/])[^\s"'<>()（）【】]+/g)){
-    const raw=m[0].replace(/[.,;!?，。；！？]+$/,'');
-    if(raw.length>=3)push({kind:'path',raw,value:raw,strict:true});
-  }
-
-  // Strip URLs before scanning repo tokens so domains/paths are never treated as folder names.
-  const withoutUrls=normalized.replace(/https?:\/\/[^\s"'<>()（）【】]+/gi,' ');
+  // Consume paths as units. Their directory names are not additional
+  // repository requests, including when the path uses Windows separators.
+  const pathStart=/(?:~[\\/]|\/(?:Users|home|Volumes|opt|srv|workspace|private|tmp)[\\/]|[A-Za-z]:[\\/])/;
+  const quoted=/["'“‘](PREFIX[^"'”’\r\n]+)["'”’]/.source;
+  const plain=/PREFIX[^\s"'“”‘’<>()（）【】、,;。]+/.source;
+  const inlinePath=new RegExp((quoted+'|'+plain).replaceAll('PREFIX',pathStart.source),'gu');
+  const withoutUrls=normalized.replace(/https?:\/\/[^\s"'<>()（）【】]+/gi,' ')
+    .replace(inlinePath,(path,explicit)=>{
+      const raw=explicit||path.replace(/[.,;!?，。；！？]+$/,'');
+      if(raw.length>=3)push({kind:'path',raw,value:raw,strict:true});
+      return ' ';
+    });
 
   // 2. Wildcard prefix patterns like `craft-*`.
   for(const m of withoutUrls.matchAll(/(?<![a-z0-9_.-])([a-z0-9][a-z0-9_.-]{1,40})\*(?=[\s,，。、；;：:！？?!()（）【】]|$)/gi)){

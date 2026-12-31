@@ -1,6 +1,6 @@
 {
   "name": "craft-workbench",
-  "version": "0.18.5",
+  "version": "0.19.0",
   "private": true,
   "type": "module",
   "description": "Optional Craft web presentation and Tauri desktop shell",
