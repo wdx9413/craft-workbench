@@ -1,8 +1,8 @@
 // One conversation in the sidebar/history, one native turn for each submission.
 export const active = j => ['queued','running','approval','stopping'].includes(j.state);
 export const needsReply = j => !j.superseded&&j.state==='review'&&['choice','blocked','unchecked'].includes(j.outcome);
-export const attention = j => j.state==='approval' || j.state==='unknown' || (!j.filed&&needsReply(j));
-export const statusKey = j => needsReply(j)?j.outcome:j.state;
+export const attention = j => j.state==='approval' || j.state==='unknown' || (!j.superseded&&!j.filed&&(needsReply(j)||j.state==='failed'));
+export const statusKey = j => j.state==='review'&&['choice','blocked','unchecked'].includes(j.outcome)?j.outcome:j.state;
 export const workId = j => j.task || j.id;
 export function conversations(jobs) {
   const groups=new Map();
@@ -63,11 +63,48 @@ const READ_ONLY_GUARD=/^(?:只(?:分析|查看|看看|检查|解释|读)|不要(
 const WRITE_ACTION=/(?:修改|改一下|改成|删掉|删除|移除|重构|实现|开发|新增|补上|修复|修一下|解决这个\s*bug|进化|优化|迭代|升级|改造|实施|落地|完善|打通|串联|创建(?:文件|目录|组件|页面)?|生成(?:代码|文件|脚本)|写一个(?:脚本|函数|组件|测试)|运行(?:测试|单测|构建|脚本)|跑一下(?:测试|单测)|编译|打包|构建|安装依赖|升级依赖|提交代码|(?:\b(?:fix|edit|refactor|implement|delete|remove|build|patch|rename)\b))/iu;
 const FOLDER_CUE=/(?:文件夹|目录|项目|仓库|代码|脚本|单测|测试|构建|编译|打包|重构|提交|分支|流程|体系|插件|自循环|跨仓|工作台|技能|skill|git|repo|workspace|bug|报错|接口|页面|组件|模块|文件里|文件内)/iu;
 
+const EXECUTION=/(?:改一版|改好|补齐|修好|跑通|接着做|继续(?:做|执行|推进|修改)?$|按.+(?:做|来|执行)|写入|落盘|建个|新建|加一个|做一个|帮我做|重跑|跑测试|[修変]正して)/iu;
+const INSPECTION=/((?:只|仅)(?:要|需|需要|做|进行)?|\b(?:only|just)\s+|(?:だけ|のみ)を?)?(?:复核|复查|核对|核验|核实|验收(?!标准)|验证|检查|评审|审查|审阅|走查|看看|看下|\b(?:review|inspect|verify|validate|(?:double[- ]?|re-?)?check|audit)\b|確認|検証|検収|点検|レビュー|チェック)(\s+only\b|(?:する)?(?:だけ|のみ))?/iu;
+const NO_EDIT=/只读|read[- ]only|読み取り専用|(?:不(?:要|必|许|允许|需要)?|别|禁止|无需|暂不|先不)(?:直接|自动|再|做(?:任何)?|进行任何)?(?:修改|改动|修复|修正|修掉|改|写入|写|删除|执行|动)|\b(?:do not|don['’]t|never)\s+(?:edit|modify|execute|delete|remove|write|change|fix|patch|touch|apply|make (?:any )?changes)\b|(?:修正|変更|編集|削除)(?:しない|せず|不要)/giu;
+const INSPECTED_SUBJECT=/^(?:一下|下)?(?:(?:这次|本次|上次|当前|现有|已完成|已经|是否(?:已|已经)?)的?)?(?:修复|修改|实现|重构|优化|构建)(?=$|[\s，。！？、,!?和及与]|并列出|还有|结果|内容|方案|记录|情况)|^\s+(?:fix|patch|build)(?=$|[,.!]|\s+and\b)/iu;
+const INSPECTION_EDITS=[
+  /(?:再|直接|顺便|并|后|就)(?:改|修|提交|保存|更新)|改(?:代码|文件|掉)|修掉|请修正|修正(?:问题|错误|缺陷|代码)|写回|保存到|(?:补充?|更新)(?:测试|文件|代码|文档)/u,
+  /\b(?:update|modify|write|apply|create|add|change|commit|make (?:(?:the|any) )?(?:(?:necessary|needed|required) )?changes|run (?:the )?tests?)\b|(?:\b(?:and|then|please)|,)\s+(?:address|resolve|repair|correct)\b/iu,
+  /(?:変更|編集|削除|更新|追加|修正)(?:して|する|をお願い|を行って)|直して|書き換えて/u
+];
+
+function inspectionIntent(q){
+  const match=INSPECTION.exec(q);
+  if(!match)return;
+  // A fix can be the subject of a review. Keep actions on either side of the review visible.
+  const [check,onlyBefore,onlyAfter]=match;
+  const before=q.slice(0,match.index).replace(/(?:帮我)?做(?:一次|一个|个)?$/u,'');
+  const after=q.slice(match.index+check.length).replace(INSPECTED_SUBJECT,'')
+    .replace(/^\s+(?:git\s+)?commit\b(?=\s|$|[.,:])/iu,'');
+  const request=before+' '+after;
+  const positive=request.replace(NO_EDIT,' ');
+  const actions=positive
+    .replace(/(?:修复|修改|实现|重构|优化|构建)(?=后的|后是否|的|是否|有没有|完成情况|建议)|修复(?=结果|效果|情况|质量)/gu,' ')
+    .replace(/\b(?:a|an|the|this|that|your|our|my|latest|current|last|previous|proposed|new|existing|bug|code|(?:what|how|where|whether) to)\s+(?:fix|patch|build|edit|change|update|commit)\b|\b(?:fix|patch|build)(?=\s+results?\b)/giu,' ');
+  if(!WRITE_ACTION.test(actions)&&!EXECUTION.test(actions)&&!INSPECTION_EDITS.some(edit=>edit.test(actions)))return 'read';
+  return positive!==request||onlyBefore||onlyAfter||/\bonly[.!\s]*$/iu.test(q)?'conflict':'write';
+}
+
 export function writeIntent(text){
   const q=String(text||'').trim();
   if(!q||READ_ONLY_GUARD.test(q))return false;
   if(/(?:不要|别|无需|先不|暂不)(?:改|修改|写|删|动文件|执行)/.test(q))return false;
-  return WRITE_ACTION.test(q);
+  const inspection=inspectionIntent(q);
+  return inspection?inspection==='write':WRITE_ACTION.test(q);
+}
+
+export const craftSession=id=>typeof id==='string'&&/^[A-Za-z0-9_-]{1,128}$/.test(id);
+export function craftUnsupported(text,resuming=false){
+  if(typeof text!=='string'||consequential(text)||parseRoutine(text)||stopOnly(text)||steerIntent(text)==='withdraw')return true;
+  // Only a bound read-only conversation can supply the missing subject.
+  if(/^(?:请?继续吧?|(?:please\s+)?continue|続けて(?:ください)?)[。！.!]?$/iu.test(text.trim()))return !resuming;
+  const inspection=inspectionIntent(text);
+  return inspection?inspection!=='read':operation(text)==='ask'&&(writeIntent(text)||EXECUTION.test(text));
 }
 
 // The composer carries intent, never a persistent permission choice.
@@ -76,7 +113,9 @@ export function operation(text){
   if(/^(?:请问|如何|怎么|为什么|能否|可不可以|是否|how\b|what\b|why\b|can (?:i|we)\b)/iu.test(q)&&
      !/(?:然后|并且|接着|直接|请你|顺便)(?:帮我)?(?:改|修|实现|执行|做)/u.test(q))return 'read';
   if(!q||/(?:只读|(?:不要|别|禁止|不允许|暂不|无需|不许|先别|不需要|先不)(?:直接|自动|再|做任何|进行任何)?(?:改|修|写|删|执行|动)|仅(?:分析|查看|评审|排查|解释|调研)|只(?:分析|看看|检查|评审|排查|解释)|(?:不要|先不|禁止|别)(?:修改|改动|执行|动文件|写入)|read[- ]only|do not (?:edit|modify|execute|delete|remove|write|change)|読み取り専用)/iu.test(q))return 'read';
-  if(writeIntent(q)||/(?:改一版|改好|补齐|修好|跑通|接着做|继续(?:做|执行|推进|修改)?$|按.+(?:做|来|执行)|写入|落盘|建个|新建|加一个|做一个|帮我做|重跑|跑测试|[修変]正して)/iu.test(q))return 'ask';
+  const inspection=inspectionIntent(q);
+  if(inspection)return inspection==='write'||consequential(q)?'ask':'read';
+  if(writeIntent(q)||EXECUTION.test(q))return 'ask';
   if(/^(?:如何|怎么|为什么|能否|是否|请问|what\b|how\b|why\b)/iu.test(q)||/(?:[?？]$|帮我看|查一下|看下|排查|分析|解释|说明|评审|调研|验收|总结|建议|方案|review|explain|inspect)/iu.test(q))return 'read';
   return 'ask';
 }
@@ -103,7 +142,7 @@ export function needsFolderIntent(text){
 const priorities={
   unknown:[0,'核对中断，解锁文件夹'],approval:[1,'等你决定才能继续'],
   choice:[2,'选择方案'],blocked:[3,'查看受阻原因'],unchecked:[3,'核对交付内容'],
-  revise:[5,'补充调整要求'],failed:[6,'查看未完成的原因'],review:[7,'查看回复']
+  failed:[3,'查看未完成的原因'],revise:[5,'补充调整要求'],review:[7,'查看回复']
 };
 export function nextActions(groups,now=Date.now()){
   const actions=[];
@@ -146,7 +185,7 @@ export function related(groups,project,text,exclude,options){
   const terms=words(q.slice(0,200));
   const scored=[];
   for(const g of groups){
-    if(g.id===exclude||!g.last.resumable)continue;
+    if(g.id===exclude||!g.last.resumable||g.last.client==='craft')continue;
     let projectMatch=false;
     if(matchedPaths){
       const groupPaths=new Set();

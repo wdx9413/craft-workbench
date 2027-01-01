@@ -75,8 +75,11 @@ export function openLedger(root) {
           writeProfile.run(scope(dir),JSON.stringify(value));
         });
       },
-      save({id,root,client,kind,session,permission,state,parent,handoffFrom,task,created,decisions,feedback,feedbackAt,archived,ended,device,inode,lock,nickname,pinned,deferUntil,signals,load,renewed,checkOf,outcome,filed,hasFiles,gitHead,extraDirs,extraLocks,extraEntries,usage,started,automatic,attempt,confirmedRisk,riskOrigin,autoDecision,routineId,quiet},profile) {
-        const row={id,root,client,kind,session,permission,state,parent,handoffFrom,task,created,decisions,feedback,feedbackAt,archived,ended,device,inode,lock,nickname,pinned,deferUntil,load,renewed,checkOf,outcome,filed,hasFiles,gitHead,usage,started,automatic,attempt,confirmedRisk,riskOrigin,autoDecision,routineId,quiet};
+      save({id,root,client,kind,session,permission,state,parent,handoffFrom,task,created,decisions,approvalRequests,feedback,feedbackAt,archived,ended,device,inode,lock,nickname,pinned,deferUntil,signals,load,renewed,checkOf,outcome,filed,hasFiles,gitHead,extraDirs,extraLocks,extraEntries,usage,started,automatic,attempt,confirmedRisk,riskOrigin,autoDecision,routineId,quiet,craftError,model,target,humanMs,recheckedGap},profile) {
+        const row={id,root,client,kind,session,permission,state,parent,handoffFrom,task,created,decisions,approvalRequests,feedback,feedbackAt,archived,ended,device,inode,lock,nickname,pinned,deferUntil,load,renewed,checkOf,outcome,filed,hasFiles,gitHead,usage,started,automatic,attempt,confirmedRisk,riskOrigin,autoDecision,routineId,quiet,craftError};
+        if(validEffort(humanMs))row.humanMs=humanMs;
+        if(recheckedGap)row.recheckedGap=true;
+        if(client==='craft'&&session){row.model=model;row.target=target;}
         if(Array.isArray(extraDirs)&&extraDirs.length&&!archived){
           row.extraDirs=extraDirs.filter(d=>typeof d==='string'&&d).slice(0,12);
           if(extraLocks)row.extraLocks=extraLocks;
@@ -100,14 +103,25 @@ export function openLedger(root) {
   }
 }
 
+// Minutes with up to two decimal places. Zero is an explicit report, not a default.
+export const validEffort=ms=>Number.isSafeInteger(ms)&&ms>=0&&ms<6_000_000_000&&ms%600===0;
+export function reportedTime(row,now=Date.now()){
+  if(!Number.isSafeInteger(row.ended)||row.ended<row.created||row.ended>now||
+    !['review','accepted','revise','failed','cancelled'].includes(row.state))return undefined;
+  return validEffort(row.humanMs)?row.humanMs:null;
+}
+
 export function outcomes(rows, now=Date.now()) {
   const routing={}, tasks=new Map();
+  const effort={turns:0,measured:0,knownMs:null,humanMs:null};
   let choices=0,blocks=0,repeatChoices=0;
-  const execution={runs:0,measured:0,input:0,cached:0,output:0,handoffs:0,repairs:0,failed:0,interruptions:0};
-  Object.assign(execution,{finished:0,untouched:0,recovered:0,automaticChoices:0});
-  const elapsed=[];
-  const repaired=new Set(rows.filter(row=>row.attempt==='repair').map(row=>row.handoffFrom));
-  const durations=[],clientOf=new Map(rows.map(row=>[row.id,row.client]));
+  const execution={runs:0,measured:0,input:0,cached:null,cacheMeasured:0,output:0,handoffs:0,repairs:0,failed:0,interruptions:0};
+  Object.assign(execution,{finished:0,untouched:0,untouchedAccepted:0,recovered:0,automaticChoices:0});
+  const elapsed=[],durations=[];
+  const turns=new Map(rows.filter(row=>row.id&&row.created<=now).map(row=>[row.id,row]));
+  const continued=new Set([...turns.values()].filter(row=>row.attempt&&row.handoffFrom).map(row=>row.handoffFrom));
+  const humanChoice=row=>row?.outcome==='choice'&&!row.autoDecision;
+  const validTokens=n=>Number.isSafeInteger(n)&&n>=0;
   // Same seven UTC calendar dates as personal-agent-kit week().
   const dayMs=86400000;
   const start=(Math.floor(now/dayMs)-6)*dayMs;
@@ -115,70 +129,94 @@ export function outcomes(rows, now=Date.now()) {
     if(!row.created || row.created>now)continue;
     const key=row.task||row.id;
     let item=tasks.get(key);
-    if(!item)tasks.set(key,item={kind:row.kind,client:row.client,decisions:0,asked:0,reviews:0,last:0,cost:0,complete:true});
+    if(!item)tasks.set(key,item={kind:row.kind,client:row.client,decisions:0,asked:0,reviews:0,cost:0,complete:true});
     item.begin=Math.min(item.begin??row.created,row.created);
     if(!item.end||item.end.created<=row.created)item.end=row;
-    item.interrupted ||= !!(row.decisions||row.confirmedRisk||row.outcome==='choice'&&!row.autoDecision||row.parent||row.outcome==='blocked'&&!repaired.has(row.id));
+    const time=reportedTime(row,now);
+    if(time!==undefined&&row.ended>=start){
+      item.active=true;
+      effort.turns++;
+      if(time!==null){
+        effort.measured++;
+        effort.knownMs=(effort.knownMs??0)+time;
+      }
+    }
+    // A prompt is one interruption even if several permissions are decided in that turn.
+    const interrupted=row.approvalRequests||row.decisions||row.confirmedRisk||row.recheckedGap||humanChoice(row)||
+      (!continued.has(row.id)&&(row.outcome==='blocked'||row.outcome==='unchecked'||row.state==='failed'));
+    item.interrupted ||= !!(interrupted||row.parent||row.handoffFrom&&!row.attempt);
     item.retried ||= ['fallback','repair','recover'].includes(row.attempt);
     if(row.client!==item.client||row.kind!==item.kind)item.mixed=true;
-    if(row.usage)item.cost+=row.usage.input+row.usage.output;
+    const {input,output,cached}=row.usage??{};
+    const measured=validTokens(input)&&validTokens(output)&&validTokens(input+output);
+    if(measured)item.cost+=input+output;
     else item.complete=false;
     if(row.created>=start){
       if(row.started){
         execution.runs++;
-        if(row.usage){
+        if(measured){
           execution.measured++;
-          for(const key of ['input','cached','output'])execution[key]+=row.usage[key];
+          execution.input+=input;
+          execution.output+=output;
+          if(validTokens(cached)&&cached<=input){
+            execution.cacheMeasured++;
+            execution.cached=(execution.cached??0)+cached;
+          }
         }
         if(row.ended>=row.started)durations.push(row.ended-row.started);
-        if(row.handoffFrom&&clientOf.has(row.handoffFrom)&&clientOf.get(row.handoffFrom)!==row.client)execution.handoffs++;
+        if(turns.has(row.handoffFrom)&&turns.get(row.handoffFrom).client!==row.client)execution.handoffs++;
         if(row.attempt==='repair')execution.repairs++;
         if(row.state==='failed')execution.failed++;
         if(row.autoDecision)execution.automaticChoices++;
-        if(row.decisions||row.outcome==='choice'&&!row.autoDecision||row.confirmedRisk)execution.interruptions++;
       }
+      if(interrupted)execution.interruptions++;
       item.active=true;
       if(row.outcome==='blocked')blocks++;
-      if(row.outcome==='choice'&&!row.autoDecision){
+      if(humanChoice(row)){
         choices++;
         if(++item.asked===2)repeatChoices++;
       }
-      item.decisions+=row.decisions||0;
+      item.decisions+=(row.decisions||0)+Number(!!row.confirmedRisk)+Number(humanChoice(turns.get(row.parent)));
     }
     // Historical decisions affect first pass, never this week's workload.
     const at=row.feedbackAt??row.created;
     if(!['accept','revise'].includes(row.feedback)||at>now)continue;
     item.reviews++;
-    if(at>=item.last){
-      item.last=at;
-      item.accepted=row.feedback==='accept';
+    if(at>=start){
+      item.active=true;
+      if(row.feedback==='revise')item.revised=true;
     }
-    if(at>=start&&row.feedback==='revise')item.revised=true;
   }
   let corrections=0,decisions=0,accepted=0,first=0,reviewed=0,active=0;
   for(const item of tasks.values()) {
-    const last=item.end;
-    if(item.active&&last.automatic&&last.ended>=item.begin&&['review','accepted','revise','failed','cancelled'].includes(last.state)){
+    if(!item.active)continue;
+    active++;
+    const last=item.end,at=last.feedbackAt??last.created;
+    const rated=at>=start&&at<=now&&['accept','revise'].includes(last.feedback);
+    const acceptedLatest=rated&&last.feedback==='accept';
+    if(last.ended>=start&&reportedTime(last,now)!==undefined){
       execution.finished++;
       elapsed.push(last.ended-item.begin);
-      if(last.outcome==='result'&&last.state!=='revise'&&['review','accepted'].includes(last.state)){
-        if(!item.interrupted)execution.untouched++;
+      if(last.outcome==='result'&&['review','accepted','revise'].includes(last.state)){
+        if(!item.interrupted){
+          execution.untouched++;
+          if(last.state==='accepted'&&acceptedLatest)execution.untouchedAccepted++;
+        }
         if(item.retried)execution.recovered++;
       }
     }
     decisions+=item.decisions;
-    if(item.active||(item.reviews&&item.last>=start))active++;
-    if(!item.reviews||item.last<start)continue;
     if(item.revised)corrections++;
+    if(!rated)continue;
     reviewed++;
-    const passedFirst=item.accepted&&item.reviews===1;
-    if(item.accepted)accepted++;
+    const passedFirst=acceptedLatest&&item.reviews===1;
+    if(acceptedLatest)accepted++;
     if(passedFirst)first++;
     if(item.mixed)continue;
     const group=routing[item.kind]??={};
     const score=group[item.client]??={accepted:0,reviewed:0,first:0,tokens:0,measured:0};
     score.reviewed++;
-    if(!item.accepted)continue;
+    if(!acceptedLatest)continue;
     score.accepted++;
     if(item.complete){score.tokens+=item.cost;score.measured++;}
     if(passedFirst)score.first++;
@@ -186,7 +224,9 @@ export function outcomes(rows, now=Date.now()) {
   if(elapsed.length)execution.taskP90=elapsed.sort((a,b)=>a-b)[Math.ceil(elapsed.length*0.9)-1];
   durations.sort((a,b)=>a-b);
   if(durations.length)execution.p90=durations[Math.ceil(durations.length*0.9)-1];
-  return {execution,routing,accepted,reviewed,first,firstPass:[first,reviewed],decisions,choices,repeatChoices,blocks,corrections,tasks:active};
+  if(!Number.isSafeInteger(effort.knownMs))effort.knownMs=null;
+  if(effort.measured===effort.turns)effort.humanMs=effort.knownMs;
+  return {execution,effort,routing,accepted,reviewed,unreviewed:active-reviewed,first,firstPass:[first,reviewed],decisions,choices,repeatChoices,blocks,corrections,tasks:active};
 }
 
 // Experience-based routing state (aligned with craft-experience promotion lifecycle).

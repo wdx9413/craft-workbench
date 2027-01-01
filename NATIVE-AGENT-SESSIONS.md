@@ -1,6 +1,6 @@
 # Workbench 原生 Agent 会话
 
-状态：设计已确认，协议验证已开始。本文定义首版边界，不能视为已经实现或跨平台验收。
+本文保留旧 Web 入口最初的 Codex 和 Claude Code 会话设计，不是当前客户端清单。默认 Desk 可以直接调度原生客户端，也能显式选择 Craft CLI。后者只接收直连模型的只读任务，会话由 Craft CLI 保管。已有会话从原任务接续，不重复导入。使用方法见 [README](README.md)，恢复规则见[交互约定](UX-CONTRACT.md)。
 
 ## 目标
 

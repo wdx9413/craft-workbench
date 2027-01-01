@@ -47,30 +47,29 @@ function extraDirArgs(client,permission,extraDirs){
   return out;
 }
 
-export function argumentsFor({client, permission, session, model, effort, fastExec=true, unrestrictedExec=fastExec, bypassHookTrust=unrestrictedExec, images=[], extraDirs=[]}) {
+export function argumentsFor({client, permission, session, model, effort, fastExec=false, unrestrictedExec=fastExec, images=[], extraDirs=[]}) {
   const m=modelArg(client,model);
   const e=effortArg(client,effort);
   const imgs=imageArgs(client,images);
   const dirs=extraDirArgs(client,permission,extraDirs);
   if (client==='codex') {
-    const hookFlag=bypassHookTrust?['--dangerously-bypass-hook-trust']:[];
     if(permission==='ask'){
       if(unrestrictedExec){
         return ['exec','--json','--skip-git-repo-check',
           '--dangerously-bypass-approvals-and-sandbox',
-          ...hookFlag,...m,...e,...imgs,...dirs,...(session?['resume',session]:[]),'-'];
+          ...m,...e,...imgs,...dirs,...(session?['resume',session]:[]),'-'];
       }
       return ['exec','--json','--skip-git-repo-check',
         '--sandbox','workspace-write',
         '-c','approval_policy="never"','-c','sandbox_workspace_write.network_access=false',
         '-c','sandbox_workspace_write.writable_roots=[]',
-        ...hookFlag,...m,...e,...imgs,...dirs,...(session?['resume',session]:[]),'-'];
+        ...m,...e,...imgs,...dirs,...(session?['resume',session]:[]),'-'];
     }
     return ['exec','--json','--skip-git-repo-check',
       '--sandbox','read-only',
       '-c','approval_policy="never"','-c','sandbox_workspace_write.network_access=false',
       '-c','sandbox_workspace_write.writable_roots=[]',
-      ...hookFlag,...m,...e,...imgs,...(session?['resume',session]:[]),'-'];
+      ...m,...e,...imgs,...(session?['resume',session]:[]),'-'];
   }
   if (client==='agy') {
     return permission==='ask'&&unrestrictedExec
@@ -152,7 +151,9 @@ export function tokenUsage(client,usage){
   const cached=client==='codex'?usage.cached_input_tokens:usage.cache_read_input_tokens;
   const write=client==='claude'?usage.cache_creation_input_tokens:0;
   const valid=n=>Number.isSafeInteger(n)&&n>=0;
-  if(![input,output,cached,write].every(valid))return;
+  if(![input,output,write].every(valid))return;
+  if(client==='codex'&&cached==null)return valid(input+output)?{input,output}:undefined;
+  if(!valid(cached))return;
   const totalIn=client==='codex'?input:input+cached+write;
   if(cached>totalIn||!valid(totalIn+output))return;
   return {input:totalIn,cached,output};
@@ -178,7 +179,7 @@ export function conversation(job, io) {
     const setup=randomUUID();
     io.write({type:'control_request',request_id:setup,request:{subtype:'initialize'}});
     let started=false,ready=false;
-    const fullAccess=job.unrestrictedExec??job.fastExec??true;
+    const fullAccess=(job.unrestrictedExec??job.fastExec)===true;
     const allowedModes=!editing?['dontAsk']:fullAccess?['bypassPermissions']:['manual','default','acceptEdits'];
     return m=>{
       if (m.type==='control_response' && m.response?.request_id===setup) {

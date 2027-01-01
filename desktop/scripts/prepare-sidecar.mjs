@@ -1,6 +1,6 @@
 import {copyFile,mkdir,rm} from 'node:fs/promises';
 import {join} from 'node:path';
-import {fileURLToPath} from 'node:url';
+import {fileURLToPath,pathToFileURL} from 'node:url';
 import {createRequire} from 'node:module';
 import {execFileSync} from 'node:child_process';
 
@@ -19,12 +19,16 @@ async function prepareSidecar(){
     throw Error('请使用不依赖 Homebrew 动态库的官方 Node 构建');
   }
   await rm(dest,{recursive:true,force:true});
+  await stageRuntime(dest,binary);
+}
+
+export async function stageRuntime(dest,binary){
   await mkdir(join(dest,'scripts'),{recursive:true});
   await mkdir(join(dest,'desk'),{recursive:true});
   await copyFile(join(root,'desk','work.js'),join(dest,'desk','work.js'));
   await copyFile(binary,join(dest,process.platform==='win32'?'node.exe':'node'));
-  for(const file of ['desk','desktop','pilot','native','ledger','hosts','notes','config','trace','routines']){
+  for(const file of ['desk','desktop','pilot','native','ledger','hosts','notes','config','trace','routines','craft-exec']){
     await copyFile(join(root,'scripts',file+'.mjs'),join(dest,'scripts',file+'.mjs'));
   }
 }
-await prepareSidecar();
+if(import.meta.main ?? (process.argv[1] && pathToFileURL(process.argv[1]).href===import.meta.url))await prepareSidecar();

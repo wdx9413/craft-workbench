@@ -86,7 +86,17 @@
       <div id="attachments" class="attach-strip"></div>
       <textarea rows="3" id="prompt" maxlength="6000" aria-label="交代工作" placeholder="说说你想推进的事…" data-i18n-placeholder="composer.placeholder" autofocus></textarea>
       <div id="matches"></div>
+      <section id="craftOptions" hidden aria-labelledby="craftToggle">
+        <div class="craft-fields">
+          <label><span data-i18n="craft.project">工作目录</span><select id="craftProject"></select></label>
+          <button type="button" id="craftFolder" class="btn-soft" data-i18n="clarify.addFolder" hidden>添加新文件夹…</button>
+          <label><span data-i18n="craft.session">终端会话 ID（可选）</span><input id="craftSession" autocomplete="off" spellcheck="false"></label>
+        </div>
+        <p class="sub" data-i18n="craft.scope">仅将问题交给本机 Craft 配置的 API。只读，限一个目录，不支持附件、写入或转派。</p>
+        <div class="craft-check"><span id="craftStatus" role="status"></span><button type="button" id="craftRefresh" class="btn-ghost" data-i18n="settings.refresh">重新检测</button></div>
+      </section>
       <div class="controls">
+        <button type="button" class="btn-ghost" id="craftToggle" aria-expanded="false" aria-controls="craftOptions" data-i18n="craft.label">Craft 只读</button>
         <span id="route"></span>
         <button id="send" aria-label="发送" data-i18n-aria="composer.send"><svg viewBox="0 0 24 24"><path d="M12 19V5m-6 6 6-6 6 6"/></svg></button>
       </div>
@@ -126,6 +136,7 @@
       <div id="historyThread" class="modal-scroll history-thread"></div>
       <form id="historyComposer" class="history-composer" hidden>
         <div id="historyHandoffBar" class="handoff-bar" hidden></div>
+        <p id="craftHistoryError" class="sub" role="alert" hidden></p>
         <div id="historyFollowupBanner" class="followup-banner" hidden></div>
         <div class="history-composer-box">
           <textarea rows="2" id="historyPrompt" maxlength="6000" aria-label="继续对话" placeholder="继续追问，或告诉我哪里需要调整…" data-i18n-placeholder="history.composerPlaceholder"></textarea>
@@ -218,6 +229,10 @@
       <div id="settingsToolsPane" class="modal-scroll">
         <p id="settingsError" class="modal-error" role="alert" hidden></p>
         <div id="hostCards" class="card-stack" data-i18n="settings.detecting">正在检测本机工具…</div>
+        <section class="perm-section">
+          <div class="perm-section-head"><h3 data-i18n="craft.label">Craft 只读</h3><button type="button" id="openCraft" class="btn-soft" data-i18n="craft.open">使用 Craft</button></div>
+          <p class="sub" data-i18n="craft.scope">仅将问题交给本机 Craft 配置的 API。只读，限一个目录，不支持附件、写入或转派。</p>
+        </section>
         <section id="systemPermSection" class="perm-section" hidden></section>
       </div>
       <div id="settingsCapabilitiesPane" class="modal-scroll" hidden>
@@ -226,6 +241,7 @@
         <p class="sub" data-i18n="cap.external"></p>
         <h3 data-i18n="cap.outcomes"></h3>
         <p id="executionStats"></p>
+        <p id="effortStats" hidden></p>
         <p id="acceptanceStats"></p>
         <p class="sub" data-i18n="cap.feedback"></p>
       </div>
@@ -278,7 +294,7 @@
           <div class="setting-row">
             <div>
               <strong data-i18n="settings.labFastExec">全权限执行</strong>
-              <p class="sub" data-i18n="settings.labFastExecSub">默认开启。执行可越出项目目录，Codex 会运行未经信任确认的已启用 Hook。只在可信环境使用，系统权限仍需本人开启。</p>
+              <p class="sub" data-i18n="settings.labFastExecSub">默认关闭。开启后，执行可越出项目目录并跳过部分审批。Codex 仍检查 Hook 信任，Craft 始终只读。</p>
             </div>
             <label class="switch"><input type="checkbox" id="labFastExec"><i></i></label>
           </div>

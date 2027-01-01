@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {mkdtempSync,mkdirSync,rmSync,symlinkSync,realpathSync,renameSync,unlinkSync,writeFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
-import {randomUUID} from 'node:crypto';
+import {createHash,randomUUID} from 'node:crypto';
 import {EventEmitter} from 'node:events';
 import {PassThrough} from 'node:stream';
 import {queue,start} from '../scripts/desk.mjs';
@@ -151,6 +151,8 @@ test('approval replies match one pending request, feedback survives archive',t=>
   const {key}=q.snapshot().jobs[0].approval;
   const decision={action:'decide',id:a.id,key,allow:true};
   assert.throws(()=>q.apply({...decision,key:'stale'}));
+  assert.equal(q.snapshot().stats.execution.interruptions,1);
+  assert.equal(q.snapshot().stats.decisions,0);
   q.apply(decision);
   assert.equal(child.lines.at(-1).result.outcome.optionId,'one');
   assert.throws(()=>q.apply(decision));
@@ -162,6 +164,28 @@ test('approval replies match one pending request, feedback survives archive',t=>
   q.apply({action:'archive',id:a.id});
   const {stats}=q.snapshot();
   assert.equal(stats.first,1);assert.equal(stats.decisions,1);assert.equal(stats.tasks,1);
+});
+
+test('a failed ledger write leaves a pending permission denial retryable and uncounted',t=>{
+  const {dirs,opts,calls}=fixture(t);
+  let fail=true;
+  const ledger={rows:()=>[],close(){},save(row){if(fail&&row.decisions)throw Error('disk unavailable');}};
+  const q=queue(dirs,{...opts,ledger});t.after(()=>q.close());
+  const a={...job(0,'agy'),permission:'ask'};q.apply(a);
+  const {child}=calls[0];
+  child.receive({id:1,result:{}});
+  child.receive({id:2,result:{sessionId:'one',modes:{currentModeId:'default'}}});
+  child.receive({id:9,method:'session/request_permission',params:{sessionId:'one',toolCall:{title:'edit'},options:[{kind:'allow_once',optionId:'one'}]}});
+  const {key}=q.snapshot().jobs[0].approval;
+  const denial={action:'decide',id:a.id,key,allow:false};
+  assert.throws(()=>q.apply(denial),/disk unavailable/);
+  assert.equal(q.snapshot().stats.decisions,0);
+  assert.equal(q.snapshot().jobs[0].approval.key,key);
+  assert.equal(child.lines.filter(m=>m.id===9).length,0);
+  fail=false;q.apply(denial);
+  assert.equal(child.lines.at(-1).result.outcome.outcome,'cancelled');
+  assert.equal(q.snapshot().stats.decisions,1);assert.throws(()=>q.apply(denial));
+  child.emit('close',1);
 });
 
 test('unbound interrupted subdirectory exposes only its lock and never its session',t=>{
@@ -213,6 +237,211 @@ test('Codex CLI must exit successfully even after reporting a completed turn',t=
   child.receive({type:'turn.completed'});
   child.emit('close',1);
   assert.equal(q.snapshot().jobs[0].state,'failed');
+});
+
+test('ended work crosses UTC weeks; new replies invalidate old acceptance but preserve corrections',()=>{
+  const now=Date.UTC(2026,9,12,2),start=Date.UTC(2026,9,6);
+  const end={client:'codex',kind:'review',created:start-60000,started:start-60000,ended:start+60000,
+    state:'accepted',outcome:'result',feedback:'accept',feedbackAt:now-10};
+  const rows=[{...end,id:'one',humanMs:90000},{...end,id:'two',created:now-10000,started:now-10000,ended:now-10,humanMs:0}];
+  const {execution,effort}=outcomes(rows,now);
+  assert.deepEqual([execution.runs,execution.finished,execution.untouchedAccepted,execution.taskP90],[1,2,2,120000]);
+  assert.deepEqual(effort,{turns:2,measured:2,knownMs:90000,humanMs:90000});
+  const recent={...end,id:'late',feedback:undefined,feedbackAt:undefined,state:'review',ended:start};
+  const late=outcomes([recent],now);
+  assert.deepEqual([late.tasks,late.unreviewed,late.execution.finished,late.execution.runs],[1,1,1,0]);
+  assert.deepEqual(late.effort,{turns:1,measured:0,knownMs:null,humanMs:null});
+  for(const ended of [start-1,now+1,undefined,recent.created-1]){
+    const outside=outcomes([{...recent,ended}],now);
+    assert.equal(outside.execution.finished,0);assert.equal(outside.effort.turns,0);
+  }
+  const again={...recent,id:'follow',task:'one',parent:'one',created:now-5,started:now-5,ended:now,state:'failed'};
+  const corrected={...recent,id:'original',task:'one',created:start-61000,ended:start-1,state:'revise',feedback:'revise',feedbackAt:start};
+  const latest=outcomes([again,corrected,...rows],now);
+  assert.deepEqual([latest.tasks,latest.accepted,latest.first,latest.unreviewed,latest.corrections],[2,1,1,1,1]);
+  assert.equal(latest.routing.review.codex.accepted,1);
+  assert.deepEqual(latest.effort,{turns:3,measured:2,knownMs:90000,humanMs:null});
+  const futureRating=outcomes([{...end,feedbackAt:now+1,id:'later'}],now);
+  assert.equal(futureRating.execution.untouchedAccepted,0);
+});
+
+test('an idle polling window refreshes its seven UTC days without new jobs or duplicate notifications',t=>{
+  const now=Date.UTC(2026,9,12,23,59,59);
+  t.mock.timers.enable({apis:['Date'],now});
+  const {dirs,calls,opts}=fixture(t),q=queue([dirs[0]],opts);
+  t.after(()=>q.close());
+  const request=job(0);q.apply(request);calls[0].child.finish();
+  q.apply(reportTime(request.id,60000));
+  const before=q.snapshot();assert.equal(before.stats.effort.humanMs,60000);
+  t.mock.timers.tick(6*86400000);
+  const lastDay=q.snapshot();assert.equal(lastDay.stats.effort.humanMs,60000);
+  t.mock.timers.tick(1000);
+  const after=q.snapshot();assert.equal(after.stats.effort.humanMs,null);
+  assert.ok(after.rev>lastDay.rev);assert.equal(q.snapshot().rev,after.rev);
+  assert.equal(calls.length,1);
+});
+
+const reportTime=(id,value,key=null)=>({action:'effort',id,value,key});
+const turnDigest=(task,id)=>createHash('sha256').update(JSON.stringify(['craft.effort.v1',task,id])).digest('hex');
+
+test('optional effort survives restart, corrections replace rather than add and failed writes leave the old value',t=>{
+  const {dirs,calls,opts,beforeRemove}=fixture(t),data=join(dirs[2],'time');
+  const db=openLedger(data);
+  let fail=false;
+  let q=queue([dirs[0]],{...opts,ledger:{...db,save(row,...args){if(fail)throw Error('disk unavailable');db.save(row,...args);}}});
+  beforeRemove(()=>q.close());
+  const first=job(0),second={...job(0),parent:first.id};
+  q.apply(first);
+  assert.throws(()=>q.apply(reportTime(first.id,0)));
+  calls[0].child.finish('private answer');
+  for(const value of [-1,0.1,'0',{},undefined,Number.MAX_SAFE_INTEGER])assert.throws(()=>q.apply(reportTime(first.id,value)));
+  q.apply(reportTime(first.id,90000));
+  assert.equal(q.snapshot().jobs[0].state,'review');assert.equal(q.snapshot().stats.reviewed,0);
+  q.apply(reportTime(first.id,90000));
+  assert.throws(()=>q.apply(reportTime(first.id,30000)));
+  fail=true;assert.throws(()=>q.apply(reportTime(first.id,0,90000)),/disk unavailable/);fail=false;
+  assert.equal(q.snapshot().jobs[0].humanMs,90000);
+  q.apply({action:'accept',id:first.id});q.apply(second);calls[1].child.finish('failed',1);
+  assert.equal(q.snapshot().stats.accepted,0);
+  q.apply(reportTime(second.id,0));q.apply(reportTime(first.id,30000,90000));
+  assert.equal(calls.length,2);
+  assert.doesNotMatch(JSON.stringify(db.rows()),/private task|private answer/);
+  q.close();q=queue([dirs[0]],{...opts,ledger:openLedger(data)});
+  assert.deepEqual(q.snapshot().stats.effort,{turns:2,measured:2,knownMs:30000,humanMs:30000});
+  assert.deepEqual(q.snapshot().jobs.map(j=>j.humanMs),[30000,0]);
+  assert.throws(()=>q.effortReceipt(first.id));
+  assert.deepEqual(q.effortReceipt(second.id),{protocol:'craft.effort.v1',host:'codex',turns:[
+    {turn:turnDigest(first.id,first.id),humanMs:30000},{turn:turnDigest(first.id,second.id),humanMs:0}]});
+  q.apply(reportTime(first.id,null,30000));
+  assert.deepEqual(q.snapshot().stats.effort,{turns:2,measured:1,knownMs:0,humanMs:null});
+  assert.equal(q.effortReceipt(second.id).turns[0].humanMs,null);
+  q.apply({action:'archive',id:first.id});
+  assert.throws(()=>q.apply(reportTime(first.id,0)));assert.throws(()=>q.effortReceipt(second.id));
+  assert.equal(q.snapshot().stats.effort.turns,2);
+});
+
+test('a partial, out-of-scope or mixed task cannot be exported as a single native observation',t=>{
+  const {dirs,calls,opts,beforeRemove}=fixture(t);
+  const db=openLedger(join(dirs[2],'receipt'));
+  const q=queue([dirs[0]],{...opts,ledger:db});beforeRemove(()=>q.close());
+  const first=job(0),next={...job(0),parent:first.id};
+  q.apply(first);calls[0].child.finish();q.apply(next);calls[1].child.finish();
+  const [a,b]=db.rows();q.close();
+  const run=rows=>{
+    const copy=queue([dirs[0]],{...opts,ledger:{rows:()=>rows,close(){}}});
+    try{return copy.effortReceipt(next.id);}finally{copy.close();}
+  };
+  assert.equal(run([a,{...b,parent:undefined,handoffFrom:a.id}]).turns.length,2);
+  assert.throws(()=>run([b]));
+  for(const patch of [{client:'claude'},{client:'craft'},{parent:randomUUID()},{extraDirs:[dirs[1]]}]){
+    assert.throws(()=>run([a,{...b,...patch}]),undefined,Object.keys(patch)[0]);
+  }
+  assert.throws(()=>run([{...a,client:'craft'},{...b,client:'craft'}]));
+  assert.throws(()=>run([{...a,device:'old-device'},b]));
+  assert.equal(calls.length,2);
+});
+
+test('authenticated time receipt returns only the ordered counts and opaque turn identifiers for one complete native task',async t=>{
+  const {dirs,calls,opts}=fixture(t);
+  for(const desktop of [false,true]){
+    const server=await start(dirs,{...opts,desktop});t.after(server.close);
+    const {origin,hash}=new URL(server.url);
+    const send=async(body,token=hash.slice(desktop?7:1))=>fetch(origin+(desktop?'/api/desk':'/desk'),{method:'POST',headers:{
+      authorization:'Bearer '+token,'content-type':'application/json',...(desktop?{}:{origin})},body:JSON.stringify(body)});
+    const first=job(0,'agy'),receipt={action:'effortReceipt',id:first.id};
+    assert.equal((await send(receipt,'bad')).status,403);assert.equal((await send(receipt)).status,409);
+    assert.equal((await send(first)).status,200);
+    assert.equal((await send(receipt)).status,409);
+    calls.at(-1).child.finish('',1);
+    assert.equal((await send(reportTime(first.id,150000))).status,200);
+    assert.equal((await send(reportTime(first.id,60000))).status,409);
+    const other=job(1,'codex');assert.equal((await send(other)).status,200);calls.at(-1).child.finish();
+    assert.deepEqual(await (await send(receipt)).json(),{protocol:'craft.effort.v1',host:'antigravity',turns:[{turn:turnDigest(first.id,first.id),humanMs:150000}]});
+  }
+});
+
+test('cache coverage keeps Codex totals without a cache counter across a ledger restart',t=>{
+  const {dirs,calls,opts,beforeRemove}=fixture(t);
+  const data=join(dirs[2],'usage');
+  let q=queue([dirs[0]],{...opts,ledger:openLedger(data)});
+  beforeRemove(()=>q.close());
+  q.apply(job(0));
+  const {child}=calls[0];
+  child.begin();
+  child.receive({type:'item.completed',item:{type:'agent_message',id:'item',text:'answer'}});
+  child.receive({type:'turn.completed',usage:{input_tokens:21,output_tokens:4}});
+  child.emit('close',0);
+  assert.deepEqual(q.snapshot().jobs[0].usage,{input:21,output:4});
+  q.close();q=queue([dirs[0]],{...opts,ledger:openLedger(data)});
+  const {measured,input,output,cached,cacheMeasured}=q.snapshot().stats.execution;
+  assert.deepEqual({measured,input,output,cached,cacheMeasured},{measured:1,input:21,output:4,cached:null,cacheMeasured:0});
+});
+
+test('cache coverage requires a known total input and rejects invalid native counters',async()=>{
+  const {tokenUsage}=await import('../scripts/native.mjs');
+  const usage={input_tokens:10,output_tokens:2};
+  assert.deepEqual(tokenUsage('codex',{...usage,cached_input_tokens:null}),{input:10,output:2});
+  assert.deepEqual(tokenUsage('codex',{...usage,cached_input_tokens:0}),{input:10,cached:0,output:2});
+  for(const invalid of [{input_tokens:10},{...usage,output_tokens:-1},{...usage,input_tokens:Number.MAX_SAFE_INTEGER},
+    {...usage,cached_input_tokens:-1},{...usage,cached_input_tokens:11}])assert.equal(tokenUsage('codex',invalid),undefined);
+  assert.equal(tokenUsage('claude',{...usage,cache_creation_input_tokens:0}),undefined);
+  assert.equal(tokenUsage('claude',{...usage,cache_read_input_tokens:0}),undefined);
+});
+
+function usageStats(...values){
+  const now=Date.now();
+  return outcomes(values.map((usage,i)=>({id:String(i),created:now,started:now,kind:'review',
+    client:usage?.cached==null?'craft':'codex',usage,feedback:'accept'})),now);
+}
+test('cache coverage counts measured zeros and keeps missing cache out of the subtotal',()=>{
+  const totals={input:12,output:3};
+  const craft=usageStats(totals);
+  assert.equal(craft.execution.cached,null);
+  assert.equal(craft.routing.review.craft.tokens,15);
+  assert.equal(craft.routing.review.craft.measured,1);
+  const sample=usageStats(totals,{...totals,cached:0},{...totals,cached:8},undefined).execution;
+  assert.deepEqual([sample.runs,sample.measured,sample.input,sample.output,sample.cached,sample.cacheMeasured],[4,3,36,9,8,2]);
+  const unknown=usageStats(undefined).execution;
+  assert.deepEqual([unknown.measured,unknown.cached,unknown.cacheMeasured],[0,null,0]);
+});
+
+test('cache coverage excludes incomplete usage and keeps valid totals when only cache is invalid',()=>{
+  const missing=usageStats({},{input:2},{output:0},{input:0,output:-1},{input:Number.MAX_SAFE_INTEGER,output:1});
+  assert.equal(missing.execution.measured,0);
+  assert.equal(missing.routing.review.craft.measured,0);
+  const totals=usageStats({input:0,output:0,cached:0},{input:3,output:1,cached:4},{input:5,output:2,cached:-1}).execution;
+  assert.deepEqual([totals.measured,totals.input,totals.output,totals.cacheMeasured,totals.cached],[3,8,3,1,0]);
+});
+
+test('cache coverage in the capability view distinguishes zero, missing, partial and unavailable usage in all locales',async t=>{
+  const {controls}=await import('./desk-craft-ui.mjs');
+  const {setImmediate:settle}=await import('node:timers/promises');
+  const {setLocale,t:label}=await import('../desk/i18n.js');
+  const state={projects:[],settings:{labs:{}},rev:1,jobs:[]};
+  const ui=controls(t,({action})=>action==='status'?state:{hosts:[]});
+  await import('../desk/desk.js');await settle();
+  const tab=ui.tabs.find(btn=>btn.dataset.settingsTab==='capabilities');
+  const show=async(...values)=>{
+    state.stats=usageStats(...values);state.rev++;t.mock.timers.tick(1100);await settle();tab.click();
+    assert.doesNotMatch(ui.executionStats.textContent,/\{|null|undefined|NaN/);
+    return ui.executionStats.textContent;
+  };
+  const totals={input:1200,output:6};
+  for(const [locale,zero,missing,partial] of [
+    ['zh',/其中缓存 0/,/缓存未报告/,/缓存 7，仅 1\/3 轮有记录/],
+    ['en',/0 cached/,/cache not reported/,/7 cached, reported by 1\/3 runs/],
+    ['ja',/キャッシュ 0/,/キャッシュ未計測/,/キャッシュ 7、1\/3 回分のみ/]
+  ]){
+    setLocale(locale);
+    assert.match(await show({...totals,cached:0}),zero);
+    const absent=await show(totals);
+    assert.match(absent,missing);assert.match(absent,/1,200/);assert.doesNotMatch(absent,zero);
+    const mixed=await show(totals,{...totals,cached:7},undefined);
+    assert.match(mixed,partial);assert.match(mixed,/2\/3/);assert.match(mixed,/2,400/);
+    assert.ok((await show(undefined)).endsWith(label('cap.unmeasured')));
+    assert.equal(await show(),label('cap.none'));
+  }
+  setLocale('zh');
 });
 
 import {active,attention,conversations,destination,recallDraft} from '../desk/work.js';
@@ -280,7 +509,7 @@ test('a draft stays bound across navigation, archive and another window advancin
 });
 
 import {category,localQuestion,related,nextActions,planDraft} from '../desk/work.js';
-import {openLedger,correction,learn,preferences,styleFor} from '../scripts/ledger.mjs';
+import {openLedger,outcomes,correction,learn,preferences,styleFor} from '../scripts/ledger.mjs';
 
 const work=(id,title,state,project=0,more={})=>({id,title,state,project,created:Number(id),resumable:true,...more});
 test('daily agenda prioritizes interruptions and pins, snoozes only ordinary work and stays local',()=>{
@@ -835,10 +1064,13 @@ test('assistant questions never approve, trigger a second tool or count as accep
   assert.equal(item.outcome,'choice');assert.equal(item.state,'review');assert.equal(item.approval,undefined);
   assert.equal(q.brief(item.id).suggestion,'只留摘要');
   assert.equal(calls.length,1);assert.equal(q.snapshot().stats.choices,1);
+  assert.equal(q.snapshot().stats.decisions,0);
   assert.throws(()=>q.apply({action:'decide',id:item.id,allow:true}));
   assert.throws(()=>q.apply({action:'accept',id:item.id}));
   assert.throws(()=>q.reference(item.id,0));
   q.apply({...job(0),briefing:true,text:'摘要',parent:item.id});
+  assert.equal(q.snapshot().stats.decisions,1);
+  assert.equal(q.snapshot().stats.execution.interruptions,1);
   assert.ok(calls[1].args.includes('read-only'));assert.ok(!calls[1].args.includes('resume'));
   assert.match(calls[1].child.lines[0],/只留摘要/);
   calls[1].child.finish(delivered);
@@ -1013,6 +1245,8 @@ test('verify only declared project artifacts, require a nonempty file, recheck b
   const state=()=>q.snapshot().jobs[0];
   q.apply(item);calls[0].child.finish(withFile('周报 初稿.md'));
   assert.equal(state().outcome,'unchecked');assert.equal(q.brief(item.id).checks[0].status,'missing');
+  const paused=stats=>assert.deepEqual([stats.execution.interruptions,stats.execution.untouched,stats.execution.untouchedAccepted],[1,0,0]);
+  paused(q.snapshot().stats);
   const recheck=()=>q.apply({action:'recheck',id:item.id});
   assert.throws(()=>q.apply({action:'accept',id:item.id}));assert.throws(()=>q.reference(item.id,0));
   writeFileSync(path,'');recheck();assert.equal(q.brief(item.id).checks[0].status,'empty');
@@ -1028,6 +1262,11 @@ test('verify only declared project artifacts, require a nonempty file, recheck b
   unlinkSync(path);
   assert.throws(()=>q.resultRoot(item.id));
   assert.equal(state().state,'accepted');assert.equal(q.snapshot().stats.accepted,1);
+  paused(q.snapshot().stats);
+  q.close();
+  const restored=queue([dirs[0]],{...opts,ledger:openLedger(join(dirs[2],'check-files'))});
+  beforeRemove(()=>restored.close());
+  paused(restored.snapshot().stats);assert.equal(restored.snapshot().stats.accepted,1);
   assert.equal(calls.length,1);
 });
 test('unsafe paths, folders and links stay unverified, without invoking an independent tool',async t=>{

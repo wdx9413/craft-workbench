@@ -1,5 +1,5 @@
 import {createServer} from 'node:http';
-import {randomBytes,randomUUID} from 'node:crypto';
+import {createHash,randomBytes,randomUUID} from 'node:crypto';
 import {spawn,execFile,execFileSync} from 'node:child_process';
 import {readFileSync,realpathSync,statSync,lstatSync,existsSync,mkdirSync,writeFileSync} from 'node:fs';
 import {access as accessAsync,realpath as realpathAsync,stat as statAsync,lstat as lstatAsync} from 'node:fs/promises';
@@ -10,7 +10,7 @@ import {executable,brief,decide} from './pilot.mjs';
 import {childEnvironment,hostManager,hosts,parseClaudeQuota} from './hosts.mjs';
 import {argumentsFor,conversation,validSession,EFFORT_LEVELS,readNativeTranscript,readNativeSessionMetrics} from './native.mjs';
 import {
-  openLedger,outcomes,correction,learn,preferences,styleFor,
+  openLedger,outcomes,reportedTime,validEffort,correction,learn,preferences,styleFor,
   defaultRoutingState,normalizeRoutingRule,detectRoutingInstruction,recordRoutingEvidence,matchRoutingRule
 } from './ledger.mjs';
 import {
@@ -20,8 +20,9 @@ import {
 } from './notes.mjs';
 import {defaultConfigPath,openConfigStore,openHostCache} from './config.mjs';
 import {routines} from './routines.mjs';
-import {operation,consequential,category,routineChoice,steerIntent,stopOnly} from '../desk/work.js';
+import {operation,consequential,category,routineChoice,steerIntent,stopOnly,craftSession,craftUnsupported} from '../desk/work.js';
 import {openTraceLog} from './trace.mjs';
+import {probeCraft,craftTurn} from './craft-exec.mjs';
 
 export const COOLDOWN_MS=24*60*60*1000;
 export const STALE_SESSION_MS=24*60*60*1000;
@@ -95,7 +96,7 @@ function normalizeLabs(input){
   return {
     multiStep:input?.multiStep!==false,
     learnPreferences:input?.learnPreferences===true,
-    unrestrictedExec:input?.unrestrictedExec===undefined?input?.fastExec!==false:input.unrestrictedExec===true
+    unrestrictedExec:input?.unrestrictedExec===undefined?input?.fastExec===true:input.unrestrictedExec===true
   };
 }
 function personal(value={}){
@@ -264,7 +265,8 @@ export function queue(dirs,{env=process.env,launch=spawn,find=executable,notify=
   const pendingFollowups=new Map();
   const suppressedNoteKeys=new Set();
   if(inbox)projects.push({...workspace(inbox),inbox:true});
-  let settings=personal(ledger?.guidance?.()||{});
+  const savedGuidance=ledger?.guidance?.();
+  let settings=personal(savedGuidance);
   let routingState=ledger?.routingState?.()||defaultRoutingState();
   const envNotes=new Map();
   for(const row of ledger?.notes?.()||[])envNotes.set(row.id,row);
@@ -294,7 +296,7 @@ export function queue(dirs,{env=process.env,launch=spawn,find=executable,notify=
         ...(doc.cooldowns&&typeof doc.cooldowns==='object'?{cooldowns:doc.cooldowns}:{})
       });
       // An older JSON file must not undo a persisted opt-out after a failed write.
-      if(!emit&&!settings.labs.unrestrictedExec)nextSettings.labs.unrestrictedExec=false;
+      if(!emit&&(savedGuidance?.labs?.unrestrictedExec??savedGuidance?.labs?.fastExec)===false)nextSettings.labs.unrestrictedExec=false;
       settings=nextSettings;
       ledger?.setGuidance?.(undefined,settings);
     }catch{ /* ignore invalid partial edits */ }
@@ -544,7 +546,7 @@ export function queue(dirs,{env=process.env,launch=spawn,find=executable,notify=
   // Folders from Notes are bound into `projects` on demand when used or confirmed.
   // An unsent answer must not supersede its question, even across restarts.
   function cancelQueued(j){
-    j.state='cancelled';j.text='';j.refs=[];j.transfer='';j.renewed=false;
+    j.state='cancelled';j.text='';j.refs=[];j.transfer='';j.renewed=false;delete j.importSession;
     if(needsInput(jobs.get(j.parent))){
       j.archived=true;j.parent=undefined;j.goal='';j.title='';
     }
@@ -639,7 +641,8 @@ export function queue(dirs,{env=process.env,launch=spawn,find=executable,notify=
     trace.record('desk.hydrated',{projectsCount:projects.length,missingCount:missingFolders.size});
   }
   function visible(j){return !j.archived&&projects.some(p=>same(j,p));}
-  const stats=()=>outcomes([...jobs.values()].filter(j=>projects.some(p=>same(j,p))));
+  let statsDay=Math.floor(Date.now()/86400000);
+  const stats=now=>outcomes([...jobs.values()].filter(j=>projects.some(p=>same(j,p))),now);
   function activeClients(explicitAgent,now=Date.now()){
     const ordered=settings.order||hosts;
     const eligible=ordered.filter(c=>clients.includes(c)&&!signedOut.has(c)&&(explicitAgent===c||!settings.tools[c]?.paused));
@@ -761,7 +764,7 @@ export function queue(dirs,{env=process.env,launch=spawn,find=executable,notify=
   function reference(id,project){
     const source=jobs.get(id),dir=projects[project];
     if(!Number.isInteger(project)||!dir||!source||!same(source,dir)||!visible(source)||
-       needsInput(source)||!['accepted','review'].includes(source.state)||!source.output)throw Error('引用已失效');
+       source.client==='craft'||needsInput(source)||!['accepted','review'].includes(source.state)||!source.output)throw Error('引用已失效');
     requireFiles(source);
     return {id,text:source.output.slice(0,1600),clipped:!!source.clipped||source.output.length>1600};
   }
@@ -808,6 +811,8 @@ export function queue(dirs,{env=process.env,launch=spawn,find=executable,notify=
     if(j.state==='queued'){cancelQueued(j);j.reason=reason;save(j);settleRoutine(j);return;}
     if(!live(j)||j.state==='stopping')return;
     j.state='stopping';j.reason=reason;j.requests=[];changed();
+    // execFile does not start a detached process group on Unix.
+    if(j.client==='craft'&&process.platform!=='win32'){j.child?.kill('SIGKILL');return;}
     j.force=setTimeout(()=>terminate(j.child,true),1500);
     terminate(j.child,false);
   }
@@ -921,7 +926,80 @@ export function queue(dirs,{env=process.env,launch=spawn,find=executable,notify=
       save(j);
     }
   }
+  function craftBin(){
+    return excluded.includes('craft')?undefined:find('craft',env);
+  }
+  async function craftProbe(project,job,bin=craftBin()){
+    const dir=projects[project];
+    if(Number.isInteger(project)&&dir&&!locked(dir)){
+      try{
+        const current=workspace(dir.root);
+        if(same(dir,current)&&dir.lock===current.lock)return probeCraft(bin,dir.root,env,job);
+      }catch{ /* Missing or replaced directory. */ }
+    }
+    return {ready:false,reason:'directory',model:null};
+  }
+  // The newest persisted turn owns the session, including records restored from older versions.
+  const craftOwner=(dir,session)=>[...jobs.values()].findLast(j=>j.client==='craft'&&j.session===session&&same(dir,j));
+  function saveCraft(j){
+    try{save(j);return true;}
+    catch{
+      Object.assign(j,{state:'failed',craftError:'storage',output:'',summary:undefined,outcome:undefined});
+      changed();return false;
+    }
+  }
+  // Keep the direct API path out of delegation, prompt enrichment and provider retries.
+  async function executeCraft(j){
+    j.state='running';
+    try{
+      if(!saveCraft(j))return;
+      if(j.importSession&&craftOwner(j,j.importSession)){j.craftError='owned';return;}
+      const bin=craftBin();
+      const probe=await craftProbe(j.project,j,bin);
+      if(j.state==='stopping')return;
+      if(!probe.ready){j.craftError=probe.reason;return;}
+      if(j.expectModel!==probe.model||j.expectTarget!==probe.target){
+        j.craftError='changed';return;
+      }
+      const current=workspace(j.root);
+      if(!same(j,current)||j.lock!==current.lock){j.craftError='directory';return;}
+      // Reserve an imported session before dispatch. A crash must not allow another task to replay it.
+      if(j.importSession)j.session=j.importSession;
+      j.started=Date.now();
+      if(!saveCraft(j)){delete j.started;return;}
+      const result=await craftTurn(bin,j,env,timeout,probe);
+      if(j.state==='stopping')return;
+      if(result.dispatched===false){delete j.started;j.craftError='changed';return;}
+      if(!j.session&&result.status==='needs_review'&&craftOwner(j,result.sessionId)){j.craftError='owned';return;}
+      const output=clean(result.text);
+      if(!output.trim())throw Error('Empty Craft response');
+      if(result.status==='needs_review')j.session=result.sessionId;
+      j.model=result.model;j.target=probe.target;j.usage=result.usage;
+      j.clipped=output.length>32000;j.output=output.slice(0,32000);
+      if(result.status==='failed')j.craftError='failed';
+      else{
+        j.state='review';
+        j.outcome=result.status==='blocked'?'blocked':j.clipped?'unchecked':'result';
+        j.summary=summarizeReply(j);
+      }
+    }catch{j.craftError='invalid';}
+    finally{
+      if(j.state==='stopping'){j.state='cancelled';delete j.craftError;}
+      else if(j.state==='running')j.state='failed';
+      // A pre-dispatch refusal never bound the imported session. Keep the parent's confirmed session instead.
+      if(j.importSession&&!j.started)delete j.session;
+      clearTimeout(j.force);delete j.force;delete j.child;delete j.importSession;
+      j.text='';j.ended=Date.now();
+      if(!saveCraft(j)){
+        // A transient final write must not leave a persisted running job. Never repeat the call.
+        try{ledger.save(j);}catch{ /* On restart the existing running record requires reconciliation. */ }
+      }
+      queueMicrotask(pump);
+      if(closing&&![...jobs.values()].some(live))ledger?.close();
+    }
+  }
   function execute(j){
+    if(j.client==='craft'){void executeCraft(j);return;}
     if(j.routineId&&(j.routineStopped||!scheduler.owns(j))){
       stop(j,'持续工作已结束');return;
     }
@@ -1047,7 +1125,7 @@ export function queue(dirs,{env=process.env,launch=spawn,find=executable,notify=
       j._startedAt=startedAt;
     }catch(err){
       trace.record('job.launch_error',{jobId:j.id,client:j.client,error:err?.message||'launch_failed'});
-      j.state='failed';j.reason='启动失败，请检查工作区和客户端状态';j.text='';j.refs=[];save(j);return;
+      j.state='failed';j.ended=Date.now();j.reason='启动失败，请检查工作区和客户端状态';j.text='';j.refs=[];save(j);return;
     }
     let complete=false,forcedCleanup=false,spawnFailed=false,buffer='',stderrText='';
     const abort=reason=>{if(!complete&&j.state!=='stopping'){j.error=true;stop(j,reason);}};
@@ -1230,7 +1308,7 @@ export function queue(dirs,{env=process.env,launch=spawn,find=executable,notify=
       ask:(label,answer)=>{
         if(j.requests.length>=10)throw Error();
         j.requests.push({key:randomUUID(),label:clean(label),answer});
-        j.state='approval';j.decisions++;save(j);
+        j.state='approval';j.approvalRequests=(j.approvalRequests||0)+1;save(j);
       },
       done:()=>{
         if(j.requests.length)throw Error();
@@ -1304,9 +1382,21 @@ export function queue(dirs,{env=process.env,launch=spawn,find=executable,notify=
   // A risk marker identifies the request to show again, never an approval.
   const riskOrigin=job=>job?.riskOrigin||(job?.confirmedRisk?job.id:undefined);
   const hasSuccessor=id=>[...jobs.values()].some(j=>j.parent===id||j.handoffFrom===id);
-  const canHandoff=(j,superseded)=>['review','accepted','revise'].includes(j.state)&&!superseded&&!j.clipped&&!needsInput(j)&&!!j.output;
-  const canEvaluate=(j,superseded)=>j.state==='review'&&!j.feedback&&canHandoff(j,superseded);
-  function apply({action,id,project,client,kind,text,parent,handoffFrom,automatic=false,permission=automatic===true?'ask':'read',key,allow,mode,nickname,refs=[],planning=false,value,reviewOf,reviewRevision,briefing=false,op,note,rule,manualOverride=false,pipeline,stepLabel,modelOverride,effortOverride,attachmentIds=[],extraDirs=[],confirmedRisk=false},delegation,expectedExtras,internal,routineId,fromQueue=false){
+  const hasResult=j=>['review','accepted','revise'].includes(j.state)&&!j.clipped&&!needsInput(j)&&!!j.output;
+  const canHandoff=(j,superseded)=>j.client!=='craft'&&!superseded&&!pendingFollowups.has(j.task)&&(
+    hasResult(j)||j.state==='failed'&&!!j.goal&&!riskOrigin(j)&&!j.hasRefs&&!j.attachmentIds?.length&&!j.routineId);
+  const canEvaluate=(j,superseded)=>!superseded&&j.state==='review'&&!j.feedback&&hasResult(j);
+  const hasSession=j=>j.client==='craft'?craftSession(j.session):validSession(j.session);
+  const currentSession=j=>hasSession(j)&&(j.client!=='craft'||(
+    j.state!=='unknown'&&j.outcome!=='blocked'&&(!j.started||!['cancelled','failed'].includes(j.state))&&craftOwner(j,j.session)===j));
+  function apply({action,id,project,client,kind,text,parent,handoffFrom,automatic=false,permission=automatic===true?'ask':'read',key,allow,mode,nickname,refs=[],planning=false,value,reviewOf,reviewRevision,briefing=false,op,note,rule,manualOverride=false,pipeline,stepLabel,modelOverride,effortOverride,attachmentIds=[],extraDirs=[],confirmedRisk=false,sessionId,expectModel,expectTarget},delegation,expectedExtras,internal,routineId,fromQueue=false){
+    const direct=client==='craft';
+    if(sessionId!==undefined&&(!direct||parent||!craftSession(sessionId)))throw Error('Craft 会话编号无效');
+    if(direct&&(action!=='submit'||permission!=='read'||automatic||allow||confirmedRisk||planning||briefing||
+        internal||routineId||handoffFrom||reviewOf||pipeline||modelOverride||effortOverride||
+        refs.length||attachmentIds.length||extraDirs.length||craftUnsupported(text,!!parent)))
+      throw Error('Craft 仅支持单目录只读提问，不支持写入、附件、引用或接力');
+    if(action==='followup'&&jobs.get(parent)?.client==='craft')throw Error('请等本轮结束后在 Craft 原会话继续');
     if(['submit','followup'].includes(action)&&permission==='ask'&&!internal){
       if(automatic===true&&typeof text==='string'&&(operation(text)==='read'||stopOnly(text)))permission='read';
       else if(consequential(text,riskOrigin(jobs.get(parent||handoffFrom)))&&confirmedRisk!==true)throw Error('需要确认高风险操作');
@@ -1570,15 +1660,20 @@ export function queue(dirs,{env=process.env,launch=spawn,find=executable,notify=
       const dir=projects[project];
       if(!Number.isInteger(project)||!dir||!['read','ask'].includes(permission)||
          typeof text!=='string'||!text.trim()||text.length>6000||clean(text)!==text)throw Error('请检查项目、权限和输入');
+      if(sessionId&&(craftOwner(dir,sessionId)||[...jobs.values()].some(j=>j.importSession===sessionId&&same(dir,j))))
+        throw Object.assign(Error('此会话已关联工作台任务，请从历史中的最新一轮继续。'),{code:'craft_owned'});
       const prev=parent?jobs.get(parent):null;
       const handoffSource=handoffFrom?jobs.get(handoffFrom):null;
       if(parent&&handoffFrom)throw Error('请只选择一种接续方式');
+      const inspectFailure=!internal&&handoffSource?.state==='failed';
+      if(inspectFailure&&(permission!=='read'||client===handoffSource.client||pipeline||attachmentIds.length||refs.length))
+        throw Error('任务失败后只能由另一工具只读核对，不重放原请求');
       if(handoffFrom&&(!handoffSource||!visible(handoffSource)||!same(handoffSource,dir)||(!internal&&!canHandoff(handoffSource,hasSuccessor(handoffFrom)))||!activeClients(client).includes(client)||settings.tools[client]?.paused))
         throw Error('无法交接，原轮次结果不可用');
-      if(parent && (!prev || !visible(prev)||!same(prev,dir)||!fromQueue&&!validSession(prev.session)||client!==prev.client||
+      if(parent && (!prev || !visible(prev)||!same(prev,dir)||!fromQueue&&!currentSession(prev)||client!==prev.client||
         !['review','accepted','revise','failed','cancelled'].includes(prev.state)||
         hasSuccessor(parent)))throw Error('请从原会话的最新结果接续');
-      if(client!==undefined && !clients.includes(client))throw Error('指定的客户端不可用');
+      if(!direct&&client!==undefined && !clients.includes(client))throw Error('指定的客户端不可用');
       material(refs,project);
       resolveAttachments(attachmentIds);
       const extraEntries=checkedDirectories(dir,permission,extraDirs,prev||handoffSource);
@@ -1607,7 +1702,7 @@ export function queue(dirs,{env=process.env,launch=spawn,find=executable,notify=
       routingState=nextRouting;
       let plan;
       try{
-        plan=suggest(kind,client,project,text);
+        plan=direct?{client}:suggest(kind,client,project,text);
       }catch(err){
         routingState=savedRouting;
         throw err;
@@ -1646,13 +1741,13 @@ export function queue(dirs,{env=process.env,launch=spawn,find=executable,notify=
       const prevHealth=prev&&settings.rollover&&validSession(prev.session)
         ? readNativeSessionMetrics({client:prev.client,session:prev.session,env})
         : null;
-      const staleTransfer=prev&&settings.rollover
+      const staleTransfer=!direct&&prev&&settings.rollover
         ? staleSessionRotation(prev,!dir.inbox&&prev.gitHead?gitHeadSignature(dir.root):'',Date.now(),prevHealth)
         : '';
-      const unrestrictedExec=allow!==false&&settings.labs.unrestrictedExec;
+      const unrestrictedExec=!direct&&allow!==false&&settings.labs.unrestrictedExec;
       const scopeChanged=prev&&(prev.steered||fromQueue&&!validSession(prev.session)||prev.confirmedRisk||(prev.restored&&permission==='ask')||prev.permission!==permission||!!prev.unrestrictedExec!==unrestrictedExec||
         JSON.stringify(prev.extraDirs||[])!==JSON.stringify(validatedExtraDirs));
-      const transfer=scopeChanged?JSON.stringify({goal:prev.goal,latestUserRequest:prev.latestRequest,previous:prev.title,result:prev.output.slice(-1800)}):
+      const transfer=direct?'':scopeChanged?JSON.stringify({goal:prev.goal,latestUserRequest:prev.latestRequest,previous:prev.title,result:prev.output.slice(-1800)}):
         staleTransfer||continuation(prev,permission,settings.rollover);
       const staleRotated=!!staleTransfer;
       let rolloverReason='';
@@ -1669,7 +1764,8 @@ export function queue(dirs,{env=process.env,launch=spawn,find=executable,notify=
         });
       }
       const activePipeline=confirmedRisk===true?[]:Array.isArray(pipeline)?pipeline:(!prev&&!handoffSource&&!client&&plan.steps?.length>1?plan.steps.slice(1):[]);
-      const handoffContext=handoffSource&&internal?.attempt!=='fallback'?JSON.stringify({
+      const handoffContext=inspectFailure?'上次运行失败，禁止重放原任务。只核对当前进度、差异和证据，指出尚未完成的部分。'+JSON.stringify({goal:handoffSource.goal}):
+        handoffSource&&internal?.attempt!=='fallback'?JSON.stringify({
         goal:handoffSource.goal||handoffSource.title,
         originalResult:internal?.source&&internal.source!==handoffSource?internal.source.output.slice(-1800):undefined,
         latestUserRequest:handoffSource.latestRequest===handoffSource.goal?undefined:handoffSource.latestRequest,
@@ -1683,7 +1779,8 @@ export function queue(dirs,{env=process.env,launch=spawn,find=executable,notify=
       const resolvedEffort=typeof effortOverride==='string'&&EFFORT_LEVELS.includes(effortOverride.trim())
         ? effortOverride.trim()
         : (!prev&&!handoffSource&&!client&&plan.effort?plan.effort:'');
-      const j={id,parent,handoffFrom,unrestrictedExec,task:prev?.task||handoffSource?.task||id,session:transfer||handoffSource?undefined:prev?.session,project,client:plan.client,kind,permission,
+      const j={id,parent,handoffFrom,unrestrictedExec,importSession:sessionId,expectModel,expectTarget,task:prev?.task||handoffSource?.task||id,session:transfer||handoffSource?undefined:prev?.session,project,client:plan.client,kind,permission,
+        ...(direct&&prev?{model:prev.model,target:prev.target}:{}),
         routineId:routineId||internal?.source.routineId,
         deferredCheck:permission==='read'&&fromQueue&&!prev.steered?
           (prev.deferredCheck||(prev.automatic&&prev.permission==='ask'&&prev.kind==='code'&&prev.outcome==='result'?prev.id:undefined)):undefined,
@@ -1716,6 +1813,14 @@ export function queue(dirs,{env=process.env,launch=spawn,find=executable,notify=
       if(action!=='reconcile'||allow!==true)throw Error('请核对原生任务');
       old.state='cancelled';save(old);return;
     }
+    if(action==='effort'){
+      const current=reportedTime(old);
+      if(current===undefined||(value!==null&&!validEffort(value)))throw Error('请核对轮次和人工用时');
+      if(current===value)return;
+      if(current!==key)throw Error('人工用时已变化，请核对后再保存');
+      ledger?.save({...old,humanMs:value});
+      old.humanMs=value;changed();return;
+    }
     if(['rename','pin','later','file'].includes(action)){
       if([...jobs.values()].some(j=>j.parent===old.id))throw Error('请操作最新一轮');
       if(action==='rename'){
@@ -1734,6 +1839,7 @@ export function queue(dirs,{env=process.env,launch=spawn,find=executable,notify=
     if(action==='recheck'){
       if(old.state!=='review'||!old.brief?.files||[...jobs.values()].some(j=>j.parent===id))
         throw Error('请核对最新交付');
+      if(old.outcome==='unchecked')old.recheckedGap=true;
       checkFiles(old);
       old.inspection=(old.inspection||0)+1;
       if(old.reviewer&&old.outcome==='result')old.reason='本次只检查文件，未重新发起独立验收。';
@@ -1744,9 +1850,10 @@ export function queue(dirs,{env=process.env,launch=spawn,find=executable,notify=
       stop(old,'已请求停止，请核对实际进度');
     }
     else if(action==='decide'&&old.state==='approval'&&old.requests[0].key===key&&typeof allow==='boolean'){
-      const request=old.requests.shift();
-      old.state=old.requests.length?'approval':'running';
-      request.answer(allow);changed();
+      const [request,...requests]=old.requests;
+      const update={requests,state:requests.length?'approval':'running',decisions:old.decisions+1};
+      ledger?.save({...old,...update});
+      Object.assign(old,update);changed();request.answer(allow);
     }else if(['accept','revise'].includes(action)&&old.state==='review'&&!old.feedback&&!needsInput(old)){
       if(!canEvaluate(old,hasSuccessor(id)))throw Error('请评价最新完整结果');
       if(action==='accept'){
@@ -1779,11 +1886,14 @@ export function queue(dirs,{env=process.env,launch=spawn,find=executable,notify=
     }else throw Error('任务状态已变化');
   }
   function snapshot(){
-    // Keep native IDs private. Number sessions independently within each task.
+    // Pollers skip unchanged revisions. A new UTC day also changes the reporting window.
+    const now=Date.now(),day=Math.floor(now/86400000);
+    if(day!==statsDay){statsDay=day;changed();}
+    // Only the explicit Craft client exposes a validated terminal command.
     const sessions=new Map();
     const parents=new Set([...jobs.values()].map(j=>j.parent||j.handoffFrom));
     return {
-      routines:scheduler.list(),rev,clients,defaultPilot:defaultPilot(),settings,stats:stats(),
+      routines:scheduler.list(),rev,clients,defaultPilot:defaultPilot(),settings,stats:stats(now),
       homeDir,
       configPath:configStore?.path||'',
       tracePath:trace.path||'',
@@ -1802,24 +1912,41 @@ export function queue(dirs,{env=process.env,launch=spawn,find=executable,notify=
           title:'相关工作区存在中断任务 · '+id.slice(0,8),project:projects.findIndex(p=>blocks(j,p))};
         const approval=j.requests?.[0];
         let sessionNumber;
-        if(validSession(j.session)){
+        if(hasSession(j)){
           if(!sessions.has(task))sessions.set(task,new Map());
           const indexes=sessions.get(task),key=j.client+'|'+j.session;
           if(!indexes.has(key))indexes.set(key,indexes.size+1);
           sessionNumber=indexes.get(key);
         }
         const fu=parents.has(id)?[]:pendingFollowups.get(task)||[];
+        const latestSession=!parents.has(id)&&!live(j)&&state!=='queued'&&currentSession(j);
         return {id,title,client,kind,state,reason,clipped,restored,created,task,permission,confirmedRisk:j.confirmedRisk,riskOrigin:riskOrigin(j),
           goal:j.goal?.slice(0,160),constraints:j.constraints?.map(line=>line.slice(0,160)),quiet:j.quiet,routineId:j.routineId,autoDecision:j.autoDecision,
-          sessionNumber,started:j.started,usage:j.usage,attempt:j.attempt,automatic:j.automatic,
+          sessionNumber,started:j.started,usage:j.usage,humanMs:reportedTime(j,now),model:j.model,target:j.target,craftError:j.craftError,
+          resumeCommand:client==='craft'&&latestSession?'craft resume '+(j.session.startsWith('-')?'-- ':'')+j.session:undefined,attempt:j.attempt,automatic:j.automatic,
           canEvaluate:canEvaluate(j,parents.has(id)),canHandoff:canHandoff(j,parents.has(id)),
           ended:j.ended,outcome:j.outcome,hasFiles:j.hasFiles,inspection:j.inspection,superseded:parents.has(id),filed:j.filed,renewed:j.renewed,rolloverReason:j.rolloverReason||'',checkOf:j.checkOf,planning:j.planning,nickname:j.nickname,pinned:j.pinned,deferUntil:j.deferUntil,applied:j.applied,
           activity:j.activity,stepLabel:j.stepLabel,handoffFrom:j.handoffFrom,extraDirs:j.extraDirs||[],
           pendingFollowups:fu.map(({id,text,held})=>({id,text:text.slice(0,120),held})),
           pendingFollowup:fu.length?{id:fu[0].id,text:fu[0].text.slice(0,120)}:null,
-          project:projects.findIndex(p=>same(j,p)),resumable:!locked(projects.find(p=>same(j,p)))&&!!j.session&&!parents.has(id)&&!live(j)&&state!=='queued',
+          project:projects.findIndex(p=>same(j,p)),resumable:latestSession&&!locked(projects.find(p=>same(j,p))),
           approval:approval&&{key:approval.key,label:approval.label}};
       })};
+  }
+  // An observer requests exactly one native task. Never export the rest of the snapshot.
+  function effortReceipt(id){
+    const last=jobs.get(id),protocol='craft.effort.v1';
+    if(!last||!visible(last)||!hosts.includes(last.client))throw Error('请选择一项原生客户端任务');
+    const rows=[...jobs.values()].filter(j=>j.task===last.task);
+    if(rows[0].id!==last.task||rows.at(-1)!==last||!same(last,workspace(last.root)))throw Error('请核对工作目录和最新轮次');
+    const turns=rows.map((j,i)=>{
+      const humanMs=reportedTime(j);
+      if(!visible(j)||!same(last,j)||j.extraDirs?.length||j.client!==last.client||humanMs===undefined||
+        (j.parent??j.handoffFrom??null)!==(rows[i-1]?.id??null))throw Error('需要同一目录、同一工具的完整轮次');
+      const turn=createHash('sha256').update(JSON.stringify([protocol,j.task,j.id])).digest('hex');
+      return {turn,humanMs};
+    });
+    return {protocol,host:last.client==='agy'?'antigravity':last.client,turns};
   }
   function resultRoot(id){
     const job=jobs.get(id);
@@ -1915,7 +2042,7 @@ export function queue(dirs,{env=process.env,launch=spawn,find=executable,notify=
   const hasFolderNote=dir=>typeof dir==='string'&&[...envNotes.values()].some(n=>n.kind==='folder'&&n.status!=='revoked'&&n.target.toLowerCase()===dir.toLowerCase());
   const interval=setInterval(tick,30000);
   interval.unref();
-  return {tick,homeDir,apply,snapshot,summaries,suggest,add,hasFolderNote,resolveFolders,recordUiTrace,saveAttachment,manager,diagnose,refreshQuota,reference,resultRoot,hydrateWorkspaces,brief:readJobBrief,output:readOutput,close(){
+  return {tick,homeDir,apply,snapshot,summaries,suggest,add,hasFolderNote,resolveFolders,recordUiTrace,saveAttachment,manager,diagnose,craftProbe,refreshQuota,reference,resultRoot,effortReceipt,hydrateWorkspaces,brief:readJobBrief,output:readOutput,close(){
     if(closing)return;
     closing=true;
     clearInterval(interval);
@@ -1974,8 +2101,13 @@ export async function start(dirs,options={}){
       if(r.action==='suggest')return json(tasks.suggest(r.kind,undefined,r.project,r.text||''));
       if(r.action==='reference')return json(tasks.reference(r.id,r.project));
       if(desktop&&r.action==='resultRoot')return json(tasks.resultRoot(r.id));
+      if(r.action==='effortReceipt'){
+        try{return json(tasks.effortReceipt(r.id));}
+        catch{return json({error:'请核对原生客户端、工作目录和完整轮次'},409);}
+      }
       if(r.action==='output')return json({text:tasks.output(r.id),brief:tasks.brief(r.id)});
       if(r.action==='summaries')return json({summaries:tasks.summaries()});
+      if(r.action==='craftProbe')return json(await tasks.craftProbe(r.project));
       if(r.action==='hosts')return json({hosts:await tasks.diagnose(!!r.force),install});
       if(r.action==='refreshQuota')return json(await tasks.refreshQuota(r.client,r.force!==false));
       if(r.action==='models'){
@@ -1993,7 +2125,8 @@ export async function start(dirs,options={}){
         return json({project:tasks.add(r.path,{description:r.description||'',recordNote:r.recordNote!==false}),...tasks.snapshot()});
       if(r.action!=='status'){
         try{tasks.apply(r);}
-        catch(err){return json({error:err?.message||'未能处理请求，请核对登录、原会话和项目状态。'},409);}
+        catch(err){return json({error:err?.message||'未能处理请求，请核对登录、原会话和项目状态。',
+          errorCode:err?.code==='craft_owned'?err.code:undefined},409);}
       }
       const snapshot=tasks.snapshot();
       return json(r.action==='status'&&r.rev===snapshot.rev?{rev:snapshot.rev}:snapshot);

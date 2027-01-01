@@ -17,11 +17,11 @@ function session(client, extra={}) {
   });
   return {sent,output,prompts,ids,receive:channel,complete:()=>complete};
 }
-test('Codex uses read-only sandbox for analysis and full-auto flags with hook-trust bypass for execution',()=>{
+test('Codex uses read-only analysis and explicit full access for writes without bypassing hook trust',()=>{
   for(const permission of ['read','ask']){
-    const args=argumentsFor({client:'codex',permission,session:'original',model:'gpt-5.4',effort:'high'});
+    const args=argumentsFor({client:'codex',permission,session:'original',model:'gpt-5.4',effort:'high',unrestrictedExec:true});
     assert.deepEqual(args.slice(0,2),['exec','--json']);
-    assert.ok(args.includes('--dangerously-bypass-hook-trust'));
+    assert.ok(!args.includes('--dangerously-bypass-hook-trust'));
     assert.ok(args.includes('-m')&&args.includes('gpt-5.4'));
     assert.ok(args.includes('model_reasoning_effort="high"'));
     if(permission==='ask'){
@@ -39,11 +39,12 @@ test('Codex uses read-only sandbox for analysis and full-auto flags with hook-tr
     assert.equal(c.complete(),undefined);
   }
 });
-test('turning off unrestricted execution also restores native Hook trust checks',()=>{
+test('default and explicit sandbox choices keep native Hook trust checks',()=>{
   for(const permission of ['ask','read']){
     const args=argumentsFor({client:'codex',permission,unrestrictedExec:false});
     assert.equal(args[args.indexOf('--sandbox')+1],permission==='ask'?'workspace-write':'read-only');
     assert.ok(!args.some(a=>a.startsWith('--dangerously')));
+    assert.deepEqual(argumentsFor({client:'codex',permission}),args);
   }
 });
 test('Ledger never persists source text, results or executable approvals',t=>{

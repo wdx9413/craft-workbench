@@ -165,14 +165,14 @@ test('Craft Notes CRUD persists across restarts, filters legacy app entries and 
   assert.equal(q.snapshot().notes.some(n=>n.name==='Cooper'),false);
 });
 
-test('three-client execution flags use full-auto dangerously modes while read-only keeps sandboxes',()=>{
-  const codexAsk=argumentsFor({client:'codex',permission:'ask',model:'gpt-6.3-astra',effort:'xhigh'});
+test('three-client execution honors explicit full access while read-only keeps sandboxes',()=>{
+  const codexAsk=argumentsFor({client:'codex',permission:'ask',model:'gpt-6.3-astra',effort:'xhigh',unrestrictedExec:true});
   assert.ok(codexAsk.includes('--dangerously-bypass-approvals-and-sandbox'));
-  assert.ok(codexAsk.includes('--dangerously-bypass-hook-trust'));
+  assert.ok(!codexAsk.includes('--dangerously-bypass-hook-trust'));
   assert.ok(codexAsk.includes('-m')&&codexAsk.includes('gpt-6.3-astra'));
   assert.ok(codexAsk.includes('model_reasoning_effort="xhigh"'));
 
-  const claudeAsk=argumentsFor({client:'claude',permission:'ask',model:'opus',effort:'medium',session:'s1'});
+  const claudeAsk=argumentsFor({client:'claude',permission:'ask',model:'opus',effort:'medium',session:'s1',unrestrictedExec:true});
   assert.ok(claudeAsk.includes('--dangerously-skip-permissions'));
   assert.ok(claudeAsk.includes('--model')&&claudeAsk.includes('opus'));
   assert.ok(claudeAsk.includes('--effort')&&claudeAsk.includes('medium'));
@@ -182,14 +182,14 @@ test('three-client execution flags use full-auto dangerously modes while read-on
   assert.ok(claudeRead.includes('dontAsk'));
   assert.equal(claudeRead.includes('--dangerously-skip-permissions'),false);
 
-  const agyAsk=argumentsFor({client:'agy',permission:'ask'});
+  const agyAsk=argumentsFor({client:'agy',permission:'ask',unrestrictedExec:true});
   assert.deepEqual(agyAsk,['acp','--dangerously-skip-permissions']);
   const agyRead=argumentsFor({client:'agy',permission:'read'});
   assert.deepEqual(agyRead,['acp','--sandbox']);
 
   const sent=[],output=[];
   let done=false;
-  const recv=conversation({client:'claude',permission:'ask',cwd:'/p',text:'edit'},{
+  const recv=conversation({client:'claude',permission:'ask',cwd:'/p',text:'edit',unrestrictedExec:true},{
     write:m=>sent.push(m),text:s=>output.push(s),session:()=>{},ask:()=>{},done:()=>{done=true;}
   });
   recv({type:'control_response',response:{request_id:sent[0].request_id,subtype:'success',response:{current_permission_mode:'bypassPermissions'}}});
@@ -1444,6 +1444,7 @@ test('P0 task identity separation and P1 first-pass denominator alignment with p
 
 test('trilingual i18n (zh/en/ja) has full key parity, interpolation, storage persistence, and full 4-permission banner gating',()=>{
   assert.deepEqual(LOCALES,['zh','en','ja']);
+  for(const locale of LOCALES)assert.match(DICT[locale]['craft.unconfigured'],/craft auth status/);
   const zhKeys=Object.keys(DICT.zh).sort();
   assert.deepEqual(Object.keys(DICT.en).sort(),zhKeys,'en dictionary keys must match zh');
   assert.deepEqual(Object.keys(DICT.ja).sort(),zhKeys,'ja dictionary keys must match zh');
@@ -1558,12 +1559,12 @@ test('turn boundaries survive old lab defaults, follow-ups and a narrower scope'
   assert.equal(q.snapshot().routing.rules.length,0);
 });
 
-test('default full execution bypasses Hook trust only on Codex and keeps review sandboxes',()=>{
+test('explicit full access never skips hook trust or relaxes read-only sandboxes',()=>{
   for(const client of ['codex','claude','agy']){
     const flags=permission=>argumentsFor({client,permission,unrestrictedExec:true});
     assert.ok(flags('ask').some(a=>a.startsWith('--dangerously')));
-    assert.equal(flags('ask').includes('--dangerously-bypass-hook-trust'),client==='codex');
-    assert.deepEqual(flags('read').filter(a=>a.startsWith('--dangerously')),client==='codex'?['--dangerously-bypass-hook-trust']:[]);
+    assert.equal(flags('ask').includes('--dangerously-bypass-hook-trust'),false);
+    assert.deepEqual(flags('read').filter(a=>a.startsWith('--dangerously')),[]);
   }
 });
 
@@ -1762,6 +1763,76 @@ function autonomous(t,clients=['codex','claude']){
 }
 const report='【结果】修复导出\n【核验】运行了正常用例和反例';
 const defect='【受阻】可复现缺陷，空表仍报错\n【下一步】核对空表';
+const inspectionQuestions=['只复核修复结果，列出缺口','Only review the fix and list gaps','修正結果を確認して、不足点を挙げてください',
+  'Review commit abc123','Review commit HEAD~1','Check commit history','Review the last commit'];
+const inspectionEdits=[
+  '复核修复结果，发现问题直接修复','先核对，再修改文件','验收后补齐遗漏的测试','先修复后验收','核对后直接改文件',
+  '先修改方案再验收','复核修复结果并修改内容','核对后写回文件','复核修复结果，然后把剩下的错误修掉',
+  'Review the fix and fix any remaining issues','Check the patch, then update the tests','Verify and run the tests',
+  'Review the fix and address any issues','Review the patch and make the necessary changes',
+  '修正結果を確認して問題があれば修正してください','レビュー後にファイルを変更してください','確認後に修正を行ってください'
+];
+const inspectionConflicts=['只核对，但顺便修改文件','只读复核后修改文件','Review only. Then edit the file.','確認だけ、問題があれば修正してください'];
+test('inspection questions stay read-only in the automatic queue even when a promised file is missing',async t=>{
+  const {craftUnsupported}=await import('../desk/work.js');
+  const {q,calls,send}=autonomous(t,['codex']);
+  for(const text of [...inspectionQuestions,'只核对','只验收','请仅核对修改后的代码','帮我验证一下修复是否生效',
+    '只验收这次修复','请复核本次修复并列出缺口','只核对当前修改，列出问题','只核对，不要修改文件',
+    'Please verify the patch','Double-check the fix results','Only review the fix, do not edit',
+    'Review the current fix and tell me what to change','Just check the patch, don’t apply it',
+    '変更内容のレビューだけお願いします','この修正をレビューしてください','修正内容を検証してください','修正結果を確認するだけ。変更しないでください']){
+    const before=calls.length;
+    send({text,permission:undefined});
+    assert.ok(calls[before].args.includes('read-only'),text);
+    calls[before].child.finish(report+'\n【文件】missing.txt');
+    assert.equal(calls.length,before+1,text);
+    assert.equal(writeIntent(text),false,text);
+    assert.equal(craftUnsupported(text),false,text);
+  }
+  assert.equal(q.snapshot().stats.execution.repairs,0);
+});
+test('inspection questions reach Craft read-only and mixed edits are rejected before dispatch',async t=>{
+  const root=makeDir(t),bin=join(root,'craft.mjs'),model='test',target='sha256:'+'a'.repeat(64);
+  writeFileSync(bin,`import {readFileSync} from 'node:fs';
+    const protocol='craft.exec.v1',model='test',text=readFileSync(0,'utf8');
+    console.log(JSON.stringify(process.argv.includes('--probe')?
+      {protocol,model,ready:true,reason:null,target:'${target}'}:
+      {protocol,model,sessionId:process.env.CRAFT_WORKBENCH_TASK_ID,status:'needs_review',text:process.argv.includes('--read-only')?text:'unexpected mode'}));`);
+  const q=queue([root],{env:{HOME:root,USERPROFILE:root,PATH:''},find:name=>name==='craft'?bin:undefined});
+  t.after(()=>q.close());
+  const submit=text=>q.apply({action:'submit',id:randomUUID(),project:0,client:'craft',kind:'code',permission:'read',expectModel:model,expectTarget:target,text});
+  for(const text of inspectionQuestions){
+    submit(text);
+    await t.waitFor(()=>assert.ok(q.snapshot().jobs.at(-1).ended),{timeout:8000});
+    assert.equal(q.output(q.snapshot().jobs.at(-1).id),text);
+  }
+  for(const text of [...inspectionEdits,...inspectionConflicts,'修改文件','新建文件','写入本地文件','每天检查修复结果'])
+    assert.throws(()=>submit(text),/仅支持单目录只读提问/,text);
+});
+test('inspection with an actual edit preserves write intent, prohibitions and high-risk confirmation',async t=>{
+  const {craftUnsupported,consequential}=await import('../desk/work.js');
+  const {send,calls}=autonomous(t,['codex']);
+  for(const text of inspectionEdits){
+    assert.equal(writeIntent(text),true,text);
+    send({text});
+    assert.ok(calls.at(-1).args.includes('workspace-write'),text);
+    calls.at(-1).child.finish(defect);
+  }
+  for(const text of inspectionConflicts){
+    assert.equal(writeIntent(text),false,text);
+    send({text});
+    assert.ok(calls.at(-1).args.includes('read-only'),text);
+    calls.at(-1).child.finish(report);
+  }
+  send({text:inspectionEdits[0],permission:'read'});
+  assert.ok(calls.at(-1).args.includes('read-only'));
+  calls.at(-1).child.finish(report);
+  for(const text of ['复核修复结果后推送分支','Review the patch then deploy to production','確認後に git push']){
+    assert.equal(consequential(text),true,text);
+    assert.equal(craftUnsupported(text),true,text);
+    assert.throws(()=>send({text}),/需要确认高风险操作/,text);
+  }
+});
 test('automatic checks use a fresh read session, repair once, verify again, and never manufacture feedback',t=>{
   const {q,calls,send}=autonomous(t,['codex']);
   const task=send();
@@ -1770,8 +1841,8 @@ test('automatic checks use a fresh read session, repair once, verify again, and 
   assert.ok(calls[1].args.includes('read-only'));
   calls[1].child.finish(defect);
   for(const index of [0,2]){
-    assert.ok(calls[index].args.includes('--dangerously-bypass-approvals-and-sandbox'));
-    assert.ok(calls[index].args.includes('--dangerously-bypass-hook-trust'));
+    assert.ok(calls[index].args.includes('workspace-write'));
+    assert.ok(!calls[index].args.includes('--dangerously-bypass-hook-trust'));
   }
   assert.match(calls[2].child.lines[0],/空表仍报错/);
   calls[2].child.finish(report);
@@ -1799,6 +1870,28 @@ test('automatic verification preserves file checks and revalidates on late accep
   writeFileSync(join(root,'out.txt'),'');
   assert.throws(()=>q.apply({action:'accept',id}),/交付文件/);
   assert.equal(q.snapshot().stats.accepted,0);
+});
+test('a failed task can explicitly hand off a read-only inspection without replaying the write',t=>{
+  const {q,calls,send}=autonomous(t);
+  const id=send({client:'codex'});
+  calls[0].child.finish('server unavailable',1);
+  assert.equal(calls.length,1);
+  const failed=q.snapshot().jobs[0];
+  assert.equal(failed.canHandoff,true);assert.equal(failed.canEvaluate,false);
+  const transfer={client:'claude',handoffFrom:id,text:'修复问题'};
+  assert.throws(()=>send(transfer));
+  assert.throws(()=>send({...transfer,client:'codex',permission:'read'}));
+  send({...transfer,permission:'read',text:'只核对目前的差异'});
+  assert.equal(calls.length,2);
+  assert.ok(calls[1].args.includes('dontAsk'));
+  calls[1].child.finish(report);
+  assert.match(calls[1].child.lines[1].message.content,/修复导出并核验/);
+  assert.match(calls[1].child.lines[1].message.content,/禁止重放/);
+  assert.equal(q.snapshot().jobs.at(-1).task,id);
+  assert.equal(q.snapshot().stats.execution.untouched,0);
+  assert.equal(q.snapshot().stats.execution.handoffs,1);
+  assert.equal(q.snapshot().stats.accepted,0);
+  assert.equal(q.snapshot().jobs[0].canHandoff,false);
 });
 test('only unstarted automatic requests fail over once, preserving intent under the task',t=>{
   const {q,calls,send}=autonomous(t);
@@ -1913,11 +2006,11 @@ test('only confirmed missing Full Disk Access should prompt the desktop user',as
   assert.equal(missingDiskAccess({platform:'windows',supported:false,items:[]}),false);
 });
 
-test('full access defaults on, explicit opt-out survives restart, handoff and automatic repairs',t=>{
+test('full access defaults off, explicit opt-out survives restart, handoff and automatic repairs',t=>{
   const root=makeDir(t),{calls,launch}=mockRunner(),configPath=join(root,'workbench.json');
   const open=()=>queue([root],{env:{},find:n=>n,launch,configPath});
   const first=open();
-  assert.equal(first.snapshot().settings.labs.unrestrictedExec,true);
+  assert.equal(first.snapshot().settings.labs.unrestrictedExec,false);
   first.apply({action:'settings',id:randomUUID(),value:{labs:{unrestrictedExec:false}}});
   first.close();
   const q=open();
@@ -1949,7 +2042,8 @@ for(const client of ['agy','claude']){
     await new Promise(resolve=>setTimeout(resolve,40));
     assert.equal(calls[0].child.lines.length,1);
     assert.equal(calls[1].bin,'codex');
-    assert.ok(calls[1].args.includes('--dangerously-bypass-hook-trust'));
+    assert.ok(calls[1].args.includes('read-only'));
+    assert.ok(!calls[1].args.includes('--dangerously-bypass-hook-trust'));
     assert.match(calls[1].child.lines[0],/起草说明/);
     calls[1].child.finish(report);
     assert.equal(q.snapshot().jobs[1].task,id);
@@ -1963,7 +2057,7 @@ test('Claude upstream retries after dispatch stop without a second write, active
     send(active?{client:'claude'}:{});
     const {child,options}=calls.at(-1);
     child.receive({type:'control_response',response:{request_id:child.lines[0].request_id,subtype:'success'}});
-    child.receive({type:'system',subtype:'init',session_id:'test',cwd:options.cwd,permissionMode:'bypassPermissions'});
+    child.receive({type:'system',subtype:'init',session_id:'test',cwd:options.cwd,permissionMode:'acceptEdits'});
     if(active)child.receive({type:'stream_event',event:{type:'content_block_start',content_block:{type:'tool_use',name:'Write'}}});
     child.receive({...retry,attempt:2});
     assert.equal(q.snapshot().jobs.at(-1).state,'running');
@@ -2021,6 +2115,7 @@ test('a failed config write cannot override an opt-out with a stale JSON setting
   const root=makeDir(t),configPath=join(root,'workbench.json'),stale=join(root,'old.json');
   const open=()=>queue([root],{env:{},find:n=>n,ledger:openLedger(join(root,'db')),configPath});
   const q=open();
+  q.apply({action:'settings',id:randomUUID(),value:{labs:{unrestrictedExec:true}}});
   renameSync(configPath,stale);
   mkdirSync(configPath);
   assert.throws(()=>q.apply({action:'settings',id:randomUUID(),value:{labs:{unrestrictedExec:false}}}),/无法保存/);
@@ -2043,7 +2138,7 @@ test('a follow-up racing a finished reply stays on the same task and is consumed
   q.apply(follow);
   assert.throws(()=>q.apply(follow));
   assert.equal(calls.length,2);
-  assert.ok(calls[1].args.includes('--dangerously-bypass-approvals-and-sandbox'));
+  assert.ok(calls[1].args.includes('workspace-write'));
   assert.equal(q.snapshot().jobs[1].task,parent);
   calls[1].child.finish(report);
   calls[2].child.finish(report);
@@ -2108,7 +2203,7 @@ test('an incomplete inspection cannot lose the original list of files',t=>{
 test('the automatic entry point infers project execution when no mode was selected',t=>{
   const {q,calls,send}=autonomous(t);
   send({permission:undefined,text:'修复排序错误'});
-  assert.ok(calls[0].args.includes('--dangerously-bypass-approvals-and-sandbox'));
+  assert.ok(calls[0].args.includes('workspace-write'));
   calls[0].child.finish(report);
   calls[1].child.finish(report);
   send({permission:undefined,text:'只分析缺陷，不允许修改文件'});

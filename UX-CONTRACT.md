@@ -7,6 +7,16 @@ Old control and workshop home links open Pilot. Preserve task IDs, approval link
 and settings routes. Navigation must never dispatch a task. Open sheets after the
 destination page paints so they survive navigation.
 
+## Desk：执行端与接续
+
+`desk/` 和 `scripts/desk.mjs` 是当前桌面与网页入口。工作台保留目标、轮次、审批和会话索引；执行端保存各自的会话。原生客户端独立工作，不要求安装 Craft CLI。
+
+选择「Craft 只读」时，先在当前目录确认模型和服务地址指纹，再从标准输入发送目标。用户换了模型、凭据缺失或目录已经变化时，不发送，也不改派。派发前的检查失败，保留原会话，恢复配置后可以从最新一轮追问。已经派发却没有可靠回执时，先核对执行记录，不能重发。复制接续命令不等于授予终端写入权限。
+
+已返回、待决定、检查失败和用户接受分别记录。一轮里询问两次，算两次决定、一次打断。等待时间不是人工投入。具体入口见 [README](README.md)。
+
+下文 `web/` 与 npm `craft` 的约定用于旧兼容入口，不是 Desk 的启动前提。
+
 ## Native CLI queue recovery
 
 This applies to the Codex CLI / Claude Code session composer, separately from the legacy Task entry below. Native CLI history remains authoritative; queue inputs are pending drafts, not copies of native conversation history.

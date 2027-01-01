@@ -11,7 +11,7 @@ const waiting = new Set(['blocked']);
 const directories = new WeakMap();
 const safeId = value => typeof value === 'string' && /^[a-zA-Z0-9][\w:.-]{0,127}$/.test(value);
 const clean = s => s.replace(/[\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/gu, '').slice(0,80);
-function directory(s) {
+function realPath(s) {
   try { return path.isAbsolute(s) && realpathSync(s); } catch { return false; }
 }
 export function executable(name, env, platform=process.platform) {
@@ -20,10 +20,16 @@ export function executable(name, env, platform=process.platform) {
   const dirs=[...(env.PATH||env.Path||'').split(path.delimiter),path.join(home,'.local','bin'),
     ...(win?[path.join(home,'AppData','Roaming','npm'),path.join(home,'.antigravity','bin')]:
       ['/opt/homebrew/bin','/usr/local/bin',path.join(home,'.antigravity','bin')])];
-  const candidates=[env['CRAFT_'+name.toUpperCase()+'_EXECUTABLE']];
+  const override=name==='craft'?env.CRAFT_EXECUTABLE:env['CRAFT_'+name.toUpperCase()+'_EXECUTABLE'];
+  const candidates=[override];
   for(const dir of dirs) {
+    if(name==='craft'&&override)break;
     if(!path.isAbsolute(dir))continue;
+    // npm prepends project shims. They are not the user's native clients.
+    if(/[\\/]node_modules[\\/]\.bin[\\/]?$/i.test(dir))continue;
     candidates.push(path.join(dir,win?name+'.exe':name));
+    if(win&&name==='craft')candidates.push(path.join(dir,'node_modules','craft','dist','core','cli.js'));
+    if(win&&name==='claude')candidates.push(path.join(dir,'node_modules','@anthropic-ai','claude-code','bin','claude.exe'));
     if(win && name==='codex'){
       const vendor='vendor/'+(process.arch==='arm64'?'aarch64':'x86_64')+'-pc-windows-msvc/bin/codex.exe';
       const base=path.join(dir,'node_modules','@openai','codex');
@@ -31,9 +37,11 @@ export function executable(name, env, platform=process.platform) {
     }
   }
   for(const file of candidates){
-    if(!file || !path.isAbsolute(file) || (win && !/\.exe$/i.test(file)))continue;
+    if(!file||!path.isAbsolute(file))continue;
+    const craftScript=name==='craft'&&/\.[cm]?js$/i.test(file);
+    if(win&&!craftScript&&!/\.exe$/i.test(file))continue;
     try {
-      accessSync(file,constants.X_OK);
+      accessSync(file,craftScript?constants.R_OK:constants.X_OK);
       if(statSync(file).isFile())return file;
     } catch { /* try next trusted install location */ }
   }
@@ -44,7 +52,7 @@ export function inventory(raw, cwd) {
   return raw.flatMap(row => {
     if (!clients.includes(row?.agent)) return [];
     if (!safeId(row.pane_id)) throw Error('无效窗格编号');
-    const root = directory(row.foreground_cwd || row.cwd);
+    const root = realPath(row.foreground_cwd || row.cwd);
     const status = safeId(row.agent_status) ? row.agent_status : 'unknown';
     const item={pane:row.pane_id,client:row.agent,status,focused:row.focused===true,
       needsAttention:waiting.has(status),here:root===cwd,project:root ? clean(path.basename(root)) : '目录未知'};
@@ -225,6 +233,6 @@ async function main(){
   await start(process.argv.slice(3),{persistent:true});
 }
 // desk imports routing helpers from this module. Complete module evaluation first.
-if(process.argv[1] && realpathSync(process.argv[1])===fileURLToPath(import.meta.url)){
+if(realPath(process.argv[1])===fileURLToPath(import.meta.url)){
   main().catch(error=>{console.error(error.message);process.exitCode=1;});
 }

@@ -1,7 +1,38 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {run,inventory,decide} from '../scripts/pilot.mjs';
-import {readFileSync} from 'node:fs';
+import {run,inventory,decide,executable} from '../scripts/pilot.mjs';
+import {readFileSync,mkdirSync,mkdtempSync,rmSync,writeFileSync,realpathSync,chmodSync} from 'node:fs';
+import {execFileSync} from 'node:child_process';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+
+test('Windows discovers the native npm Claude binary, never a project shim or relative path',t=>{
+  const root=mkdtempSync(join(tmpdir(),'desk native '));
+  t.after(()=>rmSync(root,{recursive:true,force:true}));
+  const env={HOME:root,PATH:root};
+  writeFileSync(join(root,'claude.cmd'),'not executable');
+  assert.equal(executable('claude',env,'win32'),undefined);
+  const bin=join(root,'node_modules','@anthropic-ai','claude-code','bin');
+  mkdirSync(bin,{recursive:true});writeFileSync(join(bin,'claude.exe'),'native');
+  assert.equal(executable('claude',env,'win32'),join(bin,'claude.exe'));
+  const shims=join(root,'node_modules','.bin');mkdirSync(shims);writeFileSync(join(shims,'claude.exe'),'local');
+  assert.equal(executable('claude',{HOME:root,PATH:shims},'win32'),undefined);
+  assert.equal(executable('claude',{HOME:root,PATH:'.'},'win32'),undefined);
+  writeFileSync(join(root,'claude.exe'),'native');
+  assert.equal(executable('claude',env,'win32'),join(root,'claude.exe'));
+});
+test('the direct entry runs status in an isolated profile without spawning a client',t=>{
+  const root=mkdtempSync(join(tmpdir(),'desk status '));
+  t.after(()=>rmSync(root,{recursive:true,force:true}));
+  const env={HOME:root,USERPROFILE:root,PATH:'',SystemRoot:process.env.SystemRoot};
+  const out=execFileSync(process.execPath,['scripts/pilot.mjs','status','--json'],{encoding:'utf8',env});
+  const row=JSON.parse(out);
+  assert.equal(row.plan.action,'status');assert.deepEqual(row.available,[]);
+});
+test('importing Pilot from stdin has no side effects',()=>{
+  const out=execFileSync(process.execPath,['--input-type=module','-'],{encoding:'utf8',input:`import {executable} from './scripts/pilot.mjs'; console.log(typeof executable)`});
+  assert.equal(out.trim(),'function');
+});
 const cwd=process.cwd();
 const row={agent:'claude',pane_id:'w1:p1',cwd,agent_status:'idle',terminal_title:'private'};
 const wait={...row,pane_id:'w2:p1',agent:'agy',agent_status:'blocked'};
@@ -88,9 +119,6 @@ test('background polls do not reset a reader or expand another task',async()=>{
   assert.equal(other.open,false);
 });
 
-import {mkdtempSync,realpathSync,rmSync,writeFileSync,chmodSync} from 'node:fs';
-import {tmpdir} from 'node:os';
-import {join} from 'node:path';
 
 test('local brief combines decisions with blocked panes and selects by reviewed samples only', t=>{
   const dir=realpathSync(mkdtempSync(join(tmpdir(),'pilot-')));
